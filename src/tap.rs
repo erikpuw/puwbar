@@ -975,6 +975,9 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             return Ok(());
         }
         let stop_event = CreateEventW(null(), 1, 0, wide(STOP_EVENT_NAME).as_ptr());
+        // Developer hook: setting this named event makes the tap write the taskbar's XAML tree to
+        // %TEMP%\puwbar_diag_tap.txt. The tap opens it by name, so it must exist before the tap attaches. Kept for the process lifetime.
+        let _ = CreateEventW(null(), 0, 0, wide("Local\\PuwBar.DiagEvent").as_ptr());
         let ready_event = CreateEventW(null(), 1, 0, wide(READY_EVENT_NAME).as_ptr());
         let reload_event = CreateEventW(null(), 0, 0, wide(RELOAD_EVENT_NAME).as_ptr());
         if stop_event.is_null() || ready_event.is_null() || reload_event.is_null() {
