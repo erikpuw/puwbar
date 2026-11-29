@@ -2285,12 +2285,11 @@ private:
         unsigned gen = ++m_refreshGen;
         AddRef();
         std::thread([this, gen]() {
-            Sleep(700);
+            Sleep(250);
             if (gen == m_refreshGen.load()) {
                 if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
                     BOOL on = TRUE;
                     DwmSetWindowAttribute(tray, DWMWA_CLOAK, &on, sizeof(on));
-                    Sleep(16);
                     on = FALSE;
                     DwmSetWindowAttribute(tray, DWMWA_CLOAK, &on, sizeof(on));
                 }
