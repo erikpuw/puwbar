@@ -991,17 +991,14 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         TRAY_ICON_HANDLE.with(|h| h.set(icon as isize));
         add_tray_icon(hwnd, icon);
 
-        if RegisterHotKey(
+        // Do not block startup if another app (e.g. Intel Graphics Command Center) already owns Ctrl+Alt+F12;
+        // the user can still exit from the tray icon or the settings window.
+        let hotkey_ok = RegisterHotKey(
             hwnd,
             EXIT_HOTKEY,
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             VK_F12 as u32,
-        ) == 0
-        {
-            remove_tray_icon(hwnd);
-            DestroyWindow(hwnd);
-            return Err("Ctrl+Alt+F12 đang được ứng dụng khác sử dụng.".into());
-        }
+        ) != 0;
         if let Some(secs) = seconds {
             SetTimer(hwnd, 9, secs.clamp(1, 3600) * 1000, None);
         }
@@ -1012,7 +1009,9 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             DispatchMessageW(&msg);
         }
         crate::settings::close();
-        UnregisterHotKey(hwnd, EXIT_HOTKEY);
+        if hotkey_ok {
+            UnregisterHotKey(hwnd, EXIT_HOTKEY);
+        }
         remove_tray_icon(hwnd);
         DestroyWindow(hwnd);
     }
