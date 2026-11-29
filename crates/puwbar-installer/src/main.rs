@@ -16,7 +16,16 @@ use std::{
     path::PathBuf,
     ptr::{null, null_mut},
 };
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND as WinHwnd;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{
@@ -63,6 +72,7 @@ enum Status {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
     Lang,
+    Browse,
     Primary,
     Cancel,
     Check(usize),
@@ -315,6 +325,53 @@ fn detect_windows_dark_theme() -> bool {
     }
 }
 
+unsafe fn pick_install_folder(owner: HWND, current: &str) -> Option<String> {
+    let co_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+    let result = (|| -> Option<String> {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let opts = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .ok()?;
+
+        // Start in the current path (or its parent if PuwBar isn't created yet).
+        let mut seed = PathBuf::from(current);
+        if !seed.exists() {
+            if let Some(p) = seed.parent() {
+                seed = p.to_path_buf();
+            }
+        }
+        if seed.exists() {
+            let w = wide(&seed.display().to_string());
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+
+        dialog.Show(Some(WinHwnd(owner))).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let picked = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0.cast()));
+
+        picked.map(|dir| {
+            let mut pb = PathBuf::from(dir);
+            let is_puwbar = pb
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case(APP_NAME))
+                .unwrap_or(false);
+            if !is_puwbar {
+                pb.push(APP_NAME);
+            }
+            pb.display().to_string()
+        })
+    })();
+    if co_ok {
+        CoUninitialize();
+    }
+    result
+}
+
 unsafe fn make_edit_font(dpi: i32) -> HFONT {
     let height = -((10 * dpi + 36) / 72);
     let face = wide("Segoe UI");
@@ -419,8 +476,46 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 };
                 c.text(pad, y, right - pad, 20.0, dir_label, 13.0, true, theme.text, 0);
 
-                // Smooth Direct2D rounded frame around the borderless native EDIT control
-                c.round_box(pad, y + 24.0, right - pad, 30.0, 6.0, theme.edit_bg, theme.border);
+                // Smooth Direct2D rounded frame around the editable path box + Browse button
+                let browse_w = 82.0f32;
+                let gap = 8.0f32;
+                let edit_w = right - pad - browse_w - gap;
+                c.round_box(pad, y + 24.0, edit_w, 30.0, 6.0, theme.edit_bg, theme.border);
+
+                let browse_r = (pad + edit_w + gap, y + 24.0, browse_w, 30.0);
+                let disabled_browse = status == Status::Done;
+                let b_bg = if disabled_browse {
+                    theme.card
+                } else if pressed == Some(Hit::Browse) {
+                    theme.btn_press
+                } else if hover == Some(Hit::Browse) {
+                    theme.btn_hover
+                } else {
+                    theme.btn_bg
+                };
+                c.round_box(
+                    browse_r.0,
+                    browse_r.1,
+                    browse_r.2,
+                    browse_r.3,
+                    6.0,
+                    b_bg,
+                    theme.btn_border,
+                );
+                c.text(
+                    browse_r.0,
+                    browse_r.1,
+                    browse_r.2,
+                    browse_r.3,
+                    if is_vi { "Chọn..." } else { "Browse..." },
+                    12.5,
+                    false,
+                    if disabled_browse { theme.muted } else { theme.text },
+                    1,
+                );
+                if !disabled_browse {
+                    hits.push((browse_r, Hit::Browse));
+                }
                 y += 66.0;
 
                 let disabled = status == Status::Done;
@@ -649,6 +744,7 @@ unsafe extern "system" fn wnd_proc(
             if st.mode == Mode::Install {
                 let inset_x = st.s(9);
                 let inset_y = st.s(6);
+                let browse_total = st.s(90);
                 st.hwnd_edit = CreateWindowExW(
                     0,
                     wide("EDIT").as_ptr(),
@@ -656,7 +752,7 @@ unsafe extern "system" fn wnd_proc(
                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
                     pad + inset_x,
                     st.s(110) + inset_y,
-                    (right - pad) - inset_x * 2,
+                    (right - pad - browse_total) - inset_x * 2,
                     st.s(30) - inset_y * 2,
                     hwnd,
                     ID_EDIT_DIR as HMENU,
@@ -735,6 +831,17 @@ unsafe extern "system" fn wnd_proc(
                 match target {
                     Some(Hit::Lang) => {
                         st.is_vi = !st.is_vi;
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    Some(Hit::Browse) if st.mode == Mode::Install && st.status != Status::Done => {
+                        st.read_dir_from_edit();
+                        if let Some(new_dir) = pick_install_folder(hwnd, &st.install_dir) {
+                            st.install_dir = new_dir;
+                            if !st.hwnd_edit.is_null() {
+                                let w = wide(&st.install_dir);
+                                SetWindowTextW(st.hwnd_edit, w.as_ptr());
+                            }
+                        }
                         InvalidateRect(hwnd, null(), 0);
                     }
                     Some(Hit::Primary) => {
