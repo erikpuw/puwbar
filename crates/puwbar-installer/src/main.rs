@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod d2d;
 mod install;
 mod shortcut;
 
 use autostart::{wide, AutostartOutcome};
+use d2d::D2d;
 use install::{
     default_install_dir, launch_installed_app, perform_install, perform_uninstall, InstallOptions,
     APP_NAME, APP_VERSION,
@@ -14,6 +16,7 @@ use std::{
     path::PathBuf,
     ptr::{null, null_mut},
 };
+use windows::Win32::Foundation::HWND as WinHwnd;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{
@@ -26,25 +29,23 @@ use windows_sys::Win32::{
     },
     UI::{
         Controls::{
-            InitCommonControlsEx, DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-            ODS_SELECTED,
+            InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, WM_MOUSELEAVE,
         },
         HiDpi::{
             GetDpiForWindow, SetProcessDpiAwarenessContext,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
-        Input::KeyboardAndMouse::EnableWindow,
+        Input::KeyboardAndMouse::{
+            EnableWindow, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        },
         WindowsAndMessaging::*,
     },
 };
 
 const ID_EDIT_DIR: isize = 101;
-const ID_BTN_LANG: isize = 102;
-const ID_BTN_PRIMARY: isize = 103;
-const ID_BTN_CANCEL: isize = 104;
 
-const WIN_W: i32 = 540;
-const WIN_H: i32 = 455;
+const WIN_W: f32 = 540.0;
+const WIN_H: f32 = 455.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -59,68 +60,94 @@ enum Status {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Lang,
+    Primary,
+    Cancel,
+    Check(usize),
+}
+
+type RectF = (f32, f32, f32, f32);
+
 #[derive(Clone, Copy)]
 struct Theme {
     dark: bool,
     bg: u32,
     card: u32,
     border: u32,
+    border_hover: u32,
     text: u32,
     muted: u32,
     accent: u32,
     accent_hover: u32,
+    accent_press: u32,
     ok: u32,
     err: u32,
     uac_bg: u32,
     uac_border: u32,
     uac_text: u32,
     btn_bg: u32,
+    btn_hover: u32,
+    btn_press: u32,
     btn_border: u32,
     edit_bg: u32,
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+/// Converts `0x00RRGGBB` to Win32 `COLORREF` (`0x00BBGGRR`) for the native EDIT control.
+const fn to_colorref(hex: u32) -> u32 {
+    let r = (hex >> 16) & 0xFF;
+    let g = (hex >> 8) & 0xFF;
+    let b = hex & 0xFF;
+    r | (g << 8) | (b << 16)
 }
 
 fn theme_for(dark: bool) -> Theme {
     if dark {
         Theme {
             dark: true,
-            bg: rgb(24, 24, 27),
-            card: rgb(35, 35, 40),
-            border: rgb(63, 63, 70),
-            text: rgb(244, 244, 245),
-            muted: rgb(161, 161, 170),
-            accent: rgb(59, 130, 246),
-            accent_hover: rgb(37, 99, 235),
-            ok: rgb(34, 197, 94),
-            err: rgb(248, 113, 113),
-            uac_bg: rgb(30, 41, 59),
-            uac_border: rgb(59, 130, 246),
-            uac_text: rgb(191, 219, 254),
-            btn_bg: rgb(46, 46, 52),
-            btn_border: rgb(74, 74, 82),
-            edit_bg: rgb(32, 32, 37),
+            bg: 0x18181B,
+            card: 0x232328,
+            border: 0x3F3F46,
+            border_hover: 0x5A5A66,
+            text: 0xF4F4F5,
+            muted: 0xA1A1AA,
+            accent: 0x3B82F6,
+            accent_hover: 0x2563EB,
+            accent_press: 0x1D4ED8,
+            ok: 0x22C55E,
+            err: 0xF87171,
+            uac_bg: 0x1E293B,
+            uac_border: 0x3B82F6,
+            uac_text: 0xBFDBFE,
+            btn_bg: 0x2E2E34,
+            btn_hover: 0x3A3A42,
+            btn_press: 0x45454F,
+            btn_border: 0x4A4A52,
+            edit_bg: 0x202025,
         }
     } else {
         Theme {
             dark: false,
-            bg: rgb(245, 245, 247),
-            card: rgb(255, 255, 255),
-            border: rgb(212, 212, 216),
-            text: rgb(24, 24, 27),
-            muted: rgb(100, 100, 110),
-            accent: rgb(37, 99, 235),
-            accent_hover: rgb(29, 78, 216),
-            ok: rgb(22, 163, 74),
-            err: rgb(220, 38, 38),
-            uac_bg: rgb(239, 246, 255),
-            uac_border: rgb(147, 197, 253),
-            uac_text: rgb(30, 58, 138),
-            btn_bg: rgb(255, 255, 255),
-            btn_border: rgb(200, 200, 208),
-            edit_bg: rgb(255, 255, 255),
+            bg: 0xF5F5F7,
+            card: 0xFFFFFF,
+            border: 0xD4D4D8,
+            border_hover: 0xA1A1AA,
+            text: 0x18181B,
+            muted: 0x64646E,
+            accent: 0x2563EB,
+            accent_hover: 0x1D4ED8,
+            accent_press: 0x1E40AF,
+            ok: 0x16A34A,
+            err: 0xDC2626,
+            uac_bg: 0xEFF6FF,
+            uac_border: 0x93C5FD,
+            uac_text: 0x1E3A8A,
+            btn_bg: 0xFFFFFF,
+            btn_hover: 0xF4F4F6,
+            btn_press: 0xE4E4E8,
+            btn_border: 0xC8C8D0,
+            edit_bg: 0xFFFFFF,
         }
     }
 }
@@ -139,16 +166,13 @@ struct AppState {
     message: String,
     installed_exe: Option<PathBuf>,
     hwnd_edit: HWND,
-    hwnd_lang: HWND,
-    hwnd_primary: HWND,
-    hwnd_cancel: HWND,
-    font_title: HFONT,
-    font_bold: HFONT,
-    font_body: HFONT,
-    font_small: HFONT,
-    brush_bg: HBRUSH,
+    font_edit: HFONT,
     brush_edit: HBRUSH,
-    checkbox_rects: [RECT; 4],
+    d2d: D2d,
+    hits: Vec<(RectF, Hit)>,
+    hover: Option<Hit>,
+    pressed: Option<Hit>,
+    tracking: bool,
 }
 
 impl AppState {
@@ -170,44 +194,12 @@ impl AppState {
         }
     }
 
-    fn update_control_labels(&self) {
-        unsafe {
-            let lang_txt = wide(if self.is_vi { "EN" } else { "VI" });
-            SetWindowTextW(self.hwnd_lang, lang_txt.as_ptr());
-
-            let primary_txt = if self.status == Status::Done {
-                if self.is_vi { "Hoàn tất" } else { "Finish" }
-            } else {
-                match (self.mode, self.is_vi, self.enable_startup_task) {
-                    (Mode::Install, true, true) => "Cài đặt (UAC)",
-                    (Mode::Install, true, false) => "Cài đặt",
-                    (Mode::Install, false, true) => "Install (UAC)",
-                    (Mode::Install, false, false) => "Install",
-                    (Mode::Uninstall, true, _) => "Gỡ cài đặt",
-                    (Mode::Uninstall, false, _) => "Uninstall",
-                }
-            };
-            let primary_w = wide(primary_txt);
-            SetWindowTextW(self.hwnd_primary, primary_w.as_ptr());
-
-            let cancel_w = wide(if self.is_vi { "Đóng" } else { "Cancel" });
-            SetWindowTextW(self.hwnd_cancel, cancel_w.as_ptr());
-
-            ShowWindow(
-                self.hwnd_cancel,
-                if self.status == Status::Done {
-                    SW_HIDE
-                } else {
-                    SW_SHOW
-                },
-            );
-            if !self.hwnd_edit.is_null() {
-                EnableWindow(self.hwnd_edit, i32::from(self.status != Status::Done));
-            }
-            InvalidateRect(self.hwnd_lang, null(), 1);
-            InvalidateRect(self.hwnd_primary, null(), 1);
-            InvalidateRect(self.hwnd_cancel, null(), 1);
-        }
+    fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|((rx, ry, rw, rh), _)| x >= *rx && x < rx + rw && y >= *ry && y < ry + rh)
+            .map(|(_, h)| *h)
     }
 
     fn run_primary(&mut self, hwnd: HWND) {
@@ -244,10 +236,10 @@ impl AppState {
                                 "{APP_NAME} v{APP_VERSION} installed! Zero-delay Task Scheduler startup enabled."
                             ),
                             (AutostartOutcome::RegistryRunFallback, true) => format!(
-                                "Đã cài đặt {APP_NAME} v{APP_VERSION}! (Từ chối UAC — đã dùng khởi động thường Registry Run.)"
+                                "Đã cài đặt {APP_NAME} v{APP_VERSION}! (Từ chối UAC, đã dùng khởi động thường Registry Run.)"
                             ),
                             (AutostartOutcome::RegistryRunFallback, false) => format!(
-                                "{APP_NAME} v{APP_VERSION} installed! (UAC declined — fell back to Registry Run.)"
+                                "{APP_NAME} v{APP_VERSION} installed! (UAC declined, fell back to Registry Run.)"
                             ),
                             (AutostartOutcome::Disabled, true) => {
                                 format!("Đã cài đặt thành công {APP_NAME} v{APP_VERSION}!")
@@ -278,9 +270,11 @@ impl AppState {
                 }
             },
         }
-        self.update_control_labels();
         unsafe {
-            InvalidateRect(hwnd, null(), 1);
+            if !self.hwnd_edit.is_null() {
+                EnableWindow(self.hwnd_edit, i32::from(self.status != Status::Done));
+            }
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 }
@@ -288,18 +282,8 @@ impl AppState {
 impl Drop for AppState {
     fn drop(&mut self) {
         unsafe {
-            for f in [
-                self.font_title,
-                self.font_bold,
-                self.font_body,
-                self.font_small,
-            ] {
-                if !f.is_null() {
-                    DeleteObject(f);
-                }
-            }
-            if !self.brush_bg.is_null() {
-                DeleteObject(self.brush_bg);
+            if !self.font_edit.is_null() {
+                DeleteObject(self.font_edit);
             }
             if !self.brush_edit.is_null() {
                 DeleteObject(self.brush_edit);
@@ -331,15 +315,15 @@ fn detect_windows_dark_theme() -> bool {
     }
 }
 
-unsafe fn make_font(pt: i32, weight: i32, dpi: i32) -> HFONT {
-    let height = -((pt * dpi + 36) / 72);
+unsafe fn make_edit_font(dpi: i32) -> HFONT {
+    let height = -((10 * dpi + 36) / 72);
     let face = wide("Segoe UI");
     CreateFontW(
         height,
         0,
         0,
         0,
-        weight,
+        FW_NORMAL as i32,
         0,
         0,
         0,
@@ -352,376 +336,280 @@ unsafe fn make_font(pt: i32, weight: i32, dpi: i32) -> HFONT {
     )
 }
 
-unsafe fn draw_text(hdc: HDC, font: HFONT, color: u32, text: &str, mut rect: RECT, flags: u32) {
-    let old = SelectObject(hdc, font);
-    SetTextColor(hdc, color);
-    SetBkMode(hdc, TRANSPARENT as i32);
-    let mut w = wide(text);
-    // Strip trailing null from length for DrawTextW.
-    let len = w.len().saturating_sub(1) as i32;
-    DrawTextW(hdc, w.as_mut_ptr(), len, &mut rect, flags);
-    SelectObject(hdc, old);
-}
-
-unsafe fn draw_round_box(hdc: HDC, r: RECT, fill: u32, border: u32, radius: i32) {
-    let brush = CreateSolidBrush(fill);
-    let pen = CreatePen(PS_SOLID, 1, border);
-    let old_b = SelectObject(hdc, brush);
-    let old_p = SelectObject(hdc, pen);
-    RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-    SelectObject(hdc, old_b);
-    SelectObject(hdc, old_p);
-    DeleteObject(brush);
-    DeleteObject(pen);
-}
-
-unsafe fn draw_checkbox(
-    hdc: HDC,
-    st: &AppState,
-    rect: RECT,
-    checked: bool,
-    disabled: bool,
-    label: &str,
-) {
-    let box_sz = st.s(16);
-    let cy = (rect.top + rect.bottom) / 2;
-    let b = RECT {
-        left: rect.left,
-        top: cy - box_sz / 2,
-        right: rect.left + box_sz,
-        bottom: cy - box_sz / 2 + box_sz,
-    };
-
-    let (fill, border) = if checked {
-        (st.theme.accent, st.theme.accent)
-    } else {
-        (st.theme.card, st.theme.border)
-    };
-    draw_round_box(hdc, b, fill, border, st.s(4));
-
-    if checked {
-        let pen = CreatePen(PS_SOLID, st.s(2).max(2), rgb(255, 255, 255));
-        let old_p = SelectObject(hdc, pen);
-        MoveToEx(hdc, b.left + st.s(3), cy, null_mut());
-        LineTo(hdc, b.left + st.s(7), cy + st.s(4));
-        LineTo(hdc, b.right - st.s(3), cy - st.s(4));
-        SelectObject(hdc, old_p);
-        DeleteObject(pen);
-    }
-
-    let text_rc = RECT {
-        left: b.right + st.s(8),
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    };
-    let color = if disabled {
-        st.theme.muted
-    } else {
-        st.theme.text
-    };
-    draw_text(
-        hdc,
-        st.font_body,
-        color,
-        label,
-        text_rc,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-}
-
 unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    BeginPaint(hwnd, &mut ps);
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
-    FillRect(hdc, &client, st.brush_bg);
+    let px_w = (client.right - client.left).max(1) as u32;
+    let px_h = (client.bottom - client.top).max(1) as u32;
+    let dpi = st.dpi as f32;
+    let w = px_w as f32 * 96.0 / dpi;
+    let h = px_h as f32 * 96.0 / dpi;
 
-    let pad = st.s(22);
-    let right = client.right - pad;
+    let pad = 22.0f32;
+    let right = w - pad;
+    let theme = st.theme;
+    let mode = st.mode;
+    let is_vi = st.is_vi;
+    let status = st.status;
+    let hover = st.hover;
+    let pressed = st.pressed;
+    let create_start_menu = st.create_start_menu;
+    let create_desktop = st.create_desktop;
+    let enable_startup_task = st.enable_startup_task;
+    let launch_after_install = st.launch_after_install;
+    let install_dir = st.install_dir.clone();
+    let message = st.message.clone();
 
-    // Header title + subtitle
-    let title = match (st.mode, st.is_vi) {
-        (Mode::Install, true) => format!("Cài đặt {APP_NAME} v{APP_VERSION}"),
-        (Mode::Install, false) => format!("Install {APP_NAME} v{APP_VERSION}"),
-        (Mode::Uninstall, true) => format!("Gỡ cài đặt {APP_NAME} v{APP_VERSION}"),
-        (Mode::Uninstall, false) => format!("Uninstall {APP_NAME} v{APP_VERSION}"),
-    };
-    draw_text(
-        hdc,
-        st.font_title,
-        st.theme.text,
-        &title,
-        RECT {
-            left: pad,
-            top: st.s(16),
-            right: right - st.s(54),
-            bottom: st.s(44),
-        },
-        DT_LEFT | DT_SINGLELINE,
-    );
+    let mut hits: Vec<(RectF, Hit)> = Vec::with_capacity(8);
 
-    let subtitle = if st.is_vi {
-        "Thanh taskbar kính mờ nổi cho Windows 11 — cài đặt cố định vào máy"
-    } else {
-        "Floating frosted glass taskbar for Windows 11 — per-user installation"
-    };
-    draw_text(
-        hdc,
-        st.font_small,
-        st.theme.muted,
-        subtitle,
-        RECT {
-            left: pad,
-            top: st.s(46),
-            right: right - st.s(54),
-            bottom: st.s(66),
-        },
-        DT_LEFT | DT_SINGLELINE,
-    );
+    st.d2d.draw(WinHwnd(hwnd), px_w, px_h, dpi, |c| {
+        c.clear(theme.bg);
 
-    // Separator
-    let sep_y = st.s(74);
-    let sep_pen = CreatePen(PS_SOLID, 1, st.theme.border);
-    let old_p = SelectObject(hdc, sep_pen);
-    MoveToEx(hdc, pad, sep_y, null_mut());
-    LineTo(hdc, right, sep_y);
-    SelectObject(hdc, old_p);
-    DeleteObject(sep_pen);
-
-    let mut y = st.s(86);
-    st.checkbox_rects = [RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    }; 4];
-
-    match st.mode {
-        Mode::Install => {
-            let dir_label = if st.is_vi {
-                "Thư mục cài đặt:"
-            } else {
-                "Install location:"
-            };
-            draw_text(
-                hdc,
-                st.font_bold,
-                st.theme.text,
-                dir_label,
-                RECT {
-                    left: pad,
-                    top: y,
-                    right,
-                    bottom: y + st.s(20),
-                },
-                DT_LEFT | DT_SINGLELINE,
-            );
-            // EDIT control occupies y + 24 .. y + 52
-            y += st.s(62);
-
-            let disabled = st.status == Status::Done;
-            let row_h = st.s(24);
-            let labels = if st.is_vi {
-                [
-                    "Tạo shortcut trong Start Menu",
-                    "Tạo shortcut ngoài Desktop",
-                    "Chạy cùng Windows khi đăng nhập (xin quyền Quản trị viên UAC)",
-                    "Mở PuwBar ngay sau khi cài xong",
-                ]
-            } else {
-                [
-                    "Create Start Menu shortcut",
-                    "Create Desktop shortcut",
-                    "Start with Windows at logon (requests Administrator UAC)",
-                    "Launch PuwBar after installation",
-                ]
-            };
-            let checked = [
-                st.create_start_menu,
-                st.create_desktop,
-                st.enable_startup_task,
-                st.launch_after_install,
-            ];
-
-            for i in 0..3 {
-                let rc = RECT {
-                    left: pad,
-                    top: y,
-                    right,
-                    bottom: y + row_h,
-                };
-                st.checkbox_rects[i] = rc;
-                draw_checkbox(hdc, st, rc, checked[i], disabled, labels[i]);
-                y += st.s(26);
-            }
-
-            if st.enable_startup_task {
-                y += st.s(4);
-                let box_h = st.s(62);
-                let uac_rc = RECT {
-                    left: pad,
-                    top: y,
-                    right,
-                    bottom: y + box_h,
-                };
-                draw_round_box(
-                    hdc,
-                    uac_rc,
-                    st.theme.uac_bg,
-                    st.theme.uac_border,
-                    st.s(8),
-                );
-                let uac_note = if st.is_vi {
-                    "Windows sẽ hiện hộp thoại UAC xin quyền Quản trị viên để đăng ký tác vụ khởi động tức thì (Task Scheduler, độ trễ 0 giây). Nếu từ chối UAC, PuwBar sẽ tự chuyển sang khởi động thường (Registry Run)."
-                } else {
-                    "Windows will show a UAC prompt to register a zero-delay Task Scheduler logon task (HighestAvailable). If declined, PuwBar falls back to standard Registry Run."
-                };
-                draw_text(
-                    hdc,
-                    st.font_small,
-                    st.theme.uac_text,
-                    uac_note,
-                    RECT {
-                        left: uac_rc.left + st.s(10),
-                        top: uac_rc.top + st.s(7),
-                        right: uac_rc.right - st.s(10),
-                        bottom: uac_rc.bottom - st.s(6),
-                    },
-                    DT_LEFT | DT_WORDBREAK,
-                );
-                y += box_h + st.s(6);
-            }
-
-            let rc3 = RECT {
-                left: pad,
-                top: y,
-                right,
-                bottom: y + row_h,
-            };
-            st.checkbox_rects[3] = rc3;
-            draw_checkbox(hdc, st, rc3, checked[3], disabled, labels[3]);
-            y += st.s(30);
-        }
-        Mode::Uninstall => {
-            let desc = if st.is_vi {
-                format!(
-                    "Gỡ cài đặt sẽ dừng PuwBar (khôi phục taskbar gốc Windows 11), xóa tác vụ khởi động cùng Windows (có thể hỏi UAC), xóa shortcut và thư mục:\n\n{}",
-                    st.install_dir
-                )
-            } else {
-                format!(
-                    "Uninstalling will stop PuwBar (restoring the native Windows 11 taskbar), remove startup tasks (may prompt UAC), shortcuts, and:\n\n{}",
-                    st.install_dir
-                )
-            };
-            draw_text(
-                hdc,
-                st.font_body,
-                st.theme.text,
-                &desc,
-                RECT {
-                    left: pad,
-                    top: y + st.s(4),
-                    right,
-                    bottom: y + st.s(110),
-                },
-                DT_LEFT | DT_WORDBREAK,
-            );
-            y += st.s(120);
-        }
-    }
-
-    // Unsigned & official source notice (same as puw-notch)
-    let notice = if st.is_vi {
-        "Bản cài đặt chưa có chữ ký số (Unsigned) · Chỉ tải từ github.com/erikpuw/puwbar"
-    } else {
-        "Unsigned installer build · Download only from github.com/erikpuw/puwbar"
-    };
-    draw_text(
-        hdc,
-        st.font_small,
-        st.theme.muted,
-        notice,
-        RECT {
-            left: pad,
-            top: y,
-            right,
-            bottom: y + st.s(18),
-        },
-        DT_LEFT | DT_SINGLELINE,
-    );
-    y += st.s(22);
-
-    // Status message
-    if !st.message.is_empty() {
-        let color = match st.status {
-            Status::Done => st.theme.ok,
-            Status::Failed => st.theme.err,
-            Status::Ready => st.theme.accent,
+        // Header title + subtitle
+        let title = match (mode, is_vi) {
+            (Mode::Install, true) => format!("Cài đặt {APP_NAME} v{APP_VERSION}"),
+            (Mode::Install, false) => format!("Install {APP_NAME} v{APP_VERSION}"),
+            (Mode::Uninstall, true) => format!("Gỡ cài đặt {APP_NAME} v{APP_VERSION}"),
+            (Mode::Uninstall, false) => format!("Uninstall {APP_NAME} v{APP_VERSION}"),
         };
-        draw_text(
-            hdc,
-            st.font_bold,
-            color,
-            &st.message,
-            RECT {
-                left: pad,
-                top: y,
-                right,
-                bottom: client.bottom - st.s(54),
-            },
-            DT_LEFT | DT_WORDBREAK,
+        c.text(pad, 15.0, right - pad - 54.0, 28.0, &title, 20.0, true, theme.text, 0);
+
+        let subtitle = if is_vi {
+            "Thanh taskbar kính mờ nổi cho Windows 11, cài đặt cố định vào máy"
+        } else {
+            "Floating frosted glass taskbar for Windows 11, per-user installation"
+        };
+        c.text(pad, 45.0, right - pad - 54.0, 20.0, subtitle, 12.0, false, theme.muted, 0);
+
+        // Top-right language toggle button
+        let lang_r = (right - 44.0, 18.0, 44.0, 28.0);
+        let lang_bg = if pressed == Some(Hit::Lang) {
+            theme.btn_press
+        } else if hover == Some(Hit::Lang) {
+            theme.btn_hover
+        } else {
+            theme.btn_bg
+        };
+        c.round_box(lang_r.0, lang_r.1, lang_r.2, lang_r.3, 7.0, lang_bg, theme.btn_border);
+        c.text(
+            lang_r.0,
+            lang_r.1,
+            lang_r.2,
+            lang_r.3,
+            if is_vi { "EN" } else { "VI" },
+            13.0,
+            false,
+            theme.text,
+            1,
         );
-    }
+        hits.push((lang_r, Hit::Lang));
 
+        // Separator
+        c.line(pad, 74.5, right, 74.5, theme.border, 1.0);
+
+        let mut y = 86.0f32;
+        match mode {
+            Mode::Install => {
+                let dir_label = if is_vi {
+                    "Thư mục cài đặt:"
+                } else {
+                    "Install location:"
+                };
+                c.text(pad, y, right - pad, 20.0, dir_label, 13.0, true, theme.text, 0);
+
+                // Smooth Direct2D rounded frame around the borderless native EDIT control
+                c.round_box(pad, y + 24.0, right - pad, 30.0, 6.0, theme.edit_bg, theme.border);
+                y += 66.0;
+
+                let disabled = status == Status::Done;
+                let labels = if is_vi {
+                    [
+                        "Tạo shortcut trong Start Menu",
+                        "Tạo shortcut ngoài Desktop",
+                        "Chạy cùng Windows khi đăng nhập (xin quyền Quản trị viên UAC)",
+                        "Mở PuwBar ngay sau khi cài xong",
+                    ]
+                } else {
+                    [
+                        "Create Start Menu shortcut",
+                        "Create Desktop shortcut",
+                        "Start with Windows at logon (requests Administrator UAC)",
+                        "Launch PuwBar after installation",
+                    ]
+                };
+                let checked = [
+                    create_start_menu,
+                    create_desktop,
+                    enable_startup_task,
+                    launch_after_install,
+                ];
+
+                let mut draw_cb = |idx: usize, row_y: f32| {
+                    let row = (pad, row_y, right - pad, 24.0);
+                    let box_sz = 18.0f32;
+                    let bx = row.0;
+                    let by = row.1 + (row.3 - box_sz) * 0.5;
+                    let is_hot = !disabled && hover == Some(Hit::Check(idx));
+                    let (fill, border) = if checked[idx] {
+                        (
+                            if is_hot { theme.accent_hover } else { theme.accent },
+                            if is_hot { theme.accent_hover } else { theme.accent },
+                        )
+                    } else {
+                        (
+                            theme.card,
+                            if is_hot { theme.border_hover } else { theme.border },
+                        )
+                    };
+                    c.round_box(bx, by, box_sz, box_sz, 5.0, fill, border);
+                    if checked[idx] {
+                        c.checkmark(bx, by, box_sz, 0xFFFFFF);
+                    }
+                    c.text(
+                        bx + box_sz + 9.0,
+                        row.1,
+                        row.2 - box_sz - 9.0,
+                        row.3,
+                        labels[idx],
+                        13.0,
+                        false,
+                        if disabled { theme.muted } else { theme.text },
+                        0,
+                    );
+                    if !disabled {
+                        hits.push((row, Hit::Check(idx)));
+                    }
+                };
+
+                for i in 0..3 {
+                    draw_cb(i, y);
+                    y += 28.0;
+                }
+
+                if enable_startup_task {
+                    y += 2.0;
+                    let box_h = 60.0f32;
+                    c.round_box(pad, y, right - pad, box_h, 8.0, theme.uac_bg, theme.uac_border);
+                    let uac_note = if is_vi {
+                        "Windows sẽ hiện hộp thoại UAC xin quyền Quản trị viên để đăng ký tác vụ khởi động tức thì (Task Scheduler, độ trễ 0 giây). Nếu từ chối UAC, PuwBar sẽ tự chuyển sang khởi động thường (Registry Run)."
+                    } else {
+                        "Windows will show a UAC prompt to register a zero-delay Task Scheduler logon task (HighestAvailable). If declined, PuwBar falls back to standard Registry Run."
+                    };
+                    c.text(pad + 10.0, y + 7.0, right - pad - 20.0, box_h - 12.0, uac_note, 11.5, false, theme.uac_text, 2);
+                    y += box_h + 6.0;
+                }
+
+                draw_cb(3, y);
+                y += 30.0;
+            }
+            Mode::Uninstall => {
+                let desc = if is_vi {
+                    format!(
+                        "Gỡ cài đặt sẽ dừng PuwBar (khôi phục taskbar gốc Windows 11), xóa tác vụ khởi động cùng Windows (có thể hỏi UAC), xóa shortcut và thư mục:\n\n{install_dir}"
+                    )
+                } else {
+                    format!(
+                        "Uninstalling will stop PuwBar (restoring the native Windows 11 taskbar), remove startup tasks (may prompt UAC), shortcuts, and:\n\n{install_dir}"
+                    )
+                };
+                c.text(pad, y + 4.0, right - pad, 110.0, &desc, 13.0, false, theme.text, 2);
+                y += 120.0;
+            }
+        }
+
+        // Official source notice
+        let notice = if is_vi {
+            "Bản cài đặt chưa có chữ ký số (Unsigned) · Chỉ tải từ github.com/erikpuw/puwbar"
+        } else {
+            "Unsigned installer build · Download only from github.com/erikpuw/puwbar"
+        };
+        c.text(pad, y, right - pad, 18.0, notice, 11.5, false, theme.muted, 0);
+        y += 22.0;
+
+        // Status message
+        if !message.is_empty() {
+            let color = match status {
+                Status::Done => theme.ok,
+                Status::Failed => theme.err,
+                Status::Ready => theme.accent,
+            };
+            c.text(pad, y, right - pad, (h - 58.0 - y).max(20.0), &message, 12.5, true, color, 2);
+        }
+
+        // Bottom buttons
+        let btn_h = 34.0f32;
+        let btn_y = h - pad - btn_h;
+        let cancel_w = 92.0f32;
+        let primary_w = 138.0f32;
+
+        if status != Status::Done {
+            let cancel_r = (right - cancel_w, btn_y, cancel_w, btn_h);
+            let c_bg = if pressed == Some(Hit::Cancel) {
+                theme.btn_press
+            } else if hover == Some(Hit::Cancel) {
+                theme.btn_hover
+            } else {
+                theme.btn_bg
+            };
+            c.round_box(cancel_r.0, cancel_r.1, cancel_r.2, cancel_r.3, 7.0, c_bg, theme.btn_border);
+            c.text(
+                cancel_r.0,
+                cancel_r.1,
+                cancel_r.2,
+                cancel_r.3,
+                if is_vi { "Đóng" } else { "Cancel" },
+                13.0,
+                false,
+                theme.text,
+                1,
+            );
+            hits.push((cancel_r, Hit::Cancel));
+        }
+
+        let primary_x = if status == Status::Done {
+            right - primary_w
+        } else {
+            right - cancel_w - 10.0 - primary_w
+        };
+        let primary_r = (primary_x, btn_y, primary_w, btn_h);
+        let p_bg = if pressed == Some(Hit::Primary) {
+            theme.accent_press
+        } else if hover == Some(Hit::Primary) {
+            theme.accent_hover
+        } else {
+            theme.accent
+        };
+        let primary_txt = if status == Status::Done {
+            if is_vi { "Hoàn tất" } else { "Finish" }
+        } else {
+            match (mode, is_vi, enable_startup_task) {
+                (Mode::Install, true, true) => "Cài đặt (UAC)",
+                (Mode::Install, true, false) => "Cài đặt",
+                (Mode::Install, false, true) => "Install (UAC)",
+                (Mode::Install, false, false) => "Install",
+                (Mode::Uninstall, true, _) => "Gỡ cài đặt",
+                (Mode::Uninstall, false, _) => "Uninstall",
+            }
+        };
+        c.round_box(primary_r.0, primary_r.1, primary_r.2, primary_r.3, 7.0, p_bg, p_bg);
+        c.text(
+            primary_r.0,
+            primary_r.1,
+            primary_r.2,
+            primary_r.3,
+            primary_txt,
+            13.0,
+            true,
+            0xFFFFFF,
+            1,
+        );
+        hits.push((primary_r, Hit::Primary));
+    });
+
+    st.hits = hits;
     EndPaint(hwnd, &ps);
-}
-
-unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT, st: &AppState) {
-    let is_primary = dis.CtlID == ID_BTN_PRIMARY as u32;
-    let pressed = (dis.itemState & ODS_SELECTED) != 0;
-    let (fill, border, text_color) = if is_primary {
-        (
-            if pressed {
-                st.theme.accent_hover
-            } else {
-                st.theme.accent
-            },
-            st.theme.accent,
-            rgb(255, 255, 255),
-        )
-    } else {
-        (
-            if pressed {
-                st.theme.border
-            } else {
-                st.theme.btn_bg
-            },
-            st.theme.btn_border,
-            st.theme.text,
-        )
-    };
-
-    FillRect(dis.hDC, &dis.rcItem, st.brush_bg);
-    draw_round_box(dis.hDC, dis.rcItem, fill, border, st.s(8));
-
-    let mut buf = [0u16; 64];
-    let len = GetWindowTextW(dis.hwndItem, buf.as_mut_ptr(), buf.len() as i32) as usize;
-    let label = String::from_utf16_lossy(&buf[..len]);
-    let font = if is_primary {
-        st.font_bold
-    } else {
-        st.font_body
-    };
-    draw_text(
-        dis.hDC,
-        font,
-        text_color,
-        &label,
-        dis.rcItem,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -758,78 +646,25 @@ unsafe extern "system" fn wnd_proc(
             GetClientRect(hwnd, &mut client);
             let right = client.right - pad;
 
-            // Language toggle button (top-right)
-            st.hwnd_lang = CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide("EN").as_ptr(),
-                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-                right - st.s(44),
-                st.s(18),
-                st.s(44),
-                st.s(28),
-                hwnd,
-                ID_BTN_LANG as HMENU,
-                inst,
-                null(),
-            );
-
-            // Install path EDIT box (Install mode only)
             if st.mode == Mode::Install {
+                let inset_x = st.s(9);
+                let inset_y = st.s(6);
                 st.hwnd_edit = CreateWindowExW(
-                    WS_EX_CLIENTEDGE,
+                    0,
                     wide("EDIT").as_ptr(),
                     wide(&st.install_dir).as_ptr(),
                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-                    pad,
-                    st.s(110),
-                    right - pad,
-                    st.s(28),
+                    pad + inset_x,
+                    st.s(110) + inset_y,
+                    (right - pad) - inset_x * 2,
+                    st.s(30) - inset_y * 2,
                     hwnd,
                     ID_EDIT_DIR as HMENU,
                     inst,
                     null(),
                 );
-                SendMessageW(st.hwnd_edit, WM_SETFONT, st.font_body as WPARAM, 1);
+                SendMessageW(st.hwnd_edit, WM_SETFONT, st.font_edit as WPARAM, 1);
             }
-
-            // Bottom buttons (right-aligned)
-            let btn_h = st.s(34);
-            let btn_y = client.bottom - pad - btn_h;
-            let cancel_w = st.s(92);
-            let primary_w = st.s(138);
-
-            st.hwnd_cancel = CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide("Đóng").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
-                right - cancel_w,
-                btn_y,
-                cancel_w,
-                btn_h,
-                hwnd,
-                ID_BTN_CANCEL as HMENU,
-                inst,
-                null(),
-            );
-
-            st.hwnd_primary = CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide("Cài đặt (UAC)").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
-                right - cancel_w - st.s(10) - primary_w,
-                btn_y,
-                primary_w,
-                btn_h,
-                hwnd,
-                ID_BTN_PRIMARY as HMENU,
-                inst,
-                null(),
-            );
-
-            st.update_control_labels();
             0
         }
         WM_PAINT => {
@@ -837,24 +672,78 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_ERASEBKGND => 1,
-        WM_DRAWITEM => {
-            let dis = &*(lparam as *const DRAWITEMSTRUCT);
-            draw_owner_button(dis, st);
-            1
-        }
         WM_CTLCOLOREDIT => {
             let hdc = wparam as HDC;
-            SetTextColor(hdc, st.theme.text);
-            SetBkColor(hdc, st.theme.edit_bg);
+            SetTextColor(hdc, to_colorref(st.theme.text));
+            SetBkColor(hdc, to_colorref(st.theme.edit_bg));
             st.brush_edit as isize
         }
+        WM_MOUSEMOVE => {
+            if !st.tracking {
+                st.tracking = true;
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut tme);
+            }
+            let k = st.dpi as f32 / 96.0;
+            let x = (lparam & 0xFFFF) as i16 as f32 / k;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as f32 / k;
+            let next = st.hit_at(x, y);
+            if next != st.hover {
+                st.hover = next;
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            st.tracking = false;
+            if st.hover.is_some() || st.pressed.is_some() {
+                st.hover = None;
+                st.pressed = None;
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT && st.hover.is_some() {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let k = st.dpi as f32 / 96.0;
+            let x = (lparam & 0xFFFF) as i16 as f32 / k;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as f32 / k;
+            st.pressed = st.hit_at(x, y);
+            if st.pressed.is_some() {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
         WM_LBUTTONUP => {
-            if st.mode == Mode::Install && st.status != Status::Done {
-                let x = (lparam & 0xFFFF) as i16 as i32;
-                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                for i in 0..4 {
-                    let r = st.checkbox_rects[i];
-                    if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+            let k = st.dpi as f32 / 96.0;
+            let x = (lparam & 0xFFFF) as i16 as f32 / k;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as f32 / k;
+            let target = st.hit_at(x, y);
+            let was = st.pressed.take();
+            if was.is_some() && was == target {
+                match target {
+                    Some(Hit::Lang) => {
+                        st.is_vi = !st.is_vi;
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    Some(Hit::Primary) => {
+                        st.run_primary(hwnd);
+                    }
+                    Some(Hit::Cancel) => {
+                        DestroyWindow(hwnd);
+                    }
+                    Some(Hit::Check(i)) if st.mode == Mode::Install && st.status != Status::Done => {
                         match i {
                             0 => st.create_start_menu = !st.create_start_menu,
                             1 => st.create_desktop = !st.create_desktop,
@@ -862,29 +751,12 @@ unsafe extern "system" fn wnd_proc(
                             3 => st.launch_after_install = !st.launch_after_install,
                             _ => {}
                         }
-                        st.update_control_labels();
-                        InvalidateRect(hwnd, null(), 1);
-                        break;
+                        InvalidateRect(hwnd, null(), 0);
                     }
+                    _ => {}
                 }
-            }
-            0
-        }
-        WM_COMMAND => {
-            let id = (wparam & 0xFFFF) as isize;
-            match id {
-                ID_BTN_LANG => {
-                    st.is_vi = !st.is_vi;
-                    st.update_control_labels();
-                    InvalidateRect(hwnd, null(), 1);
-                }
-                ID_BTN_PRIMARY => {
-                    st.run_primary(hwnd);
-                }
-                ID_BTN_CANCEL => {
-                    DestroyWindow(hwnd);
-                }
-                _ => {}
+            } else if was.is_some() {
+                InvalidateRect(hwnd, null(), 0);
             }
             0
         }
@@ -934,15 +806,27 @@ fn main() {
         };
         InitCommonControlsEx(&icc);
 
+        let Ok(d2d) = D2d::new() else {
+            return;
+        };
+
         let inst = GetModuleHandleW(null());
         let class_name = wide("PuwBarSetupWindow");
         let icon = LoadImageW(
             inst,
             std::ptr::without_provenance::<u16>(1),
             IMAGE_ICON,
-            0,
-            0,
-            LR_DEFAULTSIZE | LR_SHARED,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_SHARED,
+        ) as HICON;
+        let icon_sm = LoadImageW(
+            inst,
+            std::ptr::without_provenance::<u16>(1),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
         ) as HICON;
 
         let wc = WNDCLASSEXW {
@@ -957,7 +841,7 @@ fn main() {
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: icon,
+            hIconSm: icon_sm,
         };
         RegisterClassExW(&wc);
 
@@ -965,8 +849,8 @@ fn main() {
         let desktop_dpi = GetDpiForWindow(GetDesktopWindow()) as i32;
         let dpi = if desktop_dpi > 0 { desktop_dpi } else { 96 };
 
-        let scale = |px: i32| (px * dpi + 48) / 96;
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let scale = |px: f32| ((px * dpi as f32) / 96.0).round() as i32;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -977,19 +861,13 @@ fn main() {
         let full_w = rc.right - rc.left;
         let full_h = rc.bottom - rc.top;
 
-        // Center window on primary monitor work area.
         let mut work = RECT {
             left: 0,
             top: 0,
             right: GetSystemMetrics(SM_CXSCREEN),
             bottom: GetSystemMetrics(SM_CYSCREEN),
         };
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            (&raw mut work).cast(),
-            0,
-        );
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
         let x = work.left + ((work.right - work.left) - full_w) / 2;
         let y = work.top + ((work.bottom - work.top) - full_h) / 2;
 
@@ -1007,21 +885,13 @@ fn main() {
             message: String::new(),
             installed_exe: None,
             hwnd_edit: null_mut(),
-            hwnd_lang: null_mut(),
-            hwnd_primary: null_mut(),
-            hwnd_cancel: null_mut(),
-            font_title: make_font(15, FW_SEMIBOLD as i32, dpi),
-            font_bold: make_font(10, FW_SEMIBOLD as i32, dpi),
-            font_body: make_font(10, FW_NORMAL as i32, dpi),
-            font_small: make_font(9, FW_NORMAL as i32, dpi),
-            brush_bg: CreateSolidBrush(theme.bg),
-            brush_edit: CreateSolidBrush(theme.edit_bg),
-            checkbox_rects: [RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            }; 4],
+            font_edit: make_edit_font(dpi),
+            brush_edit: CreateSolidBrush(to_colorref(theme.edit_bg)),
+            d2d,
+            hits: Vec::new(),
+            hover: None,
+            pressed: None,
+            tracking: false,
         });
 
         let title = wide(&format!("{APP_NAME} v{APP_VERSION} Setup"));
