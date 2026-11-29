@@ -490,6 +490,38 @@ unsafe fn show_hidden_taskbars() {
     });
 }
 
+/// Hides the native taskbar windows the moment they exist and keeps them hidden until the tap has
+/// restyled them (plus a short grace for the first elements), or `max_wait` passes. Without it, a
+/// logon or an Explorer restart shows the stock taskbar for a moment before PuwBar's glass replaces it.
+/// The caller must `ResetEvent` the tap-ready event first, or a stale signal ends the veil at once.
+fn spawn_taskbar_veil(max_wait: Duration) {
+    const GRACE: Duration = Duration::from_millis(600);
+    std::thread::spawn(move || unsafe {
+        const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+        let ready = OpenEventW(SYNCHRONIZE_ACCESS, 0, wide(READY_EVENT_NAME).as_ptr());
+        let deadline = std::time::Instant::now() + max_wait;
+        let mut styled_at: Option<std::time::Instant> = None;
+        loop {
+            for_each_taskbar(|hwnd| {
+                if IsWindowVisible(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            });
+            if styled_at.is_none() && !ready.is_null() && WaitForSingleObject(ready, 0) == WAIT_OBJECT_0 {
+                styled_at = Some(std::time::Instant::now());
+            }
+            if styled_at.is_some_and(|t| t.elapsed() >= GRACE) || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        show_hidden_taskbars();
+        if !ready.is_null() {
+            CloseHandle(ready);
+        }
+    });
+}
+
 unsafe fn attach_tap_with_retry(
     dll_path: &Path,
     ready_event: HANDLE,
@@ -939,8 +971,11 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         };
 
         // Ensure native taskbars are visible if a previous run left them hidden.
+        // Ensure native taskbars are visible if a previous run left them hidden, then veil them until styled
+        // (at logon the stock taskbar would otherwise show first and PuwBar's glass only replace it later).
         show_hidden_taskbars();
         ResetEvent(ready_event);
+        spawn_taskbar_veil(Duration::from_secs(10));
 
         // Sync persisted enabled surfaces & taskbar style for both Explorer and AppContainer hosts before attaching.
         sync_glass_cfg_file(read_surfaces_mask(), read_taskbar_style());
