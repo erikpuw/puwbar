@@ -3,6 +3,7 @@
 #include <unknwn.h>
 #include <ocidl.h>
 #include <xamlom.h>
+#include <dwmapi.h>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
 #include <windows.graphics.effects.interop.h>
@@ -2275,6 +2276,29 @@ private:
         }
     }
 
+    // After the taskbar changes edge a 48x48 white square stays at its start corner: the stock window's own surface,
+    // revealed because PuwBar makes the taskbar background transparent. Repainting does not clear it; hiding and showing
+    // the window does, but doing that while Explorer is still relaying out leaves the XAML island hidden (blank taskbar).
+    // Cloaking and uncloaking at the DWM level changes no window state, so Explorer does not react. Runs once the moves
+    // have settled; a newer move cancels an older pending refresh.
+    void ScheduleCloakRefresh() {
+        unsigned gen = ++m_refreshGen;
+        AddRef();
+        std::thread([this, gen]() {
+            Sleep(700);
+            if (gen == m_refreshGen.load()) {
+                if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+                    BOOL on = TRUE;
+                    DwmSetWindowAttribute(tray, DWMWA_CLOAK, &on, sizeof(on));
+                    Sleep(16);
+                    on = FALSE;
+                    DwmSetWindowAttribute(tray, DWMWA_CLOAK, &on, sizeof(on));
+                }
+            }
+            Release();
+        }).detach();
+    }
+
     void DispatchSyncAlignment() {
         winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
         {
@@ -2543,6 +2567,7 @@ private:
                         }
                         lastEdge = cur;
                         DispatchSyncAlignment();
+                        ScheduleCloakRefresh();
                         if (stuckKey && posEv) {
                             RegNotifyChangeKeyValue(stuckKey, FALSE, REG_NOTIFY_CHANGE_LAST_SET, posEv, TRUE);
                         }
@@ -2556,6 +2581,7 @@ private:
                             }
                             lastEdge = cur;
                             DispatchSyncAlignment();
+                            ScheduleCloakRefresh();
                         }
                     }
                 }
@@ -2618,6 +2644,7 @@ private:
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_orientationSwitched{false};
     std::thread m_watcher;
+    std::atomic<unsigned> m_refreshGen{0};
 };
 
 class PuwBarClassFactory : public IClassFactory {
