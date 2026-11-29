@@ -490,69 +490,6 @@ unsafe fn show_hidden_taskbars() {
     });
 }
 
-/// At launch the stock taskbar shows until PuwBar's glass is applied. Cover its screen area with a plain opaque window
-/// until the tap reports ready (plus a short grace), or `max_wait` passes. This is a separate window: the taskbar's own
-/// window is never hidden or shown (doing that left a white square at the taskbar's start corner after a position change).
-fn spawn_taskbar_cover(max_wait: Duration) {
-    const GRACE: Duration = Duration::from_millis(600);
-    std::thread::spawn(move || unsafe {
-        use windows_sys::Win32::UI::HiDpi::{
-            SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        };
-        const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
-        const SS_BLACKRECT: u32 = 0x4;
-        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let ready = OpenEventW(SYNCHRONIZE_ACCESS, 0, wide(READY_EVENT_NAME).as_ptr());
-        let deadline = std::time::Instant::now() + max_wait;
-        let mut cover: Option<HWND> = None;
-        let mut styled_at: Option<std::time::Instant> = None;
-        loop {
-            let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-            if cover.is_none() && !tray.is_null() && IsWindowVisible(tray) != 0 {
-                let mut rc: RECT = std::mem::zeroed();
-                GetWindowRect(tray, &mut rc);
-                let hwnd = CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-                    wide("STATIC").as_ptr(),
-                    null(),
-                    WS_POPUP | SS_BLACKRECT,
-                    rc.left,
-                    rc.top,
-                    rc.right - rc.left,
-                    rc.bottom - rc.top,
-                    null_mut(),
-                    null_mut(),
-                    null_mut(),
-                    null(),
-                );
-                if !hwnd.is_null() {
-                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    cover = Some(hwnd);
-                }
-            }
-            let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if styled_at.is_none() && !ready.is_null() && WaitForSingleObject(ready, 0) == WAIT_OBJECT_0 {
-                styled_at = Some(std::time::Instant::now());
-            }
-            if styled_at.is_some_and(|t| t.elapsed() >= GRACE) || std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if let Some(hwnd) = cover {
-            DestroyWindow(hwnd);
-        }
-        if !ready.is_null() {
-            CloseHandle(ready);
-        }
-        SetThreadDpiAwarenessContext(old);
-    });
-}
-
 unsafe fn attach_tap_with_retry(
     dll_path: &Path,
     ready_event: HANDLE,
@@ -1001,7 +938,6 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         // Ensure native taskbars are visible if a previous run left them hidden.
         show_hidden_taskbars();
         ResetEvent(ready_event);
-        spawn_taskbar_cover(Duration::from_secs(10));
 
         // Sync persisted enabled surfaces & taskbar style for both Explorer and AppContainer hosts before attaching.
         sync_glass_cfg_file(read_surfaces_mask(), read_taskbar_style());
