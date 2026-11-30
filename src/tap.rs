@@ -46,6 +46,7 @@ const TASKBAR_TINT_VALUE: &str = "TaskbarTint";
 const POPUP_TINT_VALUE: &str = "PopupTint";
 const TASKBAR_BLUR_VALUE: &str = "TaskbarBlur";
 const POPUP_BLUR_VALUE: &str = "PopupBlur";
+const MERGE_TRAY_VALUE: &str = "MergeTray";
 const DEFAULT_TASKBAR_TINT: u32 = 20;
 const DEFAULT_POPUP_TINT: u32 = 35;
 const DEFAULT_TASKBAR_BLUR: u32 = 6;
@@ -149,6 +150,7 @@ impl TaskbarStyle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_glass_cfg(
     surfaces: u32,
     style: TaskbarStyle,
@@ -157,9 +159,10 @@ fn format_glass_cfg(
     popup_tint: u32,
     taskbar_blur: u32,
     popup_blur: u32,
+    merge_tray: bool,
 ) -> String {
     format!(
-        "{:02x}:{}:{}:{}:{}:{}:{}",
+        "{:02x}:{}:{}:{}:{}:{}:{}:{}",
         surfaces & SURF_ALL,
         style as u32,
         theme.min(2),
@@ -167,9 +170,11 @@ fn format_glass_cfg(
         popup_tint.min(100),
         taskbar_blur.min(30),
         popup_blur.min(30),
+        u32::from(merge_tray),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_glass_cfg_file(
     surfaces: u32,
     style: TaskbarStyle,
@@ -178,6 +183,7 @@ fn sync_glass_cfg_file(
     popup_tint: u32,
     taskbar_blur: u32,
     popup_blur: u32,
+    merge_tray: bool,
 ) {
     static ACL_GRANTED: std::sync::Once = std::sync::Once::new();
     let cfg = std::env::temp_dir().join("puwbar_dark_tint.cfg");
@@ -191,6 +197,7 @@ fn sync_glass_cfg_file(
             popup_tint,
             taskbar_blur,
             popup_blur,
+            merge_tray,
         ),
     )
     .is_ok()
@@ -268,6 +275,10 @@ unsafe fn read_popup_blur() -> u32 {
     read_reg_dword(POPUP_BLUR_VALUE, DEFAULT_POPUP_BLUR).min(30)
 }
 
+unsafe fn read_merge_tray() -> bool {
+    read_reg_dword(MERGE_TRAY_VALUE, 0) != 0
+}
+
 unsafe fn sync_current_glass_cfg() {
     sync_glass_cfg_file(
         read_surfaces_mask(),
@@ -277,6 +288,7 @@ unsafe fn sync_current_glass_cfg() {
         read_popup_tint(),
         read_taskbar_blur(),
         read_popup_blur(),
+        read_merge_tray(),
     );
 }
 
@@ -316,6 +328,11 @@ unsafe fn save_popup_blur(px: u32) {
     sync_current_glass_cfg();
 }
 
+unsafe fn save_merge_tray(enable: bool) {
+    save_reg_dword(MERGE_TRAY_VALUE, u32::from(enable));
+    sync_current_glass_cfg();
+}
+
 /// Snapshot of every user preference the settings window shows.
 pub(crate) struct Prefs {
     pub style: u32,
@@ -325,6 +342,7 @@ pub(crate) struct Prefs {
     pub popup_tint: u32,
     pub taskbar_blur: u32,
     pub popup_blur: u32,
+    pub merge_tray: bool,
     pub autostart: bool,
     pub english: bool,
 }
@@ -349,6 +367,7 @@ pub(crate) fn prefs() -> Prefs {
             popup_tint: read_popup_tint(),
             taskbar_blur: read_taskbar_blur(),
             popup_blur: read_popup_blur(),
+            merge_tray: read_merge_tray(),
             autostart: is_autostart_enabled(),
             english: read_lang() == Lang::En,
         }
@@ -400,6 +419,13 @@ pub(crate) fn apply_taskbar_blur(px: u32) {
 pub(crate) fn apply_popup_blur(px: u32) {
     unsafe {
         save_popup_blur(px);
+        signal_reload();
+    }
+}
+
+pub(crate) fn apply_merge_tray(enable: bool) {
+    unsafe {
+        save_merge_tray(enable);
         signal_reload();
     }
 }
@@ -1206,13 +1232,13 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(3), TaskbarStyle::FlatFrosted);
         assert_eq!(TaskbarStyle::from_u32(4), TaskbarStyle::Clear);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12), "7f:0:0:20:35:6:12");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, false), "7f:0:0:20:35:6:12:0");
         assert_eq!(
-            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50, 0, 20),
-            "09:1:1:0:50:0:20"
+            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50, 0, 20, true),
+            "09:1:1:0:50:0:20:1"
         );
-        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30), "00:2:2:100:100:30:30");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99), "7f:3:2:100:100:30:30");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Clear, 0, 20, 35, 6, 12), "7f:4:0:20:35:6:12");
+        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, true), "00:2:2:100:100:30:30:1");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, false), "7f:3:2:100:100:30:30:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Clear, 0, 20, 35, 6, 12, false), "7f:4:0:20:35:6:12:0");
     }
 }

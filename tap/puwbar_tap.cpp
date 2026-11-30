@@ -78,6 +78,7 @@ struct GlassConfig {
     int popupTint = 35;   // 0..100
     int taskbarBlur = 6;  // 0..30 px
     int popupBlur = 12;   // 0..30 px
+    bool mergeTray = false;
     bool stop = false;
 
     uint64_t packed() const {
@@ -87,7 +88,8 @@ struct GlassConfig {
             | (static_cast<uint64_t>(taskbarTint & 0x7F) << 16)
             | (static_cast<uint64_t>(popupTint & 0x7F) << 24)
             | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
-            | (static_cast<uint64_t>(popupBlur & 0x3F) << 40);
+            | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
+            | (static_cast<uint64_t>(mergeTray ? 1 : 0) << 48);
     }
 };
 
@@ -174,6 +176,9 @@ static GlassConfig ReadGlassConfig() {
     }
     if (*p == ':' && p[1] != '\0') {
         cfg.popupBlur = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 30);
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.mergeTray = (strtol(p + 1, &p, 10) != 0);
     }
     return cfg;
 }
@@ -870,6 +875,7 @@ private:
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"HoverFlyoutBackgroundControl"
             || name == L"HoverFlyoutBackground"
+            || type == L"SystemTray.SystemTrayFrame"
             || name == L"SystemTrayFrameGrid"
             || name == L"OverflowFlyoutBackgroundBorder"
             || type == L"Windows.UI.Xaml.Controls.FlyoutPresenter"
@@ -1066,12 +1072,14 @@ private:
         }
 
         if (name == L"SystemTrayFrameGrid") {
-            bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
+            GlassConfig cfg = ReadGlassConfig();
+            bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
+            double edgeGap = cfg.mergeTray ? 0.0 : 8.0;
             xaml::Thickness margin = vertical
-                ? xaml::Thickness{2.0, 0.0, 2.0, 8.0}
+                ? xaml::Thickness{2.0, 0.0, 2.0, edgeGap}
                 : (reflectMode
-                    ? xaml::Thickness{0.0, 0.0, 8.0, 6.0}
-                    : (edge == TaskbarEdge::Top ? xaml::Thickness{0.0, 4.0, 8.0, 2.0} : xaml::Thickness{0.0, 2.0, 8.0, 4.0}));
+                    ? xaml::Thickness{0.0, 0.0, edgeGap, 6.0}
+                    : (edge == TaskbarEdge::Top ? xaml::Thickness{0.0, 4.0, edgeGap, 2.0} : xaml::Thickness{0.0, 2.0, edgeGap, 4.0}));
             xaml::Thickness pad = vertical
                 ? xaml::Thickness{0.0, 6.0, 0.0, 6.0}
                 : xaml::Thickness{6.0, 0.0, 6.0, 0.0};
@@ -1446,6 +1454,88 @@ private:
         }
     }
 
+    // Positions TaskbarFrame and SystemTrayFrame side-by-side (or stacked vertically) as one joined pill
+    // when MergeTray is enabled, using RenderTransform so Explorer's layout/overflow math stays intact.
+    void UpdateMergedDockLayout() {
+        xaml::DependencyObject taskFrame{nullptr};
+        xaml::FrameworkElement rootGrid{nullptr};
+        xaml::DependencyObject trayFrame{nullptr};
+        xaml::FrameworkElement trayGrid{nullptr};
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            taskFrame = m_taskbarFrame.get();
+            rootGrid = m_rootGrid.get();
+            trayFrame = m_trayFrame.get();
+            trayGrid = m_trayGrid.get();
+        }
+        GlassConfig cfg = ReadGlassConfig();
+        TaskbarEdge edge = GetTaskbarEdge();
+        bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+        bool startAligned = IsTaskbarAlignedStart();
+
+        if (!cfg.mergeTray) {
+            if (trayFrame) {
+                try {
+                    media::TranslateTransform zero;
+                    trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), zero);
+                } catch (...) {}
+            }
+            return;
+        }
+        if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return;
+
+        HWND trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+        RECT rc{};
+        if (!trayHwnd || !GetWindowRect(trayHwnd, &rc)) return;
+        double scale = static_cast<double>(GetDpiForWindow(trayHwnd)) / 96.0;
+        if (scale <= 0.0) return;
+        double winW = static_cast<double>(rc.right - rc.left) / scale;
+        double winH = static_cast<double>(rc.bottom - rc.top) / scale;
+
+        try {
+            double appsW = rootGrid.ActualWidth();
+            double appsH = rootGrid.ActualHeight();
+            double trayW = trayGrid.ActualWidth();
+            double trayH = trayGrid.ActualHeight();
+            if (appsW <= 1.0 || trayW <= 1.0 || appsH <= 1.0 || trayH <= 1.0) return;
+
+            if (!vertical) {
+                double totalW = appsW + trayW;
+                double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
+                double targetAppsLeft = startAligned
+                    ? 8.0
+                    : std::clamp((winW - totalW) * 0.5, 8.0, maxLeft);
+                double baseAppsLeft = startAligned ? 8.0 : (winW - appsW) * 0.5;
+                double baseTrayLeft = winW - trayW;
+
+                media::TranslateTransform appsShift;
+                appsShift.X(targetAppsLeft - baseAppsLeft);
+                taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
+
+                media::TranslateTransform trayShift;
+                trayShift.X((targetAppsLeft + appsW) - baseTrayLeft);
+                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+            } else {
+                double totalH = appsH + trayH;
+                double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
+                double targetAppsTop = startAligned
+                    ? 4.0
+                    : std::clamp((winH - totalH) * 0.5, 4.0, maxTop);
+                double baseAppsTop = startAligned ? 4.0 : (winH - appsH) * 0.5;
+                double baseTrayTop = winH - trayH;
+
+                media::TranslateTransform appsShift;
+                appsShift.Y(targetAppsTop - baseAppsTop);
+                taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
+
+                media::TranslateTransform trayShift;
+                trayShift.Y((targetAppsTop + appsH) - baseTrayTop);
+                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+            }
+        } catch (...) {
+        }
+    }
+
     void ApplyStyleIfMatch(
         xaml::DependencyObject const& obj,
         std::wstring const& type,
@@ -1453,6 +1543,10 @@ private:
         std::wstring const& parentType) {
         // 1. Floating dock frame: follows Bottom/Top/Left/Right edge + Left/Center alignment
         if (type == L"Taskbar.TaskbarFrame") {
+            {
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_taskbarFrame = winrt::make_weak(obj);
+            }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
                 EnableSmoothShellSlide(el);
@@ -1462,17 +1556,45 @@ private:
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try { fe.UpdateLayout(); } catch (...) {}
             }
+            UpdateMergedDockLayout();
+            return;
+        }
+
+        if (type == L"SystemTray.SystemTrayFrame") {
+            {
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_trayFrame = winrt::make_weak(obj);
+            }
+            media::TranslateTransform noShift;
+            SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
+            if (auto el = obj.try_as<xaml::UIElement>()) {
+                EnableSmoothShellSlide(el);
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_implicitTargets.push_back(winrt::make_weak(el));
+            }
+            UpdateMergedDockLayout();
             return;
         }
 
         // 2. Floating dock pill on RootGrid inside TaskbarFrame (respects selected TaskbarStyle)
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
-            int style = ReadGlassConfig().style;
+            GlassConfig cfg = ReadGlassConfig();
+            int style = cfg.style;
+            TaskbarEdge edge = GetTaskbarEdge();
+            bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+            xaml::CornerRadius cr = cfg.mergeTray
+                ? (vertical ? xaml::CornerRadius{12.0, 12.0, 0.0, 0.0} : xaml::CornerRadius{12.0, 0.0, 0.0, 12.0})
+                : xaml::CornerRadius{12.0, 12.0, 12.0, 12.0};
+            xaml::Thickness bt = TaskbarPillBorderThickness(style);
+            if (cfg.mergeTray) {
+                if (vertical) bt.Bottom = 0.0;
+                else bt.Right = 0.0;
+            }
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
             SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-            SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+            SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
             SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
-            SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(TaskbarPillBorderThickness(style)));
+            SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(bt));
             float shadowZ = TaskbarPillShadowZ(style);
             if (shadowZ > 0.0f) {
                 if (auto el = obj.try_as<xaml::UIElement>()) {
@@ -1507,8 +1629,17 @@ private:
             } catch (...) {
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
+                try {
+                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                        UpdateMergedDockLayout();
+                    });
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_rootGrid = winrt::make_weak(fe);
+                    m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
+                } catch (...) {}
                 try { fe.UpdateLayout(); } catch (...) {}
             }
+            UpdateMergedDockLayout();
             if (style == STYLE_ICON_REFLECT) {
                 AttachStripReflection(obj);
             }
@@ -1567,20 +1698,32 @@ private:
             return;
         }
 
-        // 4. Separate floating pill for System Tray (respects selected TaskbarStyle)
+        // 4. Separate (or merged) floating pill for System Tray (respects selected TaskbarStyle)
         if (name == L"SystemTrayFrameGrid") {
-            int style = ReadGlassConfig().style;
+            GlassConfig cfg = ReadGlassConfig();
+            int style = cfg.style;
+            TaskbarEdge edge = GetTaskbarEdge();
+            bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+            xaml::CornerRadius cr = cfg.mergeTray
+                ? (vertical ? xaml::CornerRadius{0.0, 0.0, 12.0, 12.0} : xaml::CornerRadius{0.0, 12.0, 12.0, 0.0})
+                : xaml::CornerRadius{12.0, 12.0, 12.0, 12.0};
+            xaml::Thickness bt = TaskbarPillBorderThickness(style);
+            if (cfg.mergeTray && bt.Left > 0.0) {
+                // Keep a subtle 1px seam on the inner edge as a divider between apps and System Tray.
+                if (vertical) bt.Top = 1.0;
+                else bt.Left = 1.0;
+            }
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
             if (obj.try_as<controls::StackPanel>()) {
                 SaveAndSet(obj, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-                SaveAndSet(obj, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+                SaveAndSet(obj, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(cr));
                 SaveAndSet(obj, controls::StackPanel::BorderBrushProperty(), MakeTaskbarPillBorder(style));
-                SaveAndSet(obj, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(TaskbarPillBorderThickness(style)));
+                SaveAndSet(obj, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(bt));
             } else if (obj.try_as<controls::Grid>()) {
                 SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-                SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+                SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
                 SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
-                SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(TaskbarPillBorderThickness(style)));
+                SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(bt));
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
@@ -1596,8 +1739,17 @@ private:
                 m_implicitTargets.push_back(winrt::make_weak(el));
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
+                try {
+                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                        UpdateMergedDockLayout();
+                    });
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_trayGrid = winrt::make_weak(fe);
+                    m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
+                } catch (...) {}
                 try { fe.UpdateLayout(); } catch (...) {}
             }
+            UpdateMergedDockLayout();
             if (style == STYLE_ICON_REFLECT) {
                 AttachStripReflection(obj, true);
             }
@@ -2194,6 +2346,7 @@ private:
             } catch (...) {
             }
         }
+        UpdateMergedDockLayout();
     }
 
     // After the taskbar changes edge a 48x48 white square stays at its start corner: the stock window's own surface,
@@ -2573,6 +2726,10 @@ private:
     std::vector<winrt::weak_ref<xaml::UIElement>> m_implicitTargets;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_childVisualTargets;
     std::vector<SavedTranslation> m_savedTranslations;
+    winrt::weak_ref<xaml::DependencyObject> m_taskbarFrame;
+    winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
+    winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
+    winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_orientationSwitched{false};
     std::thread m_watcher;
