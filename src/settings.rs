@@ -782,7 +782,7 @@ const STYLES: [(&str, &str, &str, &str); 6] = [
     ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
     ("Không viền", "Borderless", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
-    ("Trong suốt hoàn toàn", "Fully transparent", "Không nền, không viền, không blur.", "No fill, no rim, no blur, no shadow."),
+    ("Trong suốt hoàn toàn", "Fully transparent", "Taskbar gốc Windows, bỏ nền và viền.", "Native Windows taskbar, no fill or border."),
     ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
 ];
 

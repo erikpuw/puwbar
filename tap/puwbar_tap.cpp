@@ -1055,6 +1055,7 @@ private:
         };
 
         if (type == L"Taskbar.TaskbarFrame") {
+            if (ReadGlassConfig().style == STYLE_CLEAR) return;
             if (vertical) {
                 // Vertical taskbar: keep Windows' native Width (~48px), only auto-size Height.
                 setProp(xaml::FrameworkElement::HeightProperty(), winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
@@ -1089,6 +1090,7 @@ private:
         }
 
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
+            if (ReadGlassConfig().style == STYLE_CLEAR) return;
             if (vertical) {
                 // Symmetric horizontal margin (2px each side) so icons stay perfectly centered inside the vertical pill.
                 setProp(controls::Grid::PaddingProperty(), winrt::box_value(xaml::Thickness{0.0, 4.0, 0.0, 4.0}));
@@ -1107,12 +1109,14 @@ private:
         }
 
         if (type == L"Taskbar.ExperienceToggleButton" && name == L"LaunchListButton") {
+            if (ReadGlassConfig().style == STYLE_CLEAR) return;
             setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(LaunchButtonMargin()));
             return;
         }
 
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
+            if (cfg.style == STYLE_CLEAR) return;
             bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
             double edgeGap = (cfg.trayLayout == TRAY_MERGED) ? 0.0 : 8.0;
             xaml::Thickness margin = vertical
@@ -1187,6 +1191,7 @@ private:
 
         if (name == L"ExperienceToggleButtonRootPanel"
             && parentType == L"Taskbar.AugmentedEntryPointButton") {
+            if (ReadGlassConfig().style == STYLE_CLEAR) return;
             bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
             xaml::Thickness margin = vertical
                 ? (edge == TaskbarEdge::Right ? xaml::Thickness{2.0, 8.0, 4.0, 0.0} : xaml::Thickness{4.0, 8.0, 2.0, 0.0})
@@ -1513,10 +1518,15 @@ private:
         bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
         bool startAligned = IsTaskbarAlignedStart();
 
-        if (cfg.trayLayout != TRAY_MERGED) {
+        if (cfg.style == STYLE_CLEAR || cfg.trayLayout != TRAY_MERGED) {
             if (trayFrame) {
                 try {
                     trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
+                } catch (...) {}
+            }
+            if (cfg.style == STYLE_CLEAR && taskFrame) {
+                try {
+                    taskFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
                 } catch (...) {}
             }
             return;
@@ -1619,6 +1629,7 @@ private:
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
+            if (style == STYLE_CLEAR) return;
             double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
@@ -1697,6 +1708,7 @@ private:
 
         // 3b. Trim left offset on Start button (LaunchListButton) when left-aligned so both pill ends match
         if (type == L"Taskbar.ExperienceToggleButton" && name == L"LaunchListButton") {
+            if (ReadGlassConfig().style == STYLE_CLEAR) return;
             ApplyLayoutProps(obj, type, name, parentType, true);
             try {
                 auto token = obj.RegisterPropertyChangedCallback(
@@ -1743,6 +1755,7 @@ private:
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
+            if (style == STYLE_CLEAR) return;
             double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
@@ -1760,24 +1773,34 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 try {
+                    auto findPillSurface = [](auto&& self, xaml::DependencyObject const& node, int depth) -> xaml::DependencyObject {
+                        if (!node || depth > 3) return nullptr;
+                        if (depth > 0) {
+                            if (node.try_as<controls::Grid>() || node.try_as<controls::StackPanel>()) {
+                                return node;
+                            }
+                        }
+                        int count = media::VisualTreeHelper::GetChildrenCount(node);
+                        for (int idx = 0; idx < count; ++idx) {
+                            auto found = self(self, media::VisualTreeHelper::GetChild(node, idx), depth + 1);
+                            if (found) return found;
+                        }
+                        return nullptr;
+                    };
                     int n = media::VisualTreeHelper::GetChildrenCount(obj);
                     bool hasNotifyIcons = false;
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         if (auto fe = child.try_as<xaml::FrameworkElement>()) {
-                            if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                            if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
+                                && findPillSurface(findPillSurface, child, 0)) {
                                 hasNotifyIcons = true;
                             }
                         }
                     }
                     auto styleSubPill = [&](xaml::DependencyObject const& container, xaml::CornerRadius subCr, xaml::Thickness subBt, xaml::Thickness subMargin, xaml::Thickness subPad) {
-                        xaml::DependencyObject target = container;
-                        if (media::VisualTreeHelper::GetChildrenCount(container) > 0) {
-                            auto inner = media::VisualTreeHelper::GetChild(container, 0);
-                            if (inner.try_as<controls::Grid>()) {
-                                target = inner;
-                            }
-                        }
+                        xaml::DependencyObject target = findPillSurface(findPillSurface, container, 0);
+                        if (!target) target = container;
                         if (target.try_as<controls::Grid>()) {
                             SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style));
                             SaveAndSet(target, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
@@ -1785,11 +1808,18 @@ private:
                             SaveAndSet(target, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
                             SaveAndSet(target, controls::Grid::BorderThicknessProperty(), winrt::box_value(subBt));
                             SaveAndSet(target, controls::Grid::PaddingProperty(), winrt::box_value(subPad));
+                        } else if (target.try_as<controls::StackPanel>()) {
+                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style));
+                            SaveAndSet(target, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
+                            SaveAndSet(target, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(subCr));
+                            SaveAndSet(target, controls::StackPanel::BorderBrushProperty(), MakeTaskbarPillBorder(style));
+                            SaveAndSet(target, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(subBt));
+                            SaveAndSet(target, controls::StackPanel::PaddingProperty(), winrt::box_value(subPad));
                         }
                         SaveAndSet(container, xaml::FrameworkElement::MarginProperty(), winrt::box_value(subMargin));
                     };
                     xaml::Thickness baseBt = TaskbarPillBorderThickness(style);
-                    xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 6.0} : xaml::Thickness{0.0, 0.0, 6.0, 0.0};
+                    xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 4.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
                     xaml::Thickness stdPad = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0};
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
@@ -2049,6 +2079,7 @@ private:
         if (name == L"ExperienceToggleButtonRootPanel"
             && parentType == L"Taskbar.AugmentedEntryPointButton") {
             int style = ReadGlassConfig().style;
+            if (style == STYLE_CLEAR) return;
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
             if (obj.try_as<controls::Grid>()) {
                 SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
