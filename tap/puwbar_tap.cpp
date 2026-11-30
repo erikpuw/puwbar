@@ -3017,12 +3017,17 @@ private:
                     if (posIdx >= 0 && wait == WAIT_OBJECT_0 + static_cast<DWORD>(posIdx)) {
                         Sleep(120);
                         TaskbarEdge cur = GetTaskbarEdge();
-                        if ((cur == TaskbarEdge::Left || cur == TaskbarEdge::Right)
-                            != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right)) {
+                        bool orientChanged = (cur == TaskbarEdge::Left || cur == TaskbarEdge::Right)
+                            != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right);
+                        if (orientChanged) {
                             m_orientationSwitched.store(true);
                         }
                         lastEdge = cur;
-                        DispatchSyncAlignment();
+                        if (orientChanged) {
+                            DispatchReload();
+                        } else {
+                            DispatchSyncAlignment();
+                        }
                         ScheduleCloakRefresh();
                         if (stuckKey && posEv) {
                             RegNotifyChangeKeyValue(stuckKey, FALSE, REG_NOTIFY_CHANGE_LAST_SET, posEv, TRUE);
@@ -3031,12 +3036,17 @@ private:
                     if (wait == WAIT_TIMEOUT) {
                         TaskbarEdge cur = GetTaskbarEdge();
                         if (cur != lastEdge) {
-                            if ((cur == TaskbarEdge::Left || cur == TaskbarEdge::Right)
-                                != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right)) {
+                            bool orientChanged = (cur == TaskbarEdge::Left || cur == TaskbarEdge::Right)
+                                != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right);
+                            if (orientChanged) {
                                 m_orientationSwitched.store(true);
                             }
                             lastEdge = cur;
-                            DispatchSyncAlignment();
+                            if (orientChanged) {
+                                DispatchReload();
+                            } else {
+                                DispatchSyncAlignment();
+                            }
                             ScheduleCloakRefresh();
                         }
                         bool curSysDark = IsWindowsDarkTheme();
