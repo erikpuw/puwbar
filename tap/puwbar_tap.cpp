@@ -1861,14 +1861,18 @@ private:
                         return nullptr;
                     };
                     int n = media::VisualTreeHelper::GetChildrenCount(obj);
-                    bool hasNotifyIcons = false;
+                    double notifyIconsSpan = 0.0;
                     double showDesktopSpan = 0.0;
+                    xaml::DependencyObject notifyStackSurface{nullptr};
+                    xaml::FrameworkElement notifyIconsFe{nullptr};
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         if (auto fe = child.try_as<xaml::FrameworkElement>()) {
-                            if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
-                                && findPillSurface(findPillSurface, child, 0)) {
-                                hasNotifyIcons = true;
+                            if (fe.Name() == L"NotificationAreaIcons") {
+                                notifyIconsFe = fe;
+                                if (fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                                    notifyIconsSpan = vertical ? fe.ActualHeight() : fe.ActualWidth();
+                                }
                             } else if (fe.Name() == L"ShowDesktopStack" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
                                 showDesktopSpan = vertical ? fe.ActualHeight() : fe.ActualWidth();
                             }
@@ -1904,25 +1908,22 @@ private:
                         if (!fe) continue;
                         std::wstring cname(fe.Name());
                         if (cname == L"NotifyIconStack") {
-                            xaml::CornerRadius subCr = hasNotifyIcons
-                                ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
-                                : xaml::CornerRadius{r, r, r, r};
-                            xaml::Thickness subBt = baseBt;
-                            if (hasNotifyIcons) {
-                                if (vertical) subBt.Bottom = 0.0;
-                                else subBt.Right = 0.0;
-                            }
-                            xaml::Thickness m = hasNotifyIcons ? xaml::Thickness{0.0, 0.0, 0.0, 0.0} : gapM;
-                            xaml::Thickness p = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 0.0} : xaml::Thickness{4.0, 0.0, 0.0, 0.0};
-                            styleSubPill(child, subCr, subBt, m, p);
+                            notifyStackSurface = findPillSurface(findPillSurface, child, 0);
+                            xaml::Thickness p = (notifyIconsSpan > 0.0)
+                                ? (vertical
+                                    ? xaml::Thickness{0.0, 3.0, 0.0, 3.0 + notifyIconsSpan}
+                                    : xaml::Thickness{4.0, 0.0, 4.0 + notifyIconsSpan, 0.0})
+                                : stdPad;
+                            xaml::Thickness m = (notifyIconsSpan > 0.0) ? xaml::Thickness{0.0, 0.0, 0.0, 0.0} : gapM;
+                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, m, p);
                         } else if (cname == L"NotificationAreaIcons") {
-                            if (hasNotifyIcons) {
-                                xaml::CornerRadius subCr = vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0};
-                                xaml::Thickness subBt = baseBt;
-                                if (vertical) subBt.Top = 0.0;
-                                else subBt.Left = 0.0;
-                                xaml::Thickness p = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 3.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
-                                styleSubPill(child, subCr, subBt, gapM, p);
+                            if (notifyIconsSpan > 0.0) {
+                                // Overlay NotificationAreaIcons transparently inside NotifyIconStack's single glass pill
+                                // so chevron + pinned tray icons share one continuous blur and border.
+                                xaml::Thickness pull = vertical
+                                    ? xaml::Thickness{0.0, -notifyIconsSpan, 0.0, 2.0}
+                                    : xaml::Thickness{-notifyIconsSpan, 0.0, 2.0, 0.0};
+                                SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             }
                         } else if (cname == L"NonActivatableStack") {
                             if (fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
@@ -1947,6 +1948,34 @@ private:
                                 SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             }
                         }
+                    }
+                    if (notifyIconsFe && notifyStackSurface) {
+                        auto weakSurf = winrt::make_weak(notifyStackSurface);
+                        auto weakIcons = winrt::make_weak(notifyIconsFe);
+                        auto tok = notifyIconsFe.SizeChanged([weakSurf, weakIcons, vertical](
+                            winrt::Windows::Foundation::IInspectable const&,
+                            xaml::SizeChangedEventArgs const&) {
+                            try {
+                                auto surf = weakSurf.get();
+                                auto icons = weakIcons.get();
+                                if (!surf || !icons) return;
+                                double span = vertical ? icons.ActualHeight() : icons.ActualWidth();
+                                xaml::Thickness pad = (span > 1.0)
+                                    ? (vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0 + span} : xaml::Thickness{4.0, 0.0, 4.0 + span, 0.0})
+                                    : (vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0});
+                                if (surf.try_as<controls::Grid>()) {
+                                    surf.SetValue(controls::Grid::PaddingProperty(), winrt::box_value(pad));
+                                } else if (surf.try_as<controls::StackPanel>()) {
+                                    surf.SetValue(controls::StackPanel::PaddingProperty(), winrt::box_value(pad));
+                                }
+                                xaml::Thickness pull = (span > 1.0)
+                                    ? (vertical ? xaml::Thickness{0.0, -span, 0.0, 2.0} : xaml::Thickness{-span, 0.0, 2.0, 0.0})
+                                    : xaml::Thickness{0.0, 0.0, 0.0, 0.0};
+                                icons.SetValue(xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
+                            } catch (...) {}
+                        });
+                        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                        m_sizeCallbacks.push_back({winrt::make_weak(notifyIconsFe), tok});
                     }
                 } catch (...) {}
             } else if (merged) {
