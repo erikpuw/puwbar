@@ -1918,11 +1918,11 @@ private:
                             styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, m, p);
                         } else if (cname == L"NotificationAreaIcons") {
                             if (notifyIconsSpan > 0.0) {
-                                // Overlay NotificationAreaIcons transparently inside NotifyIconStack's single glass pill
-                                // so chevron + pinned tray icons share one continuous blur and border.
+                                // Overlay NotificationAreaIcons flush next to the chevron inside NotifyIconStack's
+                                // single glass pill, keeping 4px right inner padding and a 2px gap to the next pill.
                                 xaml::Thickness pull = vertical
-                                    ? xaml::Thickness{0.0, -notifyIconsSpan, 0.0, 2.0}
-                                    : xaml::Thickness{-notifyIconsSpan, 0.0, 2.0, 0.0};
+                                    ? xaml::Thickness{0.0, -(notifyIconsSpan + 3.0), 0.0, 5.0}
+                                    : xaml::Thickness{-(notifyIconsSpan + 4.0), 0.0, 6.0, 0.0};
                                 SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             }
                         } else if (cname == L"NonActivatableStack") {
@@ -2006,7 +2006,7 @@ private:
                                     surf.SetValue(controls::StackPanel::PaddingProperty(), winrt::box_value(pad));
                                 }
                                 xaml::Thickness pull = (span > 1.0)
-                                    ? (vertical ? xaml::Thickness{0.0, -span, 0.0, 2.0} : xaml::Thickness{-span, 0.0, 2.0, 0.0})
+                                    ? (vertical ? xaml::Thickness{0.0, -(span + 3.0), 0.0, 5.0} : xaml::Thickness{-(span + 4.0), 0.0, 6.0, 0.0})
                                     : xaml::Thickness{0.0, 0.0, 0.0, 0.0};
                                 icons.SetValue(xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             } catch (...) {}
