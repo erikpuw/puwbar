@@ -1562,54 +1562,33 @@ private:
             double trayH = trayGrid.ActualHeight();
             if (appsW <= 1.0 || trayW <= 1.0 || appsH <= 1.0 || trayH <= 1.0) return;
 
-            if (!split) {
-                // Seamless single-pill merge: expand RootGrid's own padding to host SystemTrayFrame on top
-                // so there is strictly one background, one blur, one border, and one ThemeShadow.
+            if (!split && !vertical) {
+                // Horizontal seamless single-pill merge: expand RootGrid's right padding to host SystemTrayFrame
+                // on top so there is strictly one background, one blur, one border, and one ThemeShadow.
                 taskFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
-                if (!vertical) {
-                    double wantLeft = startAligned ? 0.0 : 3.0;
-                    double wantRight = 3.0 + trayW;
-                    auto curPad = winrt::unbox_value_or<xaml::Thickness>(
-                        rootGrid.GetValue(controls::Grid::PaddingProperty()),
-                        xaml::Thickness{wantLeft, 0.0, 3.0, 0.0});
-                    if (std::abs(curPad.Right - wantRight) > 0.5 || std::abs(curPad.Left - wantLeft) > 0.5) {
-                        SaveOnceAndSet(
-                            rootGrid,
-                            controls::Grid::PaddingProperty(),
-                            winrt::box_value(xaml::Thickness{wantLeft, curPad.Top, wantRight, curPad.Bottom}));
-                        rootGrid.UpdateLayout();
-                    }
-                    double totalW = rootGrid.ActualWidth();
-                    double rootLeft = startAligned ? 8.0 : (winW - totalW) * 0.5;
-                    double targetTrayLeft = rootLeft + totalW - trayW;
-                    double baseTrayLeft = winW - trayW;
-                    media::TranslateTransform trayShift;
-                    trayShift.X(targetTrayLeft - baseTrayLeft);
-                    trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
-                } else {
-                    double wantBottom = 4.0 + trayH;
-                    auto curPad = winrt::unbox_value_or<xaml::Thickness>(
-                        rootGrid.GetValue(controls::Grid::PaddingProperty()),
-                        xaml::Thickness{0.0, 4.0, 0.0, 4.0});
-                    if (std::abs(curPad.Bottom - wantBottom) > 0.5) {
-                        SaveOnceAndSet(
-                            rootGrid,
-                            controls::Grid::PaddingProperty(),
-                            winrt::box_value(xaml::Thickness{curPad.Left, 4.0, curPad.Right, wantBottom}));
-                        rootGrid.UpdateLayout();
-                    }
-                    double totalH = rootGrid.ActualHeight();
-                    double rootTop = startAligned ? 4.0 : (winH - totalH) * 0.5;
-                    double targetTrayTop = rootTop + totalH - trayH;
-                    double baseTrayTop = winH - trayH;
-                    media::TranslateTransform trayShift;
-                    trayShift.Y(targetTrayTop - baseTrayTop);
-                    trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+                double wantLeft = startAligned ? 0.0 : 3.0;
+                double wantRight = 3.0 + trayW;
+                auto curPad = winrt::unbox_value_or<xaml::Thickness>(
+                    rootGrid.GetValue(controls::Grid::PaddingProperty()),
+                    xaml::Thickness{wantLeft, 0.0, 3.0, 0.0});
+                if (std::abs(curPad.Right - wantRight) > 0.5 || std::abs(curPad.Left - wantLeft) > 0.5) {
+                    SaveOnceAndSet(
+                        rootGrid,
+                        controls::Grid::PaddingProperty(),
+                        winrt::box_value(xaml::Thickness{wantLeft, curPad.Top, wantRight, curPad.Bottom}));
+                    rootGrid.UpdateLayout();
                 }
+                double totalW = rootGrid.ActualWidth();
+                double rootLeft = startAligned ? 8.0 : (winW - totalW) * 0.5;
+                double targetTrayLeft = rootLeft + totalW - trayW;
+                double baseTrayLeft = winW - trayW;
+                media::TranslateTransform trayShift;
+                trayShift.X(targetTrayLeft - baseTrayLeft);
+                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
                 return;
             }
 
-            double joinGap = 2.0;
+            double joinGap = split ? 2.0 : 0.0;
             if (!vertical) {
                 double totalW = appsW + joinGap + trayW;
                 double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
@@ -1627,6 +1606,7 @@ private:
                 trayShift.X((targetAppsLeft + appsW + joinGap) - baseTrayLeft);
                 trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
             } else {
+                // Vertical merge: keep RootGrid padding untouched so Explorer never squeezes apps into "...".
                 double totalH = appsH + joinGap + trayH;
                 double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
                 double targetAppsTop = startAligned
@@ -1637,7 +1617,7 @@ private:
 
                 media::TranslateTransform appsShift;
                 appsShift.Y(targetAppsTop - baseAppsTop);
-                taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
+                rootGrid.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
 
                 media::TranslateTransform trayShift;
                 trayShift.Y((targetAppsTop + appsH + joinGap) - baseTrayTop);
@@ -1659,10 +1639,12 @@ private:
                 m_taskbarFrame = winrt::make_weak(obj);
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
-            if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                m_implicitTargets.push_back(winrt::make_weak(el));
+            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
+                if (auto el = obj.try_as<xaml::UIElement>()) {
+                    EnableSmoothShellSlide(el);
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_implicitTargets.push_back(winrt::make_weak(el));
+                }
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try { fe.UpdateLayout(); } catch (...) {}
@@ -1678,10 +1660,12 @@ private:
             }
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
-            if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                m_implicitTargets.push_back(winrt::make_weak(el));
+            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
+                if (auto el = obj.try_as<xaml::UIElement>()) {
+                    EnableSmoothShellSlide(el);
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_implicitTargets.push_back(winrt::make_weak(el));
+                }
             }
             UpdateMergedDockLayout();
             return;
@@ -1693,8 +1677,12 @@ private:
             int style = cfg.style;
             if (style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
             double r = PillRadius(style);
-            xaml::CornerRadius cr{r, r, r, r};
+            TaskbarEdge edge = GetTaskbarEdge();
+            bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+            bool vertSeamless = vertical && (cfg.trayLayout & TRAY_MERGED) != 0 && (cfg.trayLayout & TRAY_SPLIT) == 0;
+            xaml::CornerRadius cr = vertSeamless ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, r, r, r};
             xaml::Thickness bt = TaskbarPillBorderThickness(style);
+            if (vertSeamless) bt.Bottom = 0.0;
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style, GetNativeTaskbarBrush()));
             SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
             SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
@@ -1704,7 +1692,7 @@ private:
                 auto elemTheme = IsEffectiveDark(cfg) ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
                 SaveAndSet(obj, xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(elemTheme));
             }
-            float shadowZ = TaskbarPillShadowZ(style);
+            float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
             if (shadowZ > 0.0f) {
                 if (auto el = obj.try_as<xaml::UIElement>()) {
                     try {
@@ -2030,8 +2018,8 @@ private:
                         m_sizeCallbacks.push_back({winrt::make_weak(notifyIconsFe), tok});
                     }
                 } catch (...) {}
-            } else if (merged) {
-                // Seamless merge: RootGrid hosts the single unified pill behind SystemTrayFrame.
+            } else if (merged && !vertical) {
+                // Horizontal seamless merge: RootGrid hosts the single unified pill behind SystemTrayFrame.
                 SaveAndSet(obj, controls::Panel::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
                 xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
                 if (obj.try_as<controls::StackPanel>()) {
@@ -2041,8 +2029,10 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
             } else {
-                xaml::CornerRadius cr{r, r, r, r};
+                bool vertSeamless = merged && vertical;
+                xaml::CornerRadius cr = vertSeamless ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{r, r, r, r};
                 xaml::Thickness bt = TaskbarPillBorderThickness(style);
+                if (vertSeamless) bt.Top = 0.0;
                 SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style, GetNativeTaskbarBrush()));
                 if (obj.try_as<controls::StackPanel>()) {
                     SaveAndSet(obj, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
@@ -2057,8 +2047,8 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    EnableSmoothShellSlide(el);
-                    float shadowZ = TaskbarPillShadowZ(style);
+                    if (!merged) EnableSmoothShellSlide(el);
+                    float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
                     if (shadowZ > 0.0f) {
                         try {
                             SaveAndSet(obj, xaml::UIElement::ShadowProperty(), media::ThemeShadow{});
