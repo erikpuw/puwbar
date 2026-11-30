@@ -1937,9 +1937,10 @@ private:
                             if (auto surf = findPillSurface(findPillSurface, child, 0)) {
                                 auto weakSurf = winrt::make_weak(surf);
                                 auto weakFe = winrt::make_weak(fe);
-                                auto tok = fe.SizeChanged([weakSurf, weakFe, baseBt, gapM, stdPad](
+                                auto tok = fe.SizeChanged([this, weakSurf, weakFe, baseBt, gapM, stdPad](
                                     winrt::Windows::Foundation::IInspectable const&,
                                     xaml::SizeChangedEventArgs const&) {
+                                    if (m_restoring.load()) return;
                                     try {
                                         auto s = weakSurf.get();
                                         auto f = weakFe.get();
@@ -1987,9 +1988,10 @@ private:
                     if (notifyIconsFe && notifyStackSurface) {
                         auto weakSurf = winrt::make_weak(notifyStackSurface);
                         auto weakIcons = winrt::make_weak(notifyIconsFe);
-                        auto tok = notifyIconsFe.SizeChanged([weakSurf, weakIcons, vertical](
+                        auto tok = notifyIconsFe.SizeChanged([this, weakSurf, weakIcons, vertical](
                             winrt::Windows::Foundation::IInspectable const&,
                             xaml::SizeChangedEventArgs const&) {
+                            if (m_restoring.load()) return;
                             try {
                                 auto surf = weakSurf.get();
                                 auto icons = weakIcons.get();
@@ -2340,6 +2342,7 @@ private:
     }
 
     void RestoreAllOnUiThread() {
+        m_restoring.store(true);
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<winrt::weak_ref<xaml::UIElement>> childVisuals;
@@ -2349,10 +2352,12 @@ private:
         std::vector<SavedTranslation> translations;
         xaml::DependencyObject taskFrameToClear{nullptr};
         xaml::DependencyObject trayFrameToClear{nullptr};
+        xaml::FrameworkElement trayGridToClear{nullptr};
         {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
             taskFrameToClear = m_taskbarFrame.get();
             trayFrameToClear = m_trayFrame.get();
+            trayGridToClear = m_trayGrid.get();
             // Clear merged-dock weak refs immediately so any late SizeChanged event becomes a no-op.
             m_taskbarFrame = {};
             m_rootGrid = {};
@@ -2371,6 +2376,24 @@ private:
             try {
                 RunOnObjectThread(frameObj, [frameObj]() {
                     try { frameObj.ClearValue(xaml::UIElement::RenderTransformProperty()); } catch (...) {}
+                });
+            } catch (...) {}
+        }
+        if (trayGridToClear) {
+            try {
+                RunOnObjectThread(trayGridToClear, [trayGridToClear]() {
+                    try {
+                        int n = media::VisualTreeHelper::GetChildrenCount(trayGridToClear);
+                        for (int i = 0; i < n; ++i) {
+                            auto c = media::VisualTreeHelper::GetChild(trayGridToClear, i);
+                            if (auto fe = c.try_as<xaml::FrameworkElement>()) {
+                                auto nm = fe.Name();
+                                if (nm == L"NotificationAreaIcons" || nm == L"ShowDesktopStack" || nm == L"NonActivatableStack") {
+                                    fe.ClearValue(xaml::FrameworkElement::MarginProperty());
+                                }
+                            }
+                        }
+                    } catch (...) {}
                 });
             } catch (...) {}
         }
@@ -2585,6 +2608,7 @@ private:
 
     void ReloadStyleOnUiThread() {
         RestoreAllOnUiThread();
+        m_restoring.store(false);
         std::vector<TrackedElement> alive;
         {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -3082,6 +3106,7 @@ private:
     winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
     winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::atomic<bool> m_stopWatcher{false};
+    std::atomic<bool> m_restoring{false};
     std::atomic<bool> m_orientationSwitched{false};
     std::thread m_watcher;
     std::atomic<unsigned> m_refreshGen{0};
