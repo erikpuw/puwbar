@@ -1607,11 +1607,12 @@ private:
                 trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
             } else {
                 // Vertical merge: keep RootGrid padding untouched so Explorer never squeezes apps into "...".
-                double totalH = appsH + joinGap + trayH;
+                double vGap = split ? 2.0 : -1.0;
+                double totalH = appsH + vGap + trayH;
                 double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
                 double targetAppsTop = startAligned
                     ? 4.0
-                    : std::clamp((winH - totalH) * 0.5, 4.0, maxTop);
+                    : std::floor(std::clamp((winH - totalH) * 0.5, 4.0, maxTop));
                 double baseAppsTop = startAligned ? 4.0 : (winH - appsH) * 0.5;
                 double baseTrayTop = winH - trayH;
 
@@ -1620,7 +1621,7 @@ private:
                 rootGrid.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
 
                 media::TranslateTransform trayShift;
-                trayShift.Y((targetAppsTop + appsH + joinGap) - baseTrayTop);
+                trayShift.Y((targetAppsTop + appsH + vGap) - baseTrayTop);
                 trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
             }
         } catch (...) {
