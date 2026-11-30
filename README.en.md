@@ -19,7 +19,8 @@
 
 | Feature | What it does |
 |---|---|
-| **Real frosted glass** | Real-time blur of whatever is behind the bar, a glass rim that catches the light, a soft shadow, and 12px rounded corners. Five styles to choose from. The glass darkens on its own over bright wallpapers so text stays readable, with nothing to tune. |
+| **Real frosted glass** | Real-time blur of whatever is behind the bar, a glass rim that catches the light, soft shadows, and rounded corners. Six styles to choose from, with direct sliders for glass darkness, blur, and tone (System, Light, Dark). |
+| **Merge & split System Tray** | Optionally merge the System Tray into one continuous bar with the taskbar, or split System Tray groups into separate tiles (either toggle works alone or together). |
 | **Native behavior intact** | Never hides or replaces Explorer. Keeps live tray animations (RunCat 365, UniKey), native right-click menus, the overflow icon grid, Start menu, and window previews. |
 | **All 4 edges & Left/Center** | Adapts live when switching taskbar position (**Bottom / Top / Left / Right**) or alignment (**Left / Center**) in Windows Settings. |
 | **Right-edge indicator fix** | Keeps the running-app indicator locked to the right edge on vertical right-docked taskbars. |
@@ -61,9 +62,11 @@ Pick one in the settings window (left-click the tray icon).
 
 ![Flat Frosted style](assets/screenshots/style-flat-frosted.png)
 
-**Fully transparent**: no fill, no rim, no blur, no shadow. Only the icons float over the wallpaper.
+**Fully transparent**: keeps the native Windows 11 taskbar layout while removing its background and top divider line.
 
 ![Fully transparent style](assets/screenshots/style-clear.png)
+
+**Windows 11**: uses the native Windows 11 color (following your Windows Light/Dark mode), soft 8px corners, and no see-through glass.
 
 ## Install & usage
 

@@ -19,7 +19,8 @@
 
 | Tính năng | Làm gì |
 |---|---|
-| **Kính mờ thật** | Làm mờ nền phía sau theo thời gian thực, viền kính bắt sáng, bóng đổ nhẹ và bo góc 12px. Có năm kiểu giao diện để chọn. Kính tự tối thêm khi nền sáng để chữ luôn dễ đọc, không cần chỉnh tay. |
+| **Kính mờ thật** | Làm mờ nền phía sau theo thời gian thực, viền kính bắt sáng, bóng đổ nhẹ và bo góc. Có sáu kiểu giao diện để chọn, chỉnh trực tiếp độ tối kính, độ mờ kính và chế độ màu (Hệ thống, Sáng, Tối). |
+| **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền một khối với taskbar ở giữa màn hình hoặc chia System Tray thành từng ô riêng (có thể bật riêng hoặc kết hợp cả hai). |
 | **Giữ nguyên bản gốc** | Không ẩn hay thay thế Explorer. Giữ đủ animation tray (RunCat 365, UniKey), menu chuột phải gốc, lưới icon overflow, Start menu và xem trước cửa sổ. |
 | **Đủ 4 cạnh & Left/Center** | Tự xoay bố cục theo thời gian thực khi đổi vị trí taskbar (**Bottom / Top / Left / Right**) hoặc căn lề (**Left / Center**) trong Windows Settings. |
 | **Sửa vạch cạnh phải** | Khóa đúng vạch đánh dấu ứng dụng đang chạy về cạnh phải khi đặt taskbar dọc bên phải màn hình. |
@@ -61,9 +62,11 @@ Chọn trong bảng cài đặt (bấm chuột trái vào icon ở khay).
 
 ![Kiểu Kính mờ phẳng](assets/screenshots/style-flat-frosted.png)
 
-**Trong suốt hoàn toàn**: không nền, không viền, không mờ, không bóng. Chỉ còn icon nổi trên hình nền.
+**Trong suốt hoàn toàn**: giữ nguyên thanh taskbar gốc của Windows 11, bỏ nền và đường viền cắt ngang.
 
 ![Kiểu Trong suốt hoàn toàn](assets/screenshots/style-clear.png)
+
+**Windows 11**: nền màu Windows 11 gốc (tự theo chế độ Sáng/Tối của hệ thống), bo góc mềm 8px, không trong suốt.
 
 ## Cài đặt và dùng
 
