@@ -2533,6 +2533,7 @@ private:
                 if (t.type == L"Taskbar.TaskbarFrame"
                     || (t.name == L"RootGrid" && t.parentType == L"Taskbar.TaskbarFrame")
                     || (t.type == L"Taskbar.TaskbarBackground" && t.name == L"BackgroundControl")
+                    || t.type == L"SystemTray.SystemTrayFrame"
                     || t.name == L"SystemTrayFrameGrid") {
                     layoutTargets.push_back(t);
                 }
@@ -2542,7 +2543,9 @@ private:
             try {
                 if (auto obj = t.target.get()) {
                     bool isFrame = (t.type == L"Taskbar.TaskbarFrame");
-                    RunOnObjectThread(obj, [obj, isFrame, orientationSwitched, trayW, trayH]() {
+                    bool isTrayFrame = (t.type == L"SystemTray.SystemTrayFrame");
+                    bool isTrayGrid = (t.name == L"SystemTrayFrameGrid");
+                    RunOnObjectThread(obj, [obj, isFrame, isTrayFrame, isTrayGrid, orientationSwitched, trayW, trayH]() {
                         if (isFrame && orientationSwitched) {
                             try {
                                 if (trayW > 0.0) {
@@ -2563,6 +2566,21 @@ private:
                                 obj.ClearValue(xaml::UIElement::RenderTransformProperty());
                             } catch (...) {}
                         }
+                        if (isTrayFrame) {
+                            try { obj.ClearValue(xaml::UIElement::RenderTransformProperty()); } catch (...) {}
+                        }
+                        if (isTrayGrid) {
+                            try {
+                                int n = media::VisualTreeHelper::GetChildrenCount(obj);
+                                for (int i = 0; i < n; ++i) {
+                                    auto c = media::VisualTreeHelper::GetChild(obj, i);
+                                    if (auto cfe = c.try_as<xaml::FrameworkElement>()) {
+                                        cfe.InvalidateMeasure();
+                                        cfe.InvalidateArrange();
+                                    }
+                                }
+                            } catch (...) {}
+                        }
                         if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                             try {
                                 fe.InvalidateMeasure();
@@ -2570,7 +2588,7 @@ private:
                                 fe.UpdateLayout();
                             } catch (...) {}
                         }
-                        if (isFrame) {
+                        if (isFrame || isTrayFrame) {
                             try {
                                 if (auto parent = media::VisualTreeHelper::GetParent(obj)) {
                                     if (auto pfe = parent.try_as<xaml::FrameworkElement>()) {
