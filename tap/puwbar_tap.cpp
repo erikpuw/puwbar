@@ -1908,22 +1908,28 @@ private:
                         if (!fe) continue;
                         std::wstring cname(fe.Name());
                         if (cname == L"NotifyIconStack") {
-                            notifyStackSurface = findPillSurface(findPillSurface, child, 0);
-                            xaml::Thickness p = (notifyIconsSpan > 0.0)
-                                ? (vertical
-                                    ? xaml::Thickness{0.0, 3.0, 0.0, 3.0 + notifyIconsSpan}
-                                    : xaml::Thickness{4.0, 0.0, 4.0 + notifyIconsSpan, 0.0})
-                                : stdPad;
-                            xaml::Thickness m = (notifyIconsSpan > 0.0) ? xaml::Thickness{0.0, 0.0, 0.0, 0.0} : gapM;
-                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, m, p);
+                            if (vertical) {
+                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                            } else {
+                                notifyStackSurface = findPillSurface(findPillSurface, child, 0);
+                                xaml::Thickness p = (notifyIconsSpan > 0.0)
+                                    ? xaml::Thickness{4.0, 0.0, 4.0 + notifyIconsSpan, 0.0}
+                                    : stdPad;
+                                xaml::Thickness m = (notifyIconsSpan > 0.0) ? xaml::Thickness{0.0, 0.0, 0.0, 0.0} : gapM;
+                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, m, p);
+                            }
                         } else if (cname == L"NotificationAreaIcons") {
                             if (notifyIconsSpan > 0.0) {
-                                // Overlay NotificationAreaIcons flush next to the chevron inside NotifyIconStack's
-                                // single glass pill, keeping 4px right inner padding and a 2px gap to the next pill.
-                                xaml::Thickness pull = vertical
-                                    ? xaml::Thickness{0.0, -(notifyIconsSpan + 3.0), 0.0, 5.0}
-                                    : xaml::Thickness{-(notifyIconsSpan + 4.0), 0.0, 6.0, 0.0};
-                                SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
+                                if (vertical) {
+                                    // On vertical taskbars NotifyIconStack can have a fixed height, so give
+                                    // NotificationAreaIcons its own pill instead of pulling it upward over the chevron.
+                                    styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                                } else {
+                                    // Overlay NotificationAreaIcons flush next to the chevron inside NotifyIconStack's
+                                    // single glass pill, keeping 4px right inner padding and a 2px gap to the next pill.
+                                    xaml::Thickness pull{-(notifyIconsSpan + 4.0), 0.0, 6.0, 0.0};
+                                    SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
+                                }
                             }
                         } else if (cname == L"NonActivatableStack") {
                             xaml::Thickness zeroT{0.0, 0.0, 0.0, 0.0};
@@ -1985,7 +1991,7 @@ private:
                             }
                         }
                     }
-                    if (notifyIconsFe && notifyStackSurface) {
+                    if (!vertical && notifyIconsFe && notifyStackSurface) {
                         auto weakSurf = winrt::make_weak(notifyStackSurface);
                         auto weakIcons = winrt::make_weak(notifyIconsFe);
                         auto tok = notifyIconsFe.SizeChanged([this, weakSurf, weakIcons, vertical](
