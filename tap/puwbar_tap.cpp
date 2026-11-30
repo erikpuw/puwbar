@@ -1862,16 +1862,15 @@ private:
                     };
                     int n = media::VisualTreeHelper::GetChildrenCount(obj);
                     bool hasNotifyIcons = false;
-                    bool hasShowDesktop = false;
+                    double showDesktopSpan = 0.0;
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         if (auto fe = child.try_as<xaml::FrameworkElement>()) {
                             if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
                                 && findPillSurface(findPillSurface, child, 0)) {
                                 hasNotifyIcons = true;
-                            } else if (fe.Name() == L"ShowDesktopStack" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
-                                && findPillSurface(findPillSurface, child, 0)) {
-                                hasShowDesktop = true;
+                            } else if (fe.Name() == L"ShowDesktopStack" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                                showDesktopSpan = vertical ? fe.ActualHeight() : fe.ActualWidth();
                             }
                         }
                     }
@@ -1932,26 +1931,20 @@ private:
                         } else if (cname == L"ControlCenterButton") {
                             styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
                         } else if (cname == L"NotificationCenterButton") {
-                            xaml::CornerRadius subCr = hasShowDesktop
-                                ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
-                                : xaml::CornerRadius{r, r, r, r};
-                            xaml::Thickness subBt = baseBt;
-                            if (hasShowDesktop) {
-                                if (vertical) subBt.Bottom = 0.0;
-                                else subBt.Right = 0.0;
-                            }
-                            xaml::Thickness p = hasShowDesktop
-                                ? (vertical ? xaml::Thickness{0.0, 3.0, 0.0, 0.0} : xaml::Thickness{4.0, 0.0, 0.0, 0.0})
+                            xaml::Thickness p = (showDesktopSpan > 0.0)
+                                ? (vertical
+                                    ? xaml::Thickness{0.0, 3.0, 0.0, 3.0 + showDesktopSpan}
+                                    : xaml::Thickness{4.0, 0.0, 4.0 + showDesktopSpan, 0.0})
                                 : stdPad;
-                            styleSubPill(child, subCr, subBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, p);
+                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, p);
                         } else if (cname == L"ShowDesktopStack") {
-                            if (hasShowDesktop) {
-                                xaml::CornerRadius subCr = vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0};
-                                xaml::Thickness subBt = baseBt;
-                                if (vertical) subBt.Top = 0.0;
-                                else subBt.Left = 0.0;
-                                xaml::Thickness p = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 3.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
-                                styleSubPill(child, subCr, subBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, p);
+                            if (showDesktopSpan > 0.0) {
+                                // Overlay ShowDesktopStack transparently inside NotificationCenterButton's single glass pill
+                                // so there is no second 12px blur seam at the right edge.
+                                xaml::Thickness pull = vertical
+                                    ? xaml::Thickness{0.0, -showDesktopSpan, 0.0, 0.0}
+                                    : xaml::Thickness{-showDesktopSpan, 0.0, 0.0, 0.0};
+                                SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             }
                         }
                     }
