@@ -65,10 +65,15 @@ static constexpr int STYLE_CRYSTAL_CLEAR = 1; // Transparent glass with glossy r
 static constexpr int STYLE_ICON_REFLECT  = 2; // Completely borderless/transparent + real icon reflection
 static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim, no shadow
 static constexpr int STYLE_CLEAR         = 4; // Fully transparent pills: no fill, no blur, no rim, no shadow, no reflection
+static constexpr int STYLE_WIN11         = 5; // Native Windows 11 Acrylic color, soft rounded pill (no transparent glass)
 
 static constexpr int THEME_SYSTEM = 0; // Follow Windows Light/Dark mode
 static constexpr int THEME_LIGHT  = 1; // Subtle dark veil on light glass
 static constexpr int THEME_DARK   = 2; // Deeper dark veil for dark mode
+
+static constexpr int TRAY_SEPARATE = 0; // Separate single System Tray pill on the right/bottom
+static constexpr int TRAY_MERGED   = 1; // Merged into one pill with the taskbar
+static constexpr int TRAY_SPLIT    = 2; // Split System Tray into individual pills (notify icons, language, control center, clock)
 
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
@@ -78,7 +83,7 @@ struct GlassConfig {
     int popupTint = 35;   // 0..100
     int taskbarBlur = 6;  // 0..30 px
     int popupBlur = 12;   // 0..30 px
-    bool mergeTray = false;
+    int trayLayout = TRAY_SEPARATE;
     bool stop = false;
 
     uint64_t packed() const {
@@ -89,7 +94,7 @@ struct GlassConfig {
             | (static_cast<uint64_t>(popupTint & 0x7F) << 24)
             | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
             | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
-            | (static_cast<uint64_t>(mergeTray ? 1 : 0) << 48);
+            | (static_cast<uint64_t>(trayLayout & 0x3) << 48);
     }
 };
 
@@ -155,7 +160,8 @@ static GlassConfig ReadGlassConfig() {
     if (*p == ':' && p[1] != '\0') {
         int parsedStyle = static_cast<int>(strtol(p + 1, &p, 10));
         if (parsedStyle == STYLE_CRYSTAL_CLEAR || parsedStyle == STYLE_ICON_REFLECT
-            || parsedStyle == STYLE_FLAT_FROSTED || parsedStyle == STYLE_CLEAR) {
+            || parsedStyle == STYLE_FLAT_FROSTED || parsedStyle == STYLE_CLEAR
+            || parsedStyle == STYLE_WIN11) {
             cfg.style = parsedStyle;
         } else {
             cfg.style = STYLE_FROSTED_GLASS;
@@ -178,7 +184,8 @@ static GlassConfig ReadGlassConfig() {
         cfg.popupBlur = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 30);
     }
     if (*p == ':' && p[1] != '\0') {
-        cfg.mergeTray = (strtol(p + 1, &p, 10) != 0);
+        int parsedLayout = static_cast<int>(strtol(p + 1, &p, 10));
+        cfg.trayLayout = (parsedLayout == TRAY_MERGED || parsedLayout == TRAY_SPLIT) ? parsedLayout : TRAY_SEPARATE;
     }
     return cfg;
 }
@@ -524,9 +531,37 @@ static media::LinearGradientBrush MakeCrystalClearBackground() {
     return bg;
 }
 
+static media::Brush MakeWin11NativeBackground() {
+    bool dark = IsEffectiveDark(ReadGlassConfig());
+    media::AcrylicBrush ac;
+    ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
+    ac.AlwaysUseFallback(false);
+    if (dark) {
+        auto c = winrt::Windows::UI::Color{255, 32, 32, 32};
+        ac.TintColor(c);
+        ac.FallbackColor(c);
+        ac.TintOpacity(0.85);
+        ac.TintLuminosityOpacity(0.88);
+    } else {
+        auto c = winrt::Windows::UI::Color{255, 243, 243, 243};
+        ac.TintColor(c);
+        ac.FallbackColor(c);
+        ac.TintOpacity(0.85);
+        ac.TintLuminosityOpacity(0.85);
+    }
+    return ac;
+}
+
+static double PillRadius(int style) {
+    return (style == STYLE_WIN11) ? 14.0 : 12.0;
+}
+
 static media::Brush MakeTaskbarPillBackground(xaml::DependencyObject const& obj, int style) {
     if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    }
+    if (style == STYLE_WIN11) {
+        return MakeWin11NativeBackground();
     }
     if (style == STYLE_CRYSTAL_CLEAR) {
         return MakeCrystalClearBackground();
@@ -563,6 +598,11 @@ static media::Brush MakeTaskbarPillBorder(int style) {
     if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
+    if (style == STYLE_WIN11) {
+        bool dark = IsEffectiveDark(ReadGlassConfig());
+        return media::SolidColorBrush(
+            dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
+    }
     if (style == STYLE_FLAT_FROSTED) {
         return MakeHairlineCatchRim();
     }
@@ -581,7 +621,7 @@ static float TaskbarPillShadowZ(int style) {
     // Keep elevation low: ThemeShadow blur scales with Z and gets clipped by the taskbar
     // XAML island bounds, leaving a hard horizontal cut line at the taskbar edge.
     if (style == STYLE_ICON_REFLECT || style == STYLE_FLAT_FROSTED || style == STYLE_CLEAR) return 0.0f;
-    return (style == STYLE_CRYSTAL_CLEAR) ? 4.0f : 3.0f;
+    return (style == STYLE_CRYSTAL_CLEAR || style == STYLE_WIN11) ? 4.0f : 3.0f;
 }
 
 // Reads Windows 11 Taskbar alignment setting: 0 = Left/Top, 1 (default) = Center.
@@ -1074,15 +1114,15 @@ private:
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
-            double edgeGap = cfg.mergeTray ? 0.0 : 8.0;
+            double edgeGap = (cfg.trayLayout == TRAY_MERGED) ? 0.0 : 8.0;
             xaml::Thickness margin = vertical
                 ? xaml::Thickness{2.0, 0.0, 2.0, edgeGap}
                 : (reflectMode
                     ? xaml::Thickness{0.0, 0.0, edgeGap, 6.0}
                     : (edge == TaskbarEdge::Top ? xaml::Thickness{0.0, 4.0, edgeGap, 2.0} : xaml::Thickness{0.0, 2.0, edgeGap, 4.0}));
-            xaml::Thickness pad = vertical
-                ? xaml::Thickness{0.0, 6.0, 0.0, 6.0}
-                : xaml::Thickness{6.0, 0.0, 6.0, 0.0};
+            xaml::Thickness pad = (cfg.trayLayout == TRAY_SPLIT)
+                ? xaml::Thickness{0.0, 0.0, 0.0, 0.0}
+                : (vertical ? xaml::Thickness{0.0, 6.0, 0.0, 6.0} : xaml::Thickness{6.0, 0.0, 6.0, 0.0});
             setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(margin));
             if (obj.try_as<controls::StackPanel>()) {
                 setProp(controls::StackPanel::PaddingProperty(), winrt::box_value(pad));
@@ -1473,11 +1513,10 @@ private:
         bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
         bool startAligned = IsTaskbarAlignedStart();
 
-        if (!cfg.mergeTray) {
+        if (cfg.trayLayout != TRAY_MERGED) {
             if (trayFrame) {
                 try {
-                    media::TranslateTransform zero;
-                    trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), zero);
+                    trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
                 } catch (...) {}
             }
             return;
@@ -1580,13 +1619,15 @@ private:
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
+            double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-            xaml::CornerRadius cr = cfg.mergeTray
-                ? (vertical ? xaml::CornerRadius{12.0, 12.0, 0.0, 0.0} : xaml::CornerRadius{12.0, 0.0, 0.0, 12.0})
-                : xaml::CornerRadius{12.0, 12.0, 12.0, 12.0};
+            bool merged = (cfg.trayLayout == TRAY_MERGED);
+            xaml::CornerRadius cr = merged
+                ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
+                : xaml::CornerRadius{r, r, r, r};
             xaml::Thickness bt = TaskbarPillBorderThickness(style);
-            if (cfg.mergeTray) {
+            if (merged) {
                 if (vertical) bt.Bottom = 0.0;
                 else bt.Right = 0.0;
             }
@@ -1698,45 +1739,130 @@ private:
             return;
         }
 
-        // 4. Separate (or merged) floating pill for System Tray (respects selected TaskbarStyle)
+        // 4. Separate, merged, or split floating pills for System Tray (respects selected TaskbarStyle)
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
+            double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-            xaml::CornerRadius cr = cfg.mergeTray
-                ? (vertical ? xaml::CornerRadius{0.0, 0.0, 12.0, 12.0} : xaml::CornerRadius{0.0, 12.0, 12.0, 0.0})
-                : xaml::CornerRadius{12.0, 12.0, 12.0, 12.0};
-            xaml::Thickness bt = TaskbarPillBorderThickness(style);
-            if (cfg.mergeTray && bt.Left > 0.0) {
-                // Keep a subtle 1px seam on the inner edge as a divider between apps and System Tray.
-                if (vertical) bt.Top = 1.0;
-                else bt.Left = 1.0;
-            }
-            SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
-            if (obj.try_as<controls::StackPanel>()) {
-                SaveAndSet(obj, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-                SaveAndSet(obj, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(cr));
-                SaveAndSet(obj, controls::StackPanel::BorderBrushProperty(), MakeTaskbarPillBorder(style));
-                SaveAndSet(obj, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(bt));
-            } else if (obj.try_as<controls::Grid>()) {
-                SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-                SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
-                SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
-                SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(bt));
-            }
-            ApplyLayoutProps(obj, type, name, parentType, true);
-            if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
-                float shadowZ = TaskbarPillShadowZ(style);
-                if (shadowZ > 0.0f) {
-                    try {
-                        SaveAndSet(obj, xaml::UIElement::ShadowProperty(), media::ThemeShadow{});
-                        el.Translation(num::float3{0.0f, 0.0f, shadowZ});
-                    } catch (...) {}
+            bool merged = (cfg.trayLayout == TRAY_MERGED);
+            bool split = (cfg.trayLayout == TRAY_SPLIT);
+
+            if (split) {
+                // Transparent container; each sub-group inside gets its own rounded glass pill.
+                SaveAndSet(obj, controls::Panel::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+                xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
+                if (obj.try_as<controls::StackPanel>()) {
+                    SaveAndSet(obj, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(zero));
+                } else if (obj.try_as<controls::Grid>()) {
+                    SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(zero));
                 }
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                m_implicitTargets.push_back(winrt::make_weak(el));
+                ApplyLayoutProps(obj, type, name, parentType, true);
+                try {
+                    int n = media::VisualTreeHelper::GetChildrenCount(obj);
+                    bool hasNotifyIcons = false;
+                    for (int i = 0; i < n; ++i) {
+                        auto child = media::VisualTreeHelper::GetChild(obj, i);
+                        if (auto fe = child.try_as<xaml::FrameworkElement>()) {
+                            if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                                hasNotifyIcons = true;
+                            }
+                        }
+                    }
+                    auto styleSubPill = [&](xaml::DependencyObject const& container, xaml::CornerRadius subCr, xaml::Thickness subBt, xaml::Thickness subMargin, xaml::Thickness subPad) {
+                        xaml::DependencyObject target = container;
+                        if (media::VisualTreeHelper::GetChildrenCount(container) > 0) {
+                            auto inner = media::VisualTreeHelper::GetChild(container, 0);
+                            if (inner.try_as<controls::Grid>()) {
+                                target = inner;
+                            }
+                        }
+                        if (target.try_as<controls::Grid>()) {
+                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style));
+                            SaveAndSet(target, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
+                            SaveAndSet(target, controls::Grid::CornerRadiusProperty(), winrt::box_value(subCr));
+                            SaveAndSet(target, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
+                            SaveAndSet(target, controls::Grid::BorderThicknessProperty(), winrt::box_value(subBt));
+                            SaveAndSet(target, controls::Grid::PaddingProperty(), winrt::box_value(subPad));
+                        }
+                        SaveAndSet(container, xaml::FrameworkElement::MarginProperty(), winrt::box_value(subMargin));
+                    };
+                    xaml::Thickness baseBt = TaskbarPillBorderThickness(style);
+                    xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 6.0} : xaml::Thickness{0.0, 0.0, 6.0, 0.0};
+                    xaml::Thickness stdPad = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0};
+                    for (int i = 0; i < n; ++i) {
+                        auto child = media::VisualTreeHelper::GetChild(obj, i);
+                        auto fe = child.try_as<xaml::FrameworkElement>();
+                        if (!fe) continue;
+                        std::wstring cname(fe.Name());
+                        if (cname == L"NotifyIconStack") {
+                            xaml::CornerRadius subCr = hasNotifyIcons
+                                ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
+                                : xaml::CornerRadius{r, r, r, r};
+                            xaml::Thickness subBt = baseBt;
+                            if (hasNotifyIcons) {
+                                if (vertical) subBt.Bottom = 0.0;
+                                else subBt.Right = 0.0;
+                            }
+                            xaml::Thickness m = hasNotifyIcons ? xaml::Thickness{0.0, 0.0, 0.0, 0.0} : gapM;
+                            xaml::Thickness p = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 0.0} : xaml::Thickness{4.0, 0.0, 0.0, 0.0};
+                            styleSubPill(child, subCr, subBt, m, p);
+                        } else if (cname == L"NotificationAreaIcons") {
+                            if (hasNotifyIcons) {
+                                xaml::CornerRadius subCr = vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0};
+                                xaml::Thickness subBt = baseBt;
+                                if (vertical) subBt.Top = 0.0;
+                                else subBt.Left = 0.0;
+                                xaml::Thickness p = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 3.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
+                                styleSubPill(child, subCr, subBt, gapM, p);
+                            }
+                        } else if (cname == L"NonActivatableStack") {
+                            if (fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                            }
+                        } else if (cname == L"ControlCenterButton") {
+                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                        } else if (cname == L"NotificationCenterButton") {
+                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, stdPad);
+                        }
+                    }
+                } catch (...) {}
+            } else {
+                xaml::CornerRadius cr = merged
+                    ? (vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0})
+                    : xaml::CornerRadius{r, r, r, r};
+                xaml::Thickness bt = TaskbarPillBorderThickness(style);
+                if (merged && bt.Left > 0.0) {
+                    // Keep a subtle 1px seam on the inner edge as a divider between apps and System Tray.
+                    if (vertical) bt.Top = 1.0;
+                    else bt.Left = 1.0;
+                }
+                SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
+                if (obj.try_as<controls::StackPanel>()) {
+                    SaveAndSet(obj, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
+                    SaveAndSet(obj, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(cr));
+                    SaveAndSet(obj, controls::StackPanel::BorderBrushProperty(), MakeTaskbarPillBorder(style));
+                    SaveAndSet(obj, controls::StackPanel::BorderThicknessProperty(), winrt::box_value(bt));
+                } else if (obj.try_as<controls::Grid>()) {
+                    SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
+                    SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
+                    SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
+                    SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(bt));
+                }
+                ApplyLayoutProps(obj, type, name, parentType, true);
+                if (auto el = obj.try_as<xaml::UIElement>()) {
+                    EnableSmoothShellSlide(el);
+                    float shadowZ = TaskbarPillShadowZ(style);
+                    if (shadowZ > 0.0f) {
+                        try {
+                            SaveAndSet(obj, xaml::UIElement::ShadowProperty(), media::ThemeShadow{});
+                            el.Translation(num::float3{0.0f, 0.0f, shadowZ});
+                        } catch (...) {}
+                    }
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_implicitTargets.push_back(winrt::make_weak(el));
+                }
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try {
@@ -1750,7 +1876,7 @@ private:
                 try { fe.UpdateLayout(); } catch (...) {}
             }
             UpdateMergedDockLayout();
-            if (style == STYLE_ICON_REFLECT) {
+            if (style == STYLE_ICON_REFLECT && !split) {
                 AttachStripReflection(obj, true);
             }
             return;
@@ -2028,8 +2154,17 @@ private:
         std::vector<SavedAcrylic> acrylics;
         std::vector<SavedProp> items;
         std::vector<SavedTranslation> translations;
+        xaml::DependencyObject taskFrameToClear{nullptr};
+        xaml::DependencyObject trayFrameToClear{nullptr};
         {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            taskFrameToClear = m_taskbarFrame.get();
+            trayFrameToClear = m_trayFrame.get();
+            // Clear merged-dock weak refs immediately so any late SizeChanged event becomes a no-op.
+            m_taskbarFrame = {};
+            m_rootGrid = {};
+            m_trayFrame = {};
+            m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
             translations.swap(m_savedTranslations);
             callbacks.swap(m_propCallbacks);
@@ -2037,6 +2172,14 @@ private:
             childVisuals.swap(m_childVisualTargets);
             implicits.swap(m_implicitTargets);
             items.swap(m_saved);
+        }
+        for (auto const& frameObj : {taskFrameToClear, trayFrameToClear}) {
+            if (!frameObj) continue;
+            try {
+                RunOnObjectThread(frameObj, [frameObj]() {
+                    try { frameObj.ClearValue(xaml::UIElement::RenderTransformProperty()); } catch (...) {}
+                });
+            } catch (...) {}
         }
         for (auto& sc : sizeCallbacks) {
             try {

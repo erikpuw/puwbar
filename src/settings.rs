@@ -80,7 +80,7 @@ enum Act {
     PopupTint,
     TaskbarBlur,
     PopupBlur,
-    MergeTray,
+    TrayLayout(u32),
     Autostart,
     Lang(bool),
     Reapply,
@@ -435,13 +435,9 @@ unsafe fn run(hwnd: HWND, act: Act) {
             with_state(|st| st.prefs.theme = t);
         }
         Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur => {}
-        Act::MergeTray => {
-            let mut next = None;
-            with_state(|st| next = Some(!st.prefs.merge_tray));
-            if let Some(next) = next {
-                tap::apply_merge_tray(next);
-                with_state(|st| st.prefs.merge_tray = next);
-            }
+        Act::TrayLayout(v) => {
+            tap::apply_tray_layout(v);
+            with_state(|st| st.prefs.tray_layout = v);
         }
         Act::Autostart => {
             let mut next = None;
@@ -701,7 +697,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.popup_tint,
             st.prefs.taskbar_blur,
             st.prefs.popup_blur,
-            st.prefs.merge_tray,
+            st.prefs.tray_layout,
             st.prefs.autostart,
             st.prefs.english,
             st.scroll,
@@ -709,7 +705,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, merge_tray, autostart, english, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart, english, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -723,7 +719,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
         let mut p = Pen { g, k, hits: Vec::new(), hover, en: english, dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
-        draw(&mut p, page, scroll, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, merge_tray, autostart);
+        draw(&mut p, page, scroll, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
         let _ = g.rt.EndDraw(None, None);
@@ -781,12 +777,13 @@ unsafe fn icon_pixels() -> Option<(Vec<u8>, u32, u32)> {
     Some((px, SIZE as u32, SIZE as u32))
 }
 
-const STYLES: [(&str, &str, &str, &str); 5] = [
+const STYLES: [(&str, &str, &str, &str); 6] = [
     ("Kính mờ", "Frosted glass", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
     ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
     ("Không viền", "Borderless", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
     ("Trong suốt hoàn toàn", "Fully transparent", "Không nền, không viền, không blur.", "No fill, no rim, no blur, no shadow."),
+    ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
 ];
 
 /// Segoe Fluent Icons glyphs for the five pages.
@@ -811,7 +808,7 @@ unsafe fn draw(
     popup_tint: u32,
     taskbar_blur: u32,
     popup_blur: u32,
-    merge_tray: bool,
+    tray_layout: u32,
     autostart: bool,
 ) {
     // Both fills follow the window's rounded shape; a square fill would stick out at the corners.
@@ -843,7 +840,7 @@ unsafe fn draw(
     p.g.rt.SetTransform(&Matrix3x2 { M32: (p.dy + p.slide) * k, ..base });
     match page {
         0 => page_overview(p, style, surfaces, autostart),
-        1 => page_look(p, style, taskbar_tint, taskbar_blur, merge_tray),
+        1 => page_look(p, style, taskbar_tint, taskbar_blur, tray_layout),
         2 => page_surfaces(p, surfaces, popup_tint, popup_blur),
         3 => page_system(p, autostart, theme),
         _ => page_about(p),
@@ -988,7 +985,7 @@ unsafe fn glass_effects_section(
     p.slider((card.0 + 10.0, card.1 + 90.0, CW - 20.0, 24.0), blur, 30, blur_act, enabled);
 }
 
-unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u32, merge_tray: bool) {
+unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32) {
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 88.0, 12.0);
     for (i, (vi, en, dvi, den)) in STYLES.iter().enumerate() {
         let (col, row) = ((i % 2) as f32, (i / 2) as f32);
@@ -1012,28 +1009,28 @@ unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u3
     glass_effects_section(p, 434.0, taskbar_tint, taskbar_blur, Act::TaskbarTint, Act::TaskbarBlur, glass_enabled);
 
     p.text((CX + 4.0, 594.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
-    let mr = (CX, 618.0, CW, 56.0);
-    let mr_hot = p.hov(Act::MergeTray);
-    p.fill(mr, 12.0, mix(CARD, CARD_HOT, mr_hot));
-    p.stroke(mr, 12.0, LINE, 1.0);
-    p.text(
-        (mr.0 + 16.0, mr.1 + 8.0, mr.2 - 90.0, 20.0),
-        p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"),
-        13.5,
-        false,
-        TEXT,
-        0,
-    );
-    p.text(
-        (mr.0 + 16.0, mr.1 + 29.0, mr.2 - 90.0, 18.0),
-        p.t("Gộp cụm khay hệ thống thành một khối liền với taskbar.", "Join the System Tray into one pill with the taskbar."),
-        11.0,
-        false,
-        MUTED,
-        0,
-    );
-    p.switch(mr.0 + mr.2 - 58.0, mr.1 + 17.0, merge_tray, Act::MergeTray);
-    p.hit(mr, Act::MergeTray);
+    let tr = (CX, 618.0, CW, 56.0);
+    p.fill(tr, 12.0, CARD);
+    p.stroke(tr, 12.0, LINE, 1.0);
+    p.text((tr.0 + 16.0, tr.1, 150.0, tr.3), p.t("System Tray", "System Tray"), 13.5, false, TEXT, 0);
+    let layouts = [
+        (p.t("Mặc định", "Default"), 0u32),
+        (p.t("Gộp taskbar", "Merged"), 1u32),
+        (p.t("Chia từng ô", "Split pills"), 2u32),
+    ];
+    for (i, (label, val)) in layouts.into_iter().enumerate() {
+        let r = (tr.0 + tr.2 - 306.0 + i as f32 * 98.0, tr.1 + 13.0, 92.0, 30.0);
+        let act = Act::TrayLayout(val);
+        let on = tray_layout == val;
+        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
+        let hov = p.hov(act);
+        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
+        if sel > 0.01 {
+            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
+        }
+        p.text(r, label, 12.0, on, if on { TEXT } else { MUTED }, 1);
+        p.hit(r, act);
+    }
 }
 
 /// A taskbar pill in a given style with `n` app icons, drawn over whatever is behind it.
@@ -1050,6 +1047,10 @@ unsafe fn pill_art(p: &Pen, pill: R, style: usize, n: usize) {
         3 => {
             p.fill(pill, pill.3 * 0.36, 0x4D101018);
             p.stroke(pill, pill.3 * 0.36, 0x66FFFFFF, 0.7);
+        }
+        5 => {
+            p.fill(pill, pill.3 * 0.44, 0xE6222226);
+            p.stroke(pill, pill.3 * 0.44, 0x33FFFFFF, 0.9);
         }
         _ => {}
     }
