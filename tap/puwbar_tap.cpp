@@ -1057,8 +1057,8 @@ private:
 
         if (type == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
-            if (cfg.style == STYLE_CLEAR) return;
             bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+            if (cfg.style == STYLE_CLEAR && !merged) return;
             if (vertical) {
                 // Vertical taskbar: keep Windows' native Width (~48px), only auto-size Height.
                 setProp(xaml::FrameworkElement::HeightProperty(), winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
@@ -1094,7 +1094,8 @@ private:
         }
 
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
-            if (ReadGlassConfig().style == STYLE_CLEAR) return;
+            GlassConfig cfg = ReadGlassConfig();
+            if (cfg.style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
             if (vertical) {
                 // Symmetric horizontal margin (2px each side) so icons stay perfectly centered inside the vertical pill.
                 setProp(controls::Grid::PaddingProperty(), winrt::box_value(xaml::Thickness{0.0, 4.0, 0.0, 4.0}));
@@ -1113,15 +1114,16 @@ private:
         }
 
         if (type == L"Taskbar.ExperienceToggleButton" && name == L"LaunchListButton") {
-            if (ReadGlassConfig().style == STYLE_CLEAR) return;
+            GlassConfig cfg = ReadGlassConfig();
+            if (cfg.style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
             setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(LaunchButtonMargin()));
             return;
         }
 
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
-            if (cfg.style == STYLE_CLEAR) return;
             bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+            if (cfg.style == STYLE_CLEAR && !merged) return;
             bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
             bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
             double edgeGap = merged ? 0.0 : 8.0;
@@ -1526,7 +1528,7 @@ private:
 
         bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
         bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
-        if (cfg.style == STYLE_CLEAR || !merged) {
+        if (!merged) {
             if (trayFrame) {
                 try {
                     trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
@@ -1685,7 +1687,7 @@ private:
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
-            if (style == STYLE_CLEAR) return;
+            if (style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
             double r = PillRadius(style);
             xaml::CornerRadius cr{r, r, r, r};
             xaml::Thickness bt = TaskbarPillBorderThickness(style);
@@ -1806,7 +1808,7 @@ private:
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             int style = cfg.style;
-            if (style == STYLE_CLEAR) return;
+            if (style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
             double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
@@ -1984,7 +1986,7 @@ private:
                 try { fe.UpdateLayout(); } catch (...) {}
             }
             UpdateMergedDockLayout();
-            if (style == STYLE_ICON_REFLECT && !split) {
+            if (style == STYLE_ICON_REFLECT) {
                 AttachStripReflection(obj, true);
             }
             return;
