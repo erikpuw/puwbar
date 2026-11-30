@@ -24,6 +24,7 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +39,7 @@
 namespace xaml = winrt::Windows::UI::Xaml;
 namespace controls = winrt::Windows::UI::Xaml::Controls;
 namespace media = winrt::Windows::UI::Xaml::Media;
+namespace shapes = winrt::Windows::UI::Xaml::Shapes;
 namespace comp = winrt::Windows::UI::Composition;
 namespace ge = winrt::Windows::Graphics::Effects;
 namespace ge_interop = ABI::Windows::Graphics::Effects;
@@ -531,22 +533,24 @@ static media::LinearGradientBrush MakeCrystalClearBackground() {
     return bg;
 }
 
-static media::Brush MakeWin11NativeBackground() {
-    bool dark = IsEffectiveDark(ReadGlassConfig());
+static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = nullptr) {
+    GlassConfig cfg = ReadGlassConfig();
+    bool dark = IsEffectiveDark(cfg);
+    if (nativeBrush && dark == IsWindowsDarkTheme()) {
+        return nativeBrush;
+    }
     media::AcrylicBrush ac;
     ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
     ac.AlwaysUseFallback(false);
     if (dark) {
-        auto c = winrt::Windows::UI::Color{255, 32, 32, 32};
-        ac.TintColor(c);
-        ac.FallbackColor(c);
-        ac.TintOpacity(0.85);
-        ac.TintLuminosityOpacity(0.88);
+        ac.TintColor(winrt::Windows::UI::Color{255, 44, 44, 44});
+        ac.FallbackColor(winrt::Windows::UI::Color{255, 36, 36, 36});
+        ac.TintOpacity(0.65);
+        ac.TintLuminosityOpacity(0.85);
     } else {
-        auto c = winrt::Windows::UI::Color{255, 243, 243, 243};
-        ac.TintColor(c);
-        ac.FallbackColor(c);
-        ac.TintOpacity(0.85);
+        ac.TintColor(winrt::Windows::UI::Color{255, 243, 243, 243});
+        ac.FallbackColor(winrt::Windows::UI::Color{255, 238, 238, 238});
+        ac.TintOpacity(0.70);
         ac.TintLuminosityOpacity(0.85);
     }
     return ac;
@@ -556,12 +560,15 @@ static double PillRadius(int style) {
     return (style == STYLE_WIN11) ? 8.0 : 12.0;
 }
 
-static media::Brush MakeTaskbarPillBackground(xaml::DependencyObject const& obj, int style) {
+static media::Brush MakeTaskbarPillBackground(
+    xaml::DependencyObject const& obj,
+    int style,
+    media::Brush const& nativeBrush = nullptr) {
     if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     if (style == STYLE_WIN11) {
-        return MakeWin11NativeBackground();
+        return MakeWin11NativeBackground(nativeBrush);
     }
     if (style == STYLE_CRYSTAL_CLEAR) {
         return MakeCrystalClearBackground();
@@ -1690,7 +1697,7 @@ private:
             double r = PillRadius(style);
             xaml::CornerRadius cr{r, r, r, r};
             xaml::Thickness bt = TaskbarPillBorderThickness(style);
-            SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
+            SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style, GetNativeTaskbarBrush()));
             SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
             SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
             SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
@@ -1758,6 +1765,12 @@ private:
         if ((type == L"Taskbar.TaskbarBackground" && name == L"BackgroundControl")
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")) {
+            if (name == L"BackgroundFill") {
+                if (auto sh = obj.try_as<shapes::Shape>()) {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_nativeBackgroundFill = winrt::make_weak(sh);
+                }
+            }
             SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
             return;
         }
@@ -1865,15 +1878,16 @@ private:
                     auto styleSubPill = [&](xaml::DependencyObject const& container, xaml::CornerRadius subCr, xaml::Thickness subBt, xaml::Thickness subMargin, xaml::Thickness subPad) {
                         xaml::DependencyObject target = findPillSurface(findPillSurface, container, 0);
                         if (!target) target = container;
+                        auto nativeBrush = GetNativeTaskbarBrush();
                         if (target.try_as<controls::Grid>()) {
-                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style));
+                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style, nativeBrush));
                             SaveAndSet(target, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
                             SaveAndSet(target, controls::Grid::CornerRadiusProperty(), winrt::box_value(subCr));
                             SaveAndSet(target, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
                             SaveAndSet(target, controls::Grid::BorderThicknessProperty(), winrt::box_value(subBt));
                             SaveAndSet(target, controls::Grid::PaddingProperty(), winrt::box_value(subPad));
                         } else if (target.try_as<controls::StackPanel>()) {
-                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style));
+                            SaveAndSet(target, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(target, style, nativeBrush));
                             SaveAndSet(target, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
                             SaveAndSet(target, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(subCr));
                             SaveAndSet(target, controls::StackPanel::BorderBrushProperty(), MakeTaskbarPillBorder(style));
@@ -1955,7 +1969,7 @@ private:
             } else {
                 xaml::CornerRadius cr{r, r, r, r};
                 xaml::Thickness bt = TaskbarPillBorderThickness(style);
-                SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
+                SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style, GetNativeTaskbarBrush()));
                 if (obj.try_as<controls::StackPanel>()) {
                     SaveAndSet(obj, controls::StackPanel::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
                     SaveAndSet(obj, controls::StackPanel::CornerRadiusProperty(), winrt::box_value(cr));
@@ -2167,7 +2181,7 @@ private:
             && parentType == L"Taskbar.AugmentedEntryPointButton") {
             int style = ReadGlassConfig().style;
             if (style == STYLE_CLEAR) return;
-            SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
+            SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style, GetNativeTaskbarBrush()));
             if (obj.try_as<controls::Grid>()) {
                 SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
                 SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{PillRadius(style), PillRadius(style), PillRadius(style), PillRadius(style)}));
@@ -2976,6 +2990,20 @@ private:
     }
 
     std::atomic<long> m_ref{1};
+    media::Brush GetNativeTaskbarBrush() {
+        shapes::Shape sh{nullptr};
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            sh = m_nativeBackgroundFill.get();
+        }
+        if (sh) {
+            try {
+                return sh.Fill();
+            } catch (...) {}
+        }
+        return nullptr;
+    }
+
     std::recursive_mutex m_mutex;
     IUnknown* m_site = nullptr;
     IXamlDiagnostics* m_diag = nullptr;
@@ -2995,6 +3023,7 @@ private:
     winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
     winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
     winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
+    winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_orientationSwitched{false};
     std::thread m_watcher;
