@@ -532,8 +532,7 @@ static media::LinearGradientBrush MakeCrystalClearBackground() {
 }
 
 static media::Brush MakeWin11NativeBackground() {
-    // Follow Windows' own dark/light taskbar theme so text & tray glyphs always match the fill.
-    bool dark = IsWindowsDarkTheme();
+    bool dark = IsEffectiveDark(ReadGlassConfig());
     media::AcrylicBrush ac;
     ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
     ac.AlwaysUseFallback(false);
@@ -600,7 +599,7 @@ static media::Brush MakeTaskbarPillBorder(int style) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     if (style == STYLE_WIN11) {
-        bool dark = IsWindowsDarkTheme();
+        bool dark = IsEffectiveDark(ReadGlassConfig());
         return media::SolidColorBrush(
             dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
     }
@@ -1696,6 +1695,10 @@ private:
             SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(cr));
             SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
             SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(bt));
+            if (style == STYLE_WIN11) {
+                auto elemTheme = IsEffectiveDark(cfg) ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+                SaveAndSet(obj, xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(elemTheme));
+            }
             float shadowZ = TaskbarPillShadowZ(style);
             if (shadowZ > 0.0f) {
                 if (auto el = obj.try_as<xaml::UIElement>()) {
@@ -1814,6 +1817,10 @@ private:
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
             bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
             bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
+            if (style == STYLE_WIN11) {
+                auto elemTheme = IsEffectiveDark(cfg) ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+                SaveAndSet(obj, xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(elemTheme));
+            }
 
             if (split) {
                 // Transparent container; each sub-group inside gets its own rounded glass pill.
@@ -2163,9 +2170,13 @@ private:
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
             if (obj.try_as<controls::Grid>()) {
                 SaveAndSet(obj, controls::Grid::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
-                SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+                SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{PillRadius(style), PillRadius(style), PillRadius(style), PillRadius(style)}));
                 SaveAndSet(obj, controls::Grid::BorderBrushProperty(), MakeTaskbarPillBorder(style));
                 SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(TaskbarPillBorderThickness(style)));
+            }
+            if (style == STYLE_WIN11) {
+                auto elemTheme = IsEffectiveDark(ReadGlassConfig()) ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+                SaveAndSet(obj, xaml::FrameworkElement::RequestedThemeProperty(), winrt::box_value(elemTheme));
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
