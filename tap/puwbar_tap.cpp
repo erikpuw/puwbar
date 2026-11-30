@@ -1912,13 +1912,9 @@ private:
                         std::wstring cname(fe.Name());
                         if (cname == L"NotifyIconStack") {
                             if (vertical && notifyIconsSpan > 0.0 && chevronSpan > 0.0) {
-                                // On vertical taskbars NotifyIconStack has a fixed height, so host the single
-                                // unified pill on NotificationAreaIcons and float the chevron on top via ZIndex.
+                                // Keep NotifyIconStack at its native Margin=0 (Explorer resets SystemTray.Stack Margin
+                                // on layout passes); elevate ZIndex so it floats cleanly on top of NotificationAreaIcons.
                                 SaveAndSet(child, controls::Canvas::ZIndexProperty(), winrt::box_value(1));
-                                SaveAndSet(
-                                    child,
-                                    xaml::FrameworkElement::MarginProperty(),
-                                    winrt::box_value(xaml::Thickness{0.0, 3.0, 0.0, -(chevronSpan + 3.0)}));
                             } else if (vertical) {
                                 styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, xaml::Thickness{0.0, 0.0, 0.0, 0.0});
                             } else {
@@ -1933,9 +1929,12 @@ private:
                             if (notifyIconsSpan > 0.0) {
                                 if (vertical) {
                                     xaml::Thickness p = (chevronSpan > 0.0)
-                                        ? xaml::Thickness{0.0, 3.0 + chevronSpan, 0.0, 3.0}
+                                        ? xaml::Thickness{0.0, chevronSpan, 0.0, 3.0}
                                         : stdPad;
-                                    styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, p);
+                                    xaml::Thickness m = (chevronSpan > 0.0)
+                                        ? xaml::Thickness{0.0, -chevronSpan, 0.0, 2.0}
+                                        : gapM;
+                                    styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, m, p);
                                 } else {
                                     // Overlay NotificationAreaIcons flush next to the chevron inside NotifyIconStack's
                                     // single glass pill, keeping 4px right inner padding and a 2px gap to the next pill.
