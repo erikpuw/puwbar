@@ -76,14 +76,18 @@ struct GlassConfig {
     int theme = THEME_SYSTEM;
     int taskbarTint = 20; // 0..100
     int popupTint = 35;   // 0..100
+    int taskbarBlur = 6;  // 0..30 px
+    int popupBlur = 12;   // 0..30 px
     bool stop = false;
 
-    uint32_t packed() const {
-        return (surfaces & SURF_ALL)
-            | (static_cast<uint32_t>(style & 0xF) << 8)
-            | (static_cast<uint32_t>(theme & 0x3) << 12)
-            | (static_cast<uint32_t>(taskbarTint & 0x7F) << 16)
-            | (static_cast<uint32_t>(popupTint & 0x7F) << 24);
+    uint64_t packed() const {
+        return static_cast<uint64_t>(surfaces & SURF_ALL)
+            | (static_cast<uint64_t>(style & 0xF) << 8)
+            | (static_cast<uint64_t>(theme & 0x3) << 12)
+            | (static_cast<uint64_t>(taskbarTint & 0x7F) << 16)
+            | (static_cast<uint64_t>(popupTint & 0x7F) << 24)
+            | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
+            | (static_cast<uint64_t>(popupBlur & 0x3F) << 40);
     }
 };
 
@@ -164,6 +168,12 @@ static GlassConfig ReadGlassConfig() {
     }
     if (*p == ':' && p[1] != '\0') {
         cfg.popupTint = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 100);
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.taskbarBlur = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 30);
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.popupBlur = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 30);
     }
     return cfg;
 }
@@ -356,13 +366,6 @@ static winrt::Windows::UI::Color FallbackGlassColor() {
     return winrt::Windows::UI::Color{110, 16, 20, 30};
 }
 
-// Blur per kind of surface, tuned by eye: the taskbar pills stay light so the wallpaper still shows through
-// the thin bar, while every popup (Start, Quick Settings, Notifications, Calendar, Jump Lists, the tray
-// overflow popup, tooltips) shares one stronger blur, or its large surface reads as noisy behind the text.
-// Every surface shares the same auto-contrast layer on top of its blur.
-static constexpr float kPillBlur = 6.0f;
-static constexpr float kPopupBlur = 12.0f;
-
 // What sits on top of the blurred backdrop + dark veil:
 //   Plain: popup glass (blur 12 + popup dark veil),
 //   Lit:   Frosted pill (blur 6 + taskbar dark veil + surface sheen),
@@ -390,9 +393,10 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
     comp::Compositor m_compositor{nullptr};
     GlassLook m_look = GlassLook::Plain;
     float m_darkAlpha = 0.0f;
+    float m_blurAmount = 12.0f;
 
-    PuwGlassBrush(comp::Compositor compositor, GlassLook look, float darkAlpha)
-        : m_compositor(std::move(compositor)), m_look(look), m_darkAlpha(darkAlpha) {
+    PuwGlassBrush(comp::Compositor compositor, GlassLook look, float darkAlpha, float blurAmount)
+        : m_compositor(std::move(compositor)), m_look(look), m_darkAlpha(darkAlpha), m_blurAmount(blurAmount) {
         FallbackColor(FallbackGlassColor());
     }
 
@@ -412,10 +416,9 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
 
     // Graph: blur -> [neutral dark veil] -> [surface sheen].
     comp::CompositionEffectBrush BuildBrush() const {
-        float const blurAmount = (m_look != GlassLook::Plain) ? kPillBlur : kPopupBlur;
         auto blur = winrt::make_self<GaussianBlurEffect>();
         blur->m_source = comp::CompositionEffectSourceParameter(L"Backdrop");
-        blur->m_blur = blurAmount;
+        blur->m_blur = m_blurAmount;
         ge::IGraphicsEffectSource root = blur.as<ge::IGraphicsEffectSource>();
 
         if (m_darkAlpha > 0.004f) {
@@ -461,9 +464,11 @@ static media::Brush MakePuwGlass(xaml::DependencyObject const& obj, GlassLook lo
             auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
             if (visual) {
                 if (auto compositor = visual.Compositor()) {
+                    GlassConfig cfg = ReadGlassConfig();
                     bool isTaskbar = (look != GlassLook::Plain);
-                    float darkAlpha = ComputeGlassDarkAlpha(ReadGlassConfig(), isTaskbar);
-                    return winrt::make<PuwGlassBrush>(compositor, look, darkAlpha);
+                    float darkAlpha = ComputeGlassDarkAlpha(cfg, isTaskbar);
+                    float blurAmount = static_cast<float>(isTaskbar ? cfg.taskbarBlur : cfg.popupBlur);
+                    return winrt::make<PuwGlassBrush>(compositor, look, darkAlpha, blurAmount);
                 }
             }
         }
@@ -2396,7 +2401,7 @@ private:
             AddRef();
             m_watcher = std::thread([this]() {
                 GlassConfig initCfg = ReadGlassConfig();
-                uint32_t lastPacked = initCfg.packed();
+                uint64_t lastPacked = initCfg.packed();
                 bool lastDark = IsEffectiveDark(initCfg);
                 while (!m_stopWatcher.load()) {
                     Sleep(200);
