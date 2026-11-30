@@ -1055,6 +1055,17 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             PostQuitMessage(0);
             return 0;
         }
+        WM_SETTINGCHANGE if l != 0 => {
+            let ptr = l as *const u16;
+            let mut len = 0usize;
+            while len < 64 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            if String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)) == "ImmersiveColorSet" {
+                signal_reload();
+            }
+            return 0;
+        }
         WM_CLOSE | WM_ENDSESSION => {
             PostQuitMessage(0);
             return 0;
