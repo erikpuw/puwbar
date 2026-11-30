@@ -1926,8 +1926,43 @@ private:
                                 SaveAndSet(child, xaml::FrameworkElement::MarginProperty(), winrt::box_value(pull));
                             }
                         } else if (cname == L"NonActivatableStack") {
-                            if (fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
-                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                            xaml::Thickness zeroT{0.0, 0.0, 0.0, 0.0};
+                            bool hasContent = (fe.ActualWidth() > 12.0 && fe.ActualHeight() > 12.0);
+                            styleSubPill(
+                                child,
+                                xaml::CornerRadius{r, r, r, r},
+                                hasContent ? baseBt : zeroT,
+                                hasContent ? gapM : zeroT,
+                                hasContent ? stdPad : zeroT);
+                            if (auto surf = findPillSurface(findPillSurface, child, 0)) {
+                                auto weakSurf = winrt::make_weak(surf);
+                                auto weakFe = winrt::make_weak(fe);
+                                auto tok = fe.SizeChanged([weakSurf, weakFe, baseBt, gapM, stdPad](
+                                    winrt::Windows::Foundation::IInspectable const&,
+                                    xaml::SizeChangedEventArgs const&) {
+                                    try {
+                                        auto s = weakSurf.get();
+                                        auto f = weakFe.get();
+                                        if (!s || !f) return;
+                                        bool active = (f.ActualWidth() > 12.0 && f.ActualHeight() > 12.0);
+                                        xaml::Thickness zero{0.0, 0.0, 0.0, 0.0};
+                                        xaml::Thickness wantM = active ? gapM : zero;
+                                        auto curM = f.Margin();
+                                        if (curM.Right == wantM.Right && curM.Bottom == wantM.Bottom) return;
+                                        xaml::Thickness wantBt = active ? baseBt : zero;
+                                        xaml::Thickness wantPad = active ? stdPad : zero;
+                                        if (s.try_as<controls::Grid>()) {
+                                            s.SetValue(controls::Grid::BorderThicknessProperty(), winrt::box_value(wantBt));
+                                            s.SetValue(controls::Grid::PaddingProperty(), winrt::box_value(wantPad));
+                                        } else if (s.try_as<controls::StackPanel>()) {
+                                            s.SetValue(controls::StackPanel::BorderThicknessProperty(), winrt::box_value(wantBt));
+                                            s.SetValue(controls::StackPanel::PaddingProperty(), winrt::box_value(wantPad));
+                                        }
+                                        f.SetValue(xaml::FrameworkElement::MarginProperty(), winrt::box_value(wantM));
+                                    } catch (...) {}
+                                });
+                                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                                m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                             }
                         } else if (cname == L"ControlCenterButton") {
                             styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
