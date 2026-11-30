@@ -1154,7 +1154,7 @@ unsafe fn page_about(p: &mut Pen) {
 
     let bullets = [
         p.t("Chia taskbar thành các cụm kính nổi, giữ nguyên chức năng gốc", "Splits the taskbar into floating glass pills, native features kept"),
-        p.t("Năm kiểu giao diện, từ kính mờ tới trong suốt hoàn toàn", "Five styles, from frosted glass to fully transparent"),
+        p.t("Sáu kiểu giao diện, từ kính mờ tới Windows 11 gốc", "Six styles, from frosted glass to native Windows 11"),
         p.t("Phủ kính cho Start, Quick Settings, Thông báo, Lịch, Jump List", "Glass on Start, Quick Settings, Notifications, Calendar, Jump List"),
         p.t("Taskbar ngang hoặc dọc, căn giữa hoặc căn trái", "Horizontal or vertical taskbar, centered or left-aligned"),
         p.t("Thoát PuwBar là taskbar trở về nguyên bản", "Quit PuwBar and the taskbar goes back to stock"),
