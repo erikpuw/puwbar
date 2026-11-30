@@ -185,7 +185,7 @@ static GlassConfig ReadGlassConfig() {
     }
     if (*p == ':' && p[1] != '\0') {
         int parsedLayout = static_cast<int>(strtol(p + 1, &p, 10));
-        cfg.trayLayout = (parsedLayout == TRAY_MERGED || parsedLayout == TRAY_SPLIT) ? parsedLayout : TRAY_SEPARATE;
+        cfg.trayLayout = std::clamp(parsedLayout, 0, 3);
     }
     return cfg;
 }
@@ -532,7 +532,8 @@ static media::LinearGradientBrush MakeCrystalClearBackground() {
 }
 
 static media::Brush MakeWin11NativeBackground() {
-    bool dark = IsEffectiveDark(ReadGlassConfig());
+    // Follow Windows' own dark/light taskbar theme so text & tray glyphs always match the fill.
+    bool dark = IsWindowsDarkTheme();
     media::AcrylicBrush ac;
     ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
     ac.AlwaysUseFallback(false);
@@ -553,7 +554,7 @@ static media::Brush MakeWin11NativeBackground() {
 }
 
 static double PillRadius(int style) {
-    return (style == STYLE_WIN11) ? 14.0 : 12.0;
+    return (style == STYLE_WIN11) ? 8.0 : 12.0;
 }
 
 static media::Brush MakeTaskbarPillBackground(xaml::DependencyObject const& obj, int style) {
@@ -599,7 +600,7 @@ static media::Brush MakeTaskbarPillBorder(int style) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     if (style == STYLE_WIN11) {
-        bool dark = IsEffectiveDark(ReadGlassConfig());
+        bool dark = IsWindowsDarkTheme();
         return media::SolidColorBrush(
             dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
     }
@@ -1117,14 +1118,16 @@ private:
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             if (cfg.style == STYLE_CLEAR) return;
+            bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+            bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
             bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
-            double edgeGap = (cfg.trayLayout == TRAY_MERGED) ? 0.0 : 8.0;
+            double edgeGap = merged ? 0.0 : 8.0;
             xaml::Thickness margin = vertical
                 ? xaml::Thickness{2.0, 0.0, 2.0, edgeGap}
                 : (reflectMode
                     ? xaml::Thickness{0.0, 0.0, edgeGap, 6.0}
                     : (edge == TaskbarEdge::Top ? xaml::Thickness{0.0, 4.0, edgeGap, 2.0} : xaml::Thickness{0.0, 2.0, edgeGap, 4.0}));
-            xaml::Thickness pad = (cfg.trayLayout == TRAY_SPLIT)
+            xaml::Thickness pad = split
                 ? xaml::Thickness{0.0, 0.0, 0.0, 0.0}
                 : (vertical ? xaml::Thickness{0.0, 6.0, 0.0, 6.0} : xaml::Thickness{6.0, 0.0, 6.0, 0.0});
             setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(margin));
@@ -1518,7 +1521,9 @@ private:
         bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
         bool startAligned = IsTaskbarAlignedStart();
 
-        if (cfg.style == STYLE_CLEAR || cfg.trayLayout != TRAY_MERGED) {
+        bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+        bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
+        if (cfg.style == STYLE_CLEAR || !merged) {
             if (trayFrame) {
                 try {
                     trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
@@ -1548,8 +1553,9 @@ private:
             double trayH = trayGrid.ActualHeight();
             if (appsW <= 1.0 || trayW <= 1.0 || appsH <= 1.0 || trayH <= 1.0) return;
 
+            double joinGap = split ? 2.0 : 0.0;
             if (!vertical) {
-                double totalW = appsW + trayW;
+                double totalW = appsW + joinGap + trayW;
                 double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
                 double targetAppsLeft = startAligned
                     ? 8.0
@@ -1562,10 +1568,10 @@ private:
                 taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
 
                 media::TranslateTransform trayShift;
-                trayShift.X((targetAppsLeft + appsW) - baseTrayLeft);
+                trayShift.X((targetAppsLeft + appsW + joinGap) - baseTrayLeft);
                 trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
             } else {
-                double totalH = appsH + trayH;
+                double totalH = appsH + joinGap + trayH;
                 double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
                 double targetAppsTop = startAligned
                     ? 4.0
@@ -1578,7 +1584,7 @@ private:
                 taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
 
                 media::TranslateTransform trayShift;
-                trayShift.Y((targetAppsTop + appsH) - baseTrayTop);
+                trayShift.Y((targetAppsTop + appsH + joinGap) - baseTrayTop);
                 trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
             }
         } catch (...) {
@@ -1633,12 +1639,12 @@ private:
             double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-            bool merged = (cfg.trayLayout == TRAY_MERGED);
-            xaml::CornerRadius cr = merged
+            bool seamlessJoin = (cfg.trayLayout & TRAY_MERGED) != 0 && (cfg.trayLayout & TRAY_SPLIT) == 0;
+            xaml::CornerRadius cr = seamlessJoin
                 ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
                 : xaml::CornerRadius{r, r, r, r};
             xaml::Thickness bt = TaskbarPillBorderThickness(style);
-            if (merged) {
+            if (seamlessJoin) {
                 if (vertical) bt.Bottom = 0.0;
                 else bt.Right = 0.0;
             }
@@ -1759,8 +1765,8 @@ private:
             double r = PillRadius(style);
             TaskbarEdge edge = GetTaskbarEdge();
             bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-            bool merged = (cfg.trayLayout == TRAY_MERGED);
-            bool split = (cfg.trayLayout == TRAY_SPLIT);
+            bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+            bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
 
             if (split) {
                 // Transparent container; each sub-group inside gets its own rounded glass pill.

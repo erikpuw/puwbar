@@ -173,7 +173,7 @@ fn format_glass_cfg(
         popup_tint.min(100),
         taskbar_blur.min(30),
         popup_blur.min(30),
-        tray_layout.min(2),
+        tray_layout.min(3),
     )
 }
 
@@ -280,7 +280,7 @@ unsafe fn read_popup_blur() -> u32 {
 
 unsafe fn read_tray_layout() -> u32 {
     let legacy = u32::from(read_reg_dword(MERGE_TRAY_VALUE, 0) != 0);
-    read_reg_dword(TRAY_LAYOUT_VALUE, legacy).min(2)
+    read_reg_dword(TRAY_LAYOUT_VALUE, legacy).min(3)
 }
 
 unsafe fn sync_current_glass_cfg() {
@@ -333,7 +333,7 @@ unsafe fn save_popup_blur(px: u32) {
 }
 
 unsafe fn save_tray_layout(layout: u32) {
-    save_reg_dword(TRAY_LAYOUT_VALUE, layout.min(2));
+    save_reg_dword(TRAY_LAYOUT_VALUE, layout.min(3));
     sync_current_glass_cfg();
 }
 
@@ -1243,7 +1243,7 @@ mod tests {
             "09:1:1:0:50:0:20:1"
         );
         assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2), "00:2:2:100:100:30:30:2");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9), "7f:3:2:100:100:30:30:2");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9), "7f:3:2:100:100:30:30:3");
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0), "7f:5:0:20:35:6:12:0");
     }
 }

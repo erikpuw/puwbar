@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 686.0, 664.0, 412.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 728.0, 664.0, 412.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -435,9 +435,13 @@ unsafe fn run(hwnd: HWND, act: Act) {
             with_state(|st| st.prefs.theme = t);
         }
         Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur => {}
-        Act::TrayLayout(v) => {
-            tap::apply_tray_layout(v);
-            with_state(|st| st.prefs.tray_layout = v);
+        Act::TrayLayout(bit) => {
+            let mut next = None;
+            with_state(|st| next = Some(st.prefs.tray_layout ^ bit));
+            if let Some(next) = next {
+                tap::apply_tray_layout(next);
+                with_state(|st| st.prefs.tray_layout = next);
+            }
         }
         Act::Autostart => {
             let mut next = None;
@@ -1009,27 +1013,23 @@ unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u3
     glass_effects_section(p, 434.0, taskbar_tint, taskbar_blur, Act::TaskbarTint, Act::TaskbarBlur, glass_enabled);
 
     p.text((CX + 4.0, 594.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
-    let tr = (CX, 618.0, CW, 56.0);
+    let tr = (CX, 618.0, CW, 96.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
-    p.text((tr.0 + 16.0, tr.1, 150.0, tr.3), p.t("System Tray", "System Tray"), 13.5, false, TEXT, 0);
-    let layouts = [
-        (p.t("Mặc định", "Default"), 0u32),
-        (p.t("Gộp taskbar", "Merged"), 1u32),
-        (p.t("Chia từng ô", "Split pills"), 2u32),
+    let tray_rows = [
+        (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0),
+        (p.t("Chia từng ô System Tray", "Split System Tray into pills"), Act::TrayLayout(2), tray_layout & 2 != 0),
     ];
-    for (i, (label, val)) in layouts.into_iter().enumerate() {
-        let r = (tr.0 + tr.2 - 306.0 + i as f32 * 98.0, tr.1 + 13.0, 92.0, 30.0);
-        let act = Act::TrayLayout(val);
-        let on = tray_layout == val;
-        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
-        let hov = p.hov(act);
-        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
-        if sel > 0.01 {
-            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
+    for (i, (label, act, on)) in tray_rows.into_iter().enumerate() {
+        let ry = tr.1 + i as f32 * 48.0;
+        let row = (tr.0, ry, tr.2, 48.0);
+        if i > 0 {
+            p.line((tr.0 + 16.0, ry), (tr.0 + tr.2 - 16.0, ry), LINE, 1.0);
         }
-        p.text(r, label, 12.0, on, if on { TEXT } else { MUTED }, 1);
-        p.hit(r, act);
+        p.fill(row, 8.0, mix(0x00FFFFFF, CARD_HOT, p.hov(act)));
+        p.text((tr.0 + 16.0, ry, tr.2 - 84.0, 48.0), label, 13.5, false, TEXT, 0);
+        p.switch(tr.0 + tr.2 - 60.0, ry + 11.0, on, act);
+        p.hit(row, act);
     }
 }
 
