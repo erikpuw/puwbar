@@ -41,6 +41,11 @@ const APP_KEY: &str = "Software\\PuwBar";
 const LANG_VALUE: &str = "Language";
 const SURFACES_VALUE: &str = "Surfaces";
 const STYLE_VALUE: &str = "Style";
+const THEME_VALUE: &str = "GlassTheme";
+const TASKBAR_TINT_VALUE: &str = "TaskbarTint";
+const POPUP_TINT_VALUE: &str = "PopupTint";
+const DEFAULT_TASKBAR_TINT: u32 = 20;
+const DEFAULT_POPUP_TINT: u32 = 35;
 
 const SURF_START_MENU: u32 = 1 << 0;
 const SURF_CONTROL_CENTER: u32 = 1 << 1;
@@ -140,14 +145,38 @@ impl TaskbarStyle {
     }
 }
 
-fn format_glass_cfg(surfaces: u32, style: TaskbarStyle) -> String {
-    format!("{:02x}:{}", surfaces & SURF_ALL, style as u32)
+fn format_glass_cfg(
+    surfaces: u32,
+    style: TaskbarStyle,
+    theme: u32,
+    taskbar_tint: u32,
+    popup_tint: u32,
+) -> String {
+    format!(
+        "{:02x}:{}:{}:{}:{}",
+        surfaces & SURF_ALL,
+        style as u32,
+        theme.min(2),
+        taskbar_tint.min(100),
+        popup_tint.min(100)
+    )
 }
 
-fn sync_glass_cfg_file(surfaces: u32, style: TaskbarStyle) {
+fn sync_glass_cfg_file(
+    surfaces: u32,
+    style: TaskbarStyle,
+    theme: u32,
+    taskbar_tint: u32,
+    popup_tint: u32,
+) {
     static ACL_GRANTED: std::sync::Once = std::sync::Once::new();
     let cfg = std::env::temp_dir().join("puwbar_dark_tint.cfg");
-    if std::fs::write(&cfg, format_glass_cfg(surfaces, style)).is_ok() {
+    if std::fs::write(
+        &cfg,
+        format_glass_cfg(surfaces, style, theme, taskbar_tint, popup_tint),
+    )
+    .is_ok()
+    {
         ACL_GRANTED.call_once(|| grant_appcontainer_read(&cfg));
     }
 }
@@ -201,21 +230,61 @@ unsafe fn read_taskbar_style() -> TaskbarStyle {
     TaskbarStyle::from_u32(read_reg_dword(STYLE_VALUE, TaskbarStyle::FrostedGlass as u32))
 }
 
+unsafe fn read_glass_theme() -> u32 {
+    read_reg_dword(THEME_VALUE, 0).min(2)
+}
+
+unsafe fn read_taskbar_tint() -> u32 {
+    read_reg_dword(TASKBAR_TINT_VALUE, DEFAULT_TASKBAR_TINT).min(100)
+}
+
+unsafe fn read_popup_tint() -> u32 {
+    read_reg_dword(POPUP_TINT_VALUE, DEFAULT_POPUP_TINT).min(100)
+}
+
+unsafe fn sync_current_glass_cfg() {
+    sync_glass_cfg_file(
+        read_surfaces_mask(),
+        read_taskbar_style(),
+        read_glass_theme(),
+        read_taskbar_tint(),
+        read_popup_tint(),
+    );
+}
+
 unsafe fn save_surfaces_mask(mask: u32) {
     let clean = mask & SURF_ALL;
     save_reg_dword(SURFACES_VALUE, clean);
-    sync_glass_cfg_file(clean, read_taskbar_style());
+    sync_current_glass_cfg();
 }
 
 unsafe fn save_taskbar_style(style: TaskbarStyle) {
     save_reg_dword(STYLE_VALUE, style as u32);
-    sync_glass_cfg_file(read_surfaces_mask(), style);
+    sync_current_glass_cfg();
+}
+
+unsafe fn save_glass_theme(theme: u32) {
+    save_reg_dword(THEME_VALUE, theme.min(2));
+    sync_current_glass_cfg();
+}
+
+unsafe fn save_taskbar_tint(pct: u32) {
+    save_reg_dword(TASKBAR_TINT_VALUE, pct.min(100));
+    sync_current_glass_cfg();
+}
+
+unsafe fn save_popup_tint(pct: u32) {
+    save_reg_dword(POPUP_TINT_VALUE, pct.min(100));
+    sync_current_glass_cfg();
 }
 
 /// Snapshot of every user preference the settings window shows.
 pub(crate) struct Prefs {
     pub style: u32,
     pub surfaces: u32,
+    pub theme: u32,
+    pub taskbar_tint: u32,
+    pub popup_tint: u32,
     pub autostart: bool,
     pub english: bool,
 }
@@ -235,6 +304,9 @@ pub(crate) fn prefs() -> Prefs {
         Prefs {
             style: read_taskbar_style() as u32,
             surfaces: read_surfaces_mask(),
+            theme: read_glass_theme(),
+            taskbar_tint: read_taskbar_tint(),
+            popup_tint: read_popup_tint(),
             autostart: is_autostart_enabled(),
             english: read_lang() == Lang::En,
         }
@@ -251,6 +323,27 @@ unsafe fn signal_reload() {
 pub(crate) fn apply_style(style: u32) {
     unsafe {
         save_taskbar_style(TaskbarStyle::from_u32(style));
+        signal_reload();
+    }
+}
+
+pub(crate) fn apply_theme(theme: u32) {
+    unsafe {
+        save_glass_theme(theme);
+        signal_reload();
+    }
+}
+
+pub(crate) fn apply_taskbar_tint(pct: u32) {
+    unsafe {
+        save_taskbar_tint(pct);
+        signal_reload();
+    }
+}
+
+pub(crate) fn apply_popup_tint(pct: u32) {
+    unsafe {
+        save_popup_tint(pct);
         signal_reload();
     }
 }
@@ -942,8 +1035,8 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         show_hidden_taskbars();
         ResetEvent(ready_event);
 
-        // Sync persisted enabled surfaces & taskbar style for both Explorer and AppContainer hosts before attaching.
-        sync_glass_cfg_file(read_surfaces_mask(), read_taskbar_style());
+        // Sync persisted enabled surfaces, taskbar style, theme & tint for Explorer and AppContainer hosts.
+        sync_current_glass_cfg();
 
         // Boost priority during initial attach so PuwBar styles Explorer as soon as XAML initializes.
         let proc = GetCurrentProcess();
@@ -1057,13 +1150,13 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(3), TaskbarStyle::FlatFrosted);
         assert_eq!(TaskbarStyle::from_u32(4), TaskbarStyle::Clear);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass), "7f:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35), "7f:0:0:20:35");
         assert_eq!(
-            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear),
-            "09:1"
+            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50),
+            "09:1:1:0:50"
         );
-        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect), "00:2");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted), "7f:3");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Clear), "7f:4");
+        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100), "00:2:2:100:100");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150), "7f:3:2:100:100");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Clear, 0, 20, 35), "7f:4:0:20:35");
     }
 }

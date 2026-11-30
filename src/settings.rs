@@ -34,7 +34,7 @@ use windows_sys::Win32::{
             GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             MDT_EFFECTIVE_DPI,
         },
-        Input::KeyboardAndMouse::{ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE},
+        Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE},
         Shell::ShellExecuteW,
         WindowsAndMessaging::*,
     },
@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 416.0, 464.0, 344.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 416.0, 540.0, 412.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -75,6 +75,9 @@ enum Act {
     Nav(u8),
     Style(u32),
     Surface(u32),
+    Theme(u32),
+    TaskbarTint,
+    PopupTint,
     Autostart,
     Lang(bool),
     Reapply,
@@ -102,6 +105,8 @@ struct State {
     page_start: Instant,
     /// Windows' "animation effects" setting is off: jump straight to the end state.
     reduce: bool,
+    /// Active slider drag: (action, track_left, track_width).
+    dragging: Option<(Act, f32, f32)>,
 }
 
 thread_local! {
@@ -203,6 +208,7 @@ pub fn open(owner: HWND) {
                 last_tick: Instant::now(),
                 page_start: Instant::now(),
                 reduce: !animations_enabled(),
+                dragging: None,
             })
         });
         ShowWindow(hwnd, SW_SHOW);
@@ -216,12 +222,46 @@ fn xy(l: LPARAM, k: f32) -> (f32, f32) {
     ((l & 0xffff) as i16 as f32 / k, ((l >> 16) & 0xffff) as i16 as f32 / k)
 }
 
-fn hit_at(x: f32, y: f32) -> Option<Act> {
+fn hit_rect_at(x: f32, y: f32) -> Option<(R, Act)> {
     STATE.with(|s| {
         s.borrow()
             .as_ref()
-            .and_then(|st| st.hits.iter().rev().find(|(r, _)| inside(*r, x, y)).map(|(_, a)| *a))
+            .and_then(|st| st.hits.iter().rev().find(|(r, _)| inside(*r, x, y)).copied())
     })
+}
+
+fn hit_at(x: f32, y: f32) -> Option<Act> {
+    hit_rect_at(x, y).map(|(_, a)| a)
+}
+
+unsafe fn update_slider_drag(hwnd: HWND, x: f32, commit: bool) -> bool {
+    let mut active = None;
+    with_state(|st| active = st.dragging);
+    let Some((act, left, width)) = active else {
+        return false;
+    };
+    let pct = (((x - left) / width.max(1.0)).clamp(0.0, 1.0) * 100.0).round() as u32;
+    let mut changed = false;
+    with_state(|st| match act {
+        Act::TaskbarTint if st.prefs.taskbar_tint != pct => {
+            st.prefs.taskbar_tint = pct;
+            changed = true;
+        }
+        Act::PopupTint if st.prefs.popup_tint != pct => {
+            st.prefs.popup_tint = pct;
+            changed = true;
+        }
+        _ => {}
+    });
+    if changed || commit {
+        match act {
+            Act::TaskbarTint => tap::apply_taskbar_tint(pct),
+            Act::PopupTint => tap::apply_popup_tint(pct),
+            _ => {}
+        }
+        InvalidateRect(hwnd, null(), 0);
+    }
+    true
 }
 
 fn with_state(f: impl FnOnce(&mut State)) {
@@ -257,6 +297,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSEMOVE => {
             let k = GetDpiForWindow(hwnd) as f32 / 96.0;
             let (x, y) = xy(l, k);
+            if update_slider_drag(hwnd, x, false) {
+                return 0;
+            }
             let hot = hit_at(x, y);
             let mut changed = false;
             with_state(|st| {
@@ -291,9 +334,26 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_LBUTTONDOWN => {
             let k = GetDpiForWindow(hwnd) as f32 / 96.0;
             let (x, y) = xy(l, k);
-            if let Some(act) = hit_at(x, y) {
+            if let Some((r, act)) = hit_rect_at(x, y) {
+                if matches!(act, Act::TaskbarTint | Act::PopupTint) {
+                    with_state(|st| st.dragging = Some((act, r.0 + 8.0, (r.2 - 16.0).max(1.0))));
+                    SetCapture(hwnd);
+                    update_slider_drag(hwnd, x, true);
+                    return 0;
+                }
                 ReleaseCapture();
                 run(hwnd, act);
+            }
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            let k = GetDpiForWindow(hwnd) as f32 / 96.0;
+            let (x, _) = xy(l, k);
+            let was_dragging = STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.dragging.is_some()));
+            if was_dragging {
+                update_slider_drag(hwnd, x, true);
+                with_state(|st| st.dragging = None);
+                ReleaseCapture();
             }
             return 0;
         }
@@ -352,6 +412,11 @@ unsafe fn run(hwnd: HWND, act: Act) {
             tap::toggle_surface(bit);
             with_state(|st| st.prefs.surfaces ^= bit);
         }
+        Act::Theme(t) => {
+            tap::apply_theme(t);
+            with_state(|st| st.prefs.theme = t);
+        }
+        Act::TaskbarTint | Act::PopupTint => {}
         Act::Autostart => {
             let mut next = None;
             with_state(|st| next = Some(!st.prefs.autostart));
@@ -542,6 +607,24 @@ impl Pen<'_> {
         self.circle(x + 11.0 + 20.0 * t, y + 11.0, 8.0, 0xFFFFFFFF);
     }
 
+    unsafe fn slider(&mut self, r: R, pct: u32, act: Act, enabled: bool) {
+        let frac = (pct.min(100) as f32) / 100.0;
+        let track_x = r.0 + 8.0;
+        let track_w = (r.2 - 16.0).max(1.0);
+        let cy = r.1 + r.3 * 0.5;
+        let track_col = if enabled { OFF } else { 0x33787880 };
+        let fill_col = if enabled { ACCENT } else { 0x55787880 };
+        self.fill((track_x, cy - 3.0, track_w, 6.0), 3.0, track_col);
+        if frac > 0.005 {
+            self.fill((track_x, cy - 3.0, (track_w * frac).max(6.0), 6.0), 3.0, fill_col);
+        }
+        let kx = track_x + track_w * frac;
+        self.circle(kx, cy, if enabled && self.hot(act) { 8.0 } else { 7.0 }, if enabled { 0xFFFFFFFF } else { 0x99FFFFFF });
+        if enabled {
+            self.hit(r, act);
+        }
+    }
+
     unsafe fn button(&mut self, r: R, label: &str, a: Act, danger: bool) {
         let hot = self.hov(a);
         let base = if danger { 0x26FF6B6B } else { CARD };
@@ -582,9 +665,22 @@ unsafe fn render(hwnd: HWND) -> bool {
         }
         let t = if reduce { 1.0 } else { (now.duration_since(st.page_start).as_secs_f32() / 0.3).min(1.0) };
         let vals: HashMap<(Act, u8), f32> = st.anims.iter().map(|(key, v)| (*key, v.0)).collect();
-        snap = Some((st.page, st.hover, st.prefs.style, st.prefs.surfaces, st.prefs.autostart, st.prefs.english, st.scroll, vals, t));
+        snap = Some((
+            st.page,
+            st.hover,
+            st.prefs.style,
+            st.prefs.surfaces,
+            st.prefs.theme,
+            st.prefs.taskbar_tint,
+            st.prefs.popup_tint,
+            st.prefs.autostart,
+            st.prefs.english,
+            st.scroll,
+            vals,
+            t,
+        ));
     });
-    let Some((page, hover, style, surfaces, autostart, english, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, taskbar_tint, popup_tint, autostart, english, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -598,7 +694,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
         let mut p = Pen { g, k, hits: Vec::new(), hover, en: english, dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
-        draw(&mut p, page, scroll, style, surfaces, autostart);
+        draw(&mut p, page, scroll, style, surfaces, theme, taskbar_tint, popup_tint, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
         let _ = g.rt.EndDraw(None, None);
@@ -657,7 +753,7 @@ unsafe fn icon_pixels() -> Option<(Vec<u8>, u32, u32)> {
 }
 
 const STYLES: [(&str, &str, &str, &str); 5] = [
-    ("Kính mờ", "Frosted glass", "Kính nổi có blur, tự tăng tương phản.", "Floating glass with blur and auto contrast."),
+    ("Kính mờ", "Frosted glass", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
     ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
     ("Không viền", "Borderless", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
@@ -674,7 +770,18 @@ unsafe fn logo(p: &Pen, x: f32, y: f32, s: f32) {
     }
 }
 
-unsafe fn draw(p: &mut Pen, page: u8, scroll: f32, style: u32, surfaces: u32, autostart: bool) {
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw(
+    p: &mut Pen,
+    page: u8,
+    scroll: f32,
+    style: u32,
+    surfaces: u32,
+    theme: u32,
+    taskbar_tint: u32,
+    popup_tint: u32,
+    autostart: bool,
+) {
     // Both fills follow the window's rounded shape; a square fill would stick out at the corners.
     p.fill((0.0, 0.0, W, H), RADIUS, BG);
     p.g.rt.PushAxisAlignedClip(&rc((0.0, 0.0, NAV_W, H)), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -704,9 +811,9 @@ unsafe fn draw(p: &mut Pen, page: u8, scroll: f32, style: u32, surfaces: u32, au
     p.g.rt.SetTransform(&Matrix3x2 { M32: (p.dy + p.slide) * k, ..base });
     match page {
         0 => page_overview(p, style, surfaces, autostart),
-        1 => page_look(p, style),
-        2 => page_surfaces(p, surfaces),
-        3 => page_system(p, autostart),
+        1 => page_look(p, style, taskbar_tint),
+        2 => page_surfaces(p, surfaces, popup_tint),
+        3 => page_system(p, autostart, theme),
         _ => page_about(p),
     }
     p.g.rt.SetTransform(&base);
@@ -816,7 +923,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
     }
 }
 
-unsafe fn page_look(p: &mut Pen, style: u32) {
+unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32) {
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 88.0, 12.0);
     for (i, (vi, en, dvi, den)) in STYLES.iter().enumerate() {
         let (col, row) = ((i % 2) as f32, (i / 2) as f32);
@@ -835,6 +942,30 @@ unsafe fn page_look(p: &mut Pen, style: u32) {
         p.text((r.0 + 84.0, r.1 + 37.0, cw - 92.0, 40.0), desc, 11.0, false, MUTED, 3);
         p.hit(r, act);
     }
+
+    // 6th slot in the 2x3 grid: taskbar glass darkness slider (0-100%).
+    let tint_enabled = style == 0 || style == 3;
+    let sr = (CX + (cw + gap), 128.0 + 2.0 * (ch + gap), cw, ch);
+    p.fill(sr, 12.0, CARD);
+    p.stroke(sr, 12.0, LINE, 1.0);
+    p.text(
+        (sr.0 + 14.0, sr.1 + 12.0, cw - 68.0, 20.0),
+        p.t("Độ tối kính", "Glass darkness"),
+        13.0,
+        true,
+        if tint_enabled { TEXT } else { MUTED },
+        0,
+    );
+    let pct_lbl = format!("{taskbar_tint}%");
+    p.text(
+        (sr.0 + cw - 54.0, sr.1 + 12.0, 40.0, 20.0),
+        &pct_lbl,
+        12.5,
+        true,
+        if tint_enabled { ACCENT } else { MUTED },
+        2,
+    );
+    p.slider((sr.0 + 8.0, sr.1 + 44.0, cw - 16.0, 26.0), taskbar_tint, Act::TaskbarTint, tint_enabled);
 }
 
 /// A taskbar pill in a given style with `n` app icons, drawn over whatever is behind it.
@@ -866,7 +997,22 @@ unsafe fn pill_art(p: &Pen, pill: R, style: usize, n: usize) {
     }
 }
 
-unsafe fn page_surfaces(p: &mut Pen, surfaces: u32) {
+unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_tint: u32) {
+    let sc = (CX, 128.0, CW, 64.0);
+    p.fill(sc, 12.0, CARD);
+    p.stroke(sc, 12.0, LINE, 1.0);
+    p.text(
+        (sc.0 + 16.0, sc.1 + 10.0, CW - 80.0, 20.0),
+        p.t("Độ tối lớp phủ kính", "Glass overlay darkness"),
+        13.5,
+        false,
+        TEXT,
+        0,
+    );
+    let pct_lbl = format!("{popup_tint}%");
+    p.text((sc.0 + CW - 64.0, sc.1 + 10.0, 48.0, 20.0), &pct_lbl, 13.0, true, ACCENT, 2);
+    p.slider((sc.0 + 10.0, sc.1 + 34.0, CW - 20.0, 24.0), popup_tint, Act::PopupTint, true);
+
     let names = [
         "Start Menu",
         "Control Center",
@@ -877,7 +1023,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32) {
         p.t("Xem trước cửa sổ", "Window previews"),
     ];
     for (i, (name, bit)) in names.iter().zip(tap::SURFACE_BITS).enumerate() {
-        let r = (CX, 128.0 + i as f32 * 49.0, CW, 42.0);
+        let r = (CX, 204.0 + i as f32 * 49.0, CW, 42.0);
         let act = Act::Surface(bit);
         let hov = p.hov(act);
         p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));
@@ -887,7 +1033,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32) {
     }
 }
 
-unsafe fn page_system(p: &mut Pen, autostart: bool) {
+unsafe fn page_system(p: &mut Pen, autostart: bool, theme: u32) {
     let row = (CX, 128.0, CW, 56.0);
     let row_hot = p.hov(Act::Autostart);
     p.fill(row, 12.0, mix(CARD, CARD_HOT, row_hot));
@@ -914,11 +1060,33 @@ unsafe fn page_system(p: &mut Pen, autostart: bool) {
         p.hit(r, act);
     }
 
+    let mode = (CX, 260.0, CW, 56.0);
+    p.fill(mode, 12.0, CARD);
+    p.text((mode.0 + 16.0, mode.1, 150.0, mode.3), p.t("Chế độ màu kính", "Glass tone"), 13.5, false, TEXT, 0);
+    let modes = [
+        (p.t("Hệ thống", "System"), 0u32),
+        (p.t("Sáng", "Light"), 1u32),
+        (p.t("Tối", "Dark"), 2u32),
+    ];
+    for (i, (label, val)) in modes.into_iter().enumerate() {
+        let r = (mode.0 + mode.2 - 270.0 + i as f32 * 86.0, mode.1 + 13.0, 80.0, 30.0);
+        let act = Act::Theme(val);
+        let on = theme == val;
+        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
+        let hov = p.hov(act);
+        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
+        if sel > 0.01 {
+            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
+        }
+        p.text(r, label, 12.5, on, if on { TEXT } else { MUTED }, 1);
+        p.hit(r, act);
+    }
+
     let label = p.t("Áp dụng lại giao diện", "Reapply taskbar glass");
-    p.button((CX, 272.0, 220.0, 38.0), label, Act::Reapply, false);
+    p.button((CX, 338.0, 220.0, 38.0), label, Act::Reapply, false);
     let label = p.t("Thoát PuwBar", "Exit PuwBar");
-    p.button((CX + 232.0, 272.0, 170.0, 38.0), label, Act::Exit, true);
-    p.text((CX, 322.0, CW, 22.0), p.t("Phím tắt thoát nhanh: Ctrl+Alt+F12", "Quick exit shortcut: Ctrl+Alt+F12"), 11.5, false, MUTED, 0);
+    p.button((CX + 232.0, 338.0, 170.0, 38.0), label, Act::Exit, true);
+    p.text((CX, 388.0, CW, 22.0), p.t("Phím tắt thoát nhanh: Ctrl+Alt+F12", "Quick exit shortcut: Ctrl+Alt+F12"), 11.5, false, MUTED, 0);
 }
 
 unsafe fn page_about(p: &mut Pen) {

@@ -66,17 +66,61 @@ static constexpr int STYLE_ICON_REFLECT  = 2; // Completely borderless/transpare
 static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim, no shadow
 static constexpr int STYLE_CLEAR         = 4; // Fully transparent pills: no fill, no blur, no rim, no shadow, no reflection
 
+static constexpr int THEME_SYSTEM = 0; // Follow Windows Light/Dark mode
+static constexpr int THEME_LIGHT  = 1; // Subtle dark veil on light glass
+static constexpr int THEME_DARK   = 2; // Deeper dark veil for dark mode
+
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
     int style = STYLE_FROSTED_GLASS;
+    int theme = THEME_SYSTEM;
+    int taskbarTint = 20; // 0..100
+    int popupTint = 35;   // 0..100
     bool stop = false;
 
     uint32_t packed() const {
-        return (static_cast<uint32_t>(style) << 16) | (surfaces & SURF_ALL);
+        return (surfaces & SURF_ALL)
+            | (static_cast<uint32_t>(style & 0xF) << 8)
+            | (static_cast<uint32_t>(theme & 0x3) << 12)
+            | (static_cast<uint32_t>(taskbarTint & 0x7F) << 16)
+            | (static_cast<uint32_t>(popupTint & 0x7F) << 24);
     }
 };
 
-// Reads "<hex-mask>[:<style>]" or "stop" from puwbar_dark_tint.cfg next to puwbar_tap_*.dll.
+static bool IsWindowsDarkTheme() {
+    DWORD val = 0;
+    DWORD size = sizeof(val);
+    if (RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"SystemUsesLightTheme",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &val,
+            &size) == ERROR_SUCCESS) {
+        return val == 0;
+    }
+    return true;
+}
+
+static bool IsEffectiveDark(GlassConfig const& cfg) {
+    if (cfg.theme == THEME_LIGHT) return false;
+    if (cfg.theme == THEME_DARK) return true;
+    return IsWindowsDarkTheme();
+}
+
+// Always a neutral dark veil over normal blur (no milky white tint):
+// Light mode keeps a subtle dark tint (0..38%), Dark mode starts darker and goes deeper (12..76%).
+static float ComputeGlassDarkAlpha(GlassConfig const& cfg, bool isTaskbar) {
+    int raw = isTaskbar ? cfg.taskbarTint : cfg.popupTint;
+    float pct = static_cast<float>(std::clamp(raw, 0, 100)) / 100.0f;
+    if (IsEffectiveDark(cfg)) {
+        return 0.12f + pct * 0.64f;
+    }
+    return pct * 0.38f;
+}
+
+// Reads "<hex-mask>[:<style>[:<theme>:<taskbar_tint>:<popup_tint>]]" or "stop" from puwbar_dark_tint.cfg.
 static GlassConfig ReadGlassConfig() {
     GlassConfig cfg;
     wchar_t modPath[MAX_PATH]{};
@@ -89,7 +133,7 @@ static GlassConfig ReadGlassConfig() {
     path += L"puwbar_dark_tint.cfg";
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return cfg;
-    char buf[24]{};
+    char buf[48]{};
     DWORD read = 0;
     bool ok = ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr) != 0 && read >= 1;
     CloseHandle(h);
@@ -98,18 +142,28 @@ static GlassConfig ReadGlassConfig() {
         cfg.stop = true;
         return cfg;
     }
-    char* endPtr = nullptr;
-    unsigned long mask = strtoul(buf, &endPtr, 16);
-    if (endPtr == buf) return cfg; // unreadable: keep defaults
+    char* p = nullptr;
+    unsigned long mask = strtoul(buf, &p, 16);
+    if (p == buf) return cfg; // unreadable: keep defaults
     cfg.surfaces = static_cast<uint32_t>(mask) & SURF_ALL;
-    if (*endPtr == ':' && endPtr[1] != '\0') {
-        int parsedStyle = static_cast<int>(strtol(endPtr + 1, nullptr, 10));
+    if (*p == ':' && p[1] != '\0') {
+        int parsedStyle = static_cast<int>(strtol(p + 1, &p, 10));
         if (parsedStyle == STYLE_CRYSTAL_CLEAR || parsedStyle == STYLE_ICON_REFLECT
             || parsedStyle == STYLE_FLAT_FROSTED || parsedStyle == STYLE_CLEAR) {
             cfg.style = parsedStyle;
         } else {
             cfg.style = STYLE_FROSTED_GLASS;
         }
+    }
+    if (*p == ':' && p[1] != '\0') {
+        int parsedTheme = static_cast<int>(strtol(p + 1, &p, 10));
+        cfg.theme = (parsedTheme == THEME_LIGHT || parsedTheme == THEME_DARK) ? parsedTheme : THEME_SYSTEM;
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.taskbarTint = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 100);
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.popupTint = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 100);
     }
     return cfg;
 }
@@ -192,69 +246,6 @@ struct GaussianBlurEffect : winrt::implements<GaussianBlurEffect, ge::IGraphicsE
                 boxed = winrt::box_value(static_cast<uint32_t>(D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED));
             } else if (index == D2D1_GAUSSIANBLUR_PROP_BORDER_MODE) {
                 boxed = winrt::box_value(static_cast<uint32_t>(D2D1_BORDER_MODE_HARD));
-            } else {
-                return E_INVALIDARG;
-            }
-            return winrt::get_unknown(boxed)->QueryInterface(IID_PPV_ARGS(value));
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetSource(UINT index, ge_interop::IGraphicsEffectSource** source) noexcept override {
-        if (!source || index != 0 || !m_source) return E_INVALIDARG;
-        return winrt::get_unknown(m_source)->QueryInterface(IID_PPV_ARGS(source));
-    }
-    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 1;
-        return S_OK;
-    }
-};
-
-// Auto contrast: turns the (blurred) backdrop into a black layer whose alpha follows the backdrop's
-// luminance, alpha = slope * (luma - threshold) clamped to 0..1. Composited over the backdrop, bright
-// wallpaper gets a dark veil (white text stays readable, the glass stays visible) while dark wallpaper
-// is left untouched. Runs entirely in the GPU effect graph, so it follows windows behind the bar too.
-struct LumaDarkenEffect : winrt::implements<LumaDarkenEffect, ge::IGraphicsEffect, ge::IGraphicsEffectSource, ge_interop::IGraphicsEffectD2D1Interop> {
-    winrt::hstring m_name{L"Luma"};
-    ge::IGraphicsEffectSource m_source{nullptr};
-    float m_matrix[20]{};
-
-    LumaDarkenEffect(float slope, float threshold) {
-        // D2D 5x4 color matrix: row = input channel (R, G, B, A, constant), column = output channel (R, G, B, A).
-        // RGB outputs stay 0 (black); only alpha is driven, from Rec.709 luma.
-        m_matrix[3] = slope * 0.2126f;
-        m_matrix[7] = slope * 0.7152f;
-        m_matrix[11] = slope * 0.0722f;
-        m_matrix[19] = -slope * threshold;
-    }
-
-    winrt::hstring Name() const { return m_name; }
-    void Name(winrt::hstring const& v) { m_name = v; }
-
-    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
-        if (!id) return E_POINTER;
-        *id = CLSID_D2D1ColorMatrix;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ge_interop::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
-        return E_INVALIDARG;
-    }
-    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 3;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, ABI::Windows::Foundation::IPropertyValue** value) noexcept override {
-        if (!value) return E_POINTER;
-        try {
-            winrt::Windows::Foundation::IInspectable boxed{nullptr};
-            if (index == D2D1_COLORMATRIX_PROP_COLOR_MATRIX) {
-                boxed = winrt::Windows::Foundation::PropertyValue::CreateSingleArray(m_matrix);
-            } else if (index == D2D1_COLORMATRIX_PROP_ALPHA_MODE) {
-                boxed = winrt::box_value(static_cast<uint32_t>(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED));
-            } else if (index == D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT) {
-                boxed = winrt::box_value(true);
             } else {
                 return E_INVALIDARG;
             }
@@ -372,12 +363,11 @@ static winrt::Windows::UI::Color FallbackGlassColor() {
 static constexpr float kPillBlur = 6.0f;
 static constexpr float kPopupBlur = 12.0f;
 
-// What sits on top of the blurred, auto-contrast backdrop:
-//   Plain: nothing (popups, so they match the pills' see-through feel),
-//   Lit:   the shared surface lighting (the Frosted pill),
-//   Smoke: a fixed dark-smoke veil (the Flat Frosted pill, the v1.0.7 look).
+// What sits on top of the blurred backdrop + dark veil:
+//   Plain: popup glass (blur 12 + popup dark veil),
+//   Lit:   Frosted pill (blur 6 + taskbar dark veil + surface sheen),
+//   Smoke: Flat Frosted pill (blur 6 + taskbar dark veil, flat rim).
 enum class GlassLook { Plain, Lit, Smoke };
-static constexpr float kSmokeAlpha = 0.16f;
 
 // Surface lighting shared by Crystal Clear (as its whole background) and the Frosted pill (as a layer
 // over the blurred backdrop), so both read as the same glass slab: a soft sheen right under the top
@@ -399,9 +389,10 @@ static constexpr GlassSurfaceStop kGlassSurface[] = {
 struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
     comp::Compositor m_compositor{nullptr};
     GlassLook m_look = GlassLook::Plain;
+    float m_darkAlpha = 0.0f;
 
-    PuwGlassBrush(comp::Compositor compositor, GlassLook look)
-        : m_compositor(std::move(compositor)), m_look(look) {
+    PuwGlassBrush(comp::Compositor compositor, GlassLook look, float darkAlpha)
+        : m_compositor(std::move(compositor)), m_look(look), m_darkAlpha(darkAlpha) {
         FallbackColor(FallbackGlassColor());
     }
 
@@ -419,39 +410,27 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
         return g;
     }
 
-    // Graph: blur -> [auto contrast darkening] -> [sheen | smoke veil]. Effect node names must be
-    // unique, so the luma branch has its own blur node (both read the same "Backdrop" source).
-    comp::CompositionEffectBrush BuildBrush(bool adaptive) const {
+    // Graph: blur -> [neutral dark veil] -> [surface sheen].
+    comp::CompositionEffectBrush BuildBrush() const {
         float const blurAmount = (m_look != GlassLook::Plain) ? kPillBlur : kPopupBlur;
         auto blur = winrt::make_self<GaussianBlurEffect>();
         blur->m_source = comp::CompositionEffectSourceParameter(L"Backdrop");
         blur->m_blur = blurAmount;
-        ge::IGraphicsEffectSource base = blur.as<ge::IGraphicsEffectSource>();
-        if (adaptive) {
-            auto lumaBlur = winrt::make_self<GaussianBlurEffect>();
-            lumaBlur->m_name = L"LumaBlur";
-            lumaBlur->m_source = comp::CompositionEffectSourceParameter(L"Backdrop");
-            lumaBlur->m_blur = blurAmount;
-            // Only the bright half is darkened: 0 below ~50% luma, ~14% black at 60%, ~35% at 75%, ~70% at pure
-            // white. Everything below the threshold keeps its full contrast so the wallpaper stays visible.
-            auto luma = winrt::make_self<LumaDarkenEffect>(1.4f, 0.5f);
-            luma->m_source = lumaBlur.as<ge::IGraphicsEffectSource>();
-            auto adapt = winrt::make_self<CompositeEffect>();
-            adapt->m_name = L"Adaptive";
-            adapt->m_src0 = base;
-            adapt->m_src1 = luma.as<ge::IGraphicsEffectSource>();
-            base = adapt.as<ge::IGraphicsEffectSource>();
+        ge::IGraphicsEffectSource root = blur.as<ge::IGraphicsEffectSource>();
+
+        if (m_darkAlpha > 0.004f) {
+            auto veil = winrt::make_self<CompositeEffect>();
+            veil->m_name = L"Veil";
+            veil->m_src0 = root;
+            veil->m_src1 = winrt::make_self<ColorTintEffect>(m_darkAlpha).as<ge::IGraphicsEffectSource>();
+            root = veil.as<ge::IGraphicsEffectSource>();
         }
-        ge::IGraphicsEffectSource root = base;
-        if (m_look != GlassLook::Plain) {
-            auto composite = winrt::make_self<CompositeEffect>();
-            composite->m_src0 = base;
-            if (m_look == GlassLook::Lit) {
-                composite->m_src1 = comp::CompositionEffectSourceParameter(L"Sheen");
-            } else {
-                composite->m_src1 = winrt::make_self<ColorTintEffect>(kSmokeAlpha).as<ge::IGraphicsEffectSource>();
-            }
-            root = composite.as<ge::IGraphicsEffectSource>();
+        if (m_look == GlassLook::Lit) {
+            auto sheen = winrt::make_self<CompositeEffect>();
+            sheen->m_name = L"SheenComp";
+            sheen->m_src0 = root;
+            sheen->m_src1 = comp::CompositionEffectSourceParameter(L"Sheen");
+            root = sheen.as<ge::IGraphicsEffectSource>();
         }
 
         auto effectBrush = m_compositor.CreateEffectFactory(root.as<ge::IGraphicsEffect>()).CreateBrush();
@@ -464,13 +443,9 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
 
     void OnConnected() {
         if (CompositionBrush() || !m_compositor) return;
-        // If the auto-contrast graph is rejected, fall back to the same glass without it, never to nothing.
-        for (bool adaptive : {true, false}) {
-            try {
-                CompositionBrush(BuildBrush(adaptive));
-                return;
-            } catch (...) {
-            }
+        try {
+            CompositionBrush(BuildBrush());
+        } catch (...) {
         }
     }
 
@@ -486,68 +461,15 @@ static media::Brush MakePuwGlass(xaml::DependencyObject const& obj, GlassLook lo
             auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
             if (visual) {
                 if (auto compositor = visual.Compositor()) {
-                    return winrt::make<PuwGlassBrush>(compositor, look);
+                    bool isTaskbar = (look != GlassLook::Plain);
+                    float darkAlpha = ComputeGlassDarkAlpha(ReadGlassConfig(), isTaskbar);
+                    return winrt::make<PuwGlassBrush>(compositor, look, darkAlpha);
                 }
             }
         }
     } catch (...) {
     }
     return media::SolidColorBrush(FallbackGlassColor());
-}
-
-// Average brightness (0..1) of the part of the screen the context menu opens over, from a tiny downscale of
-// the composed desktop. The menu opens above the mouse pointer (it was right-clicked there), so the area is
-// a ~500px wide, ~620px tall block just above the pointer; without a pointer it falls back to the strip above
-// the taskbar. Native acrylic cannot take the glass's per-pixel auto-contrast layer, so the context menus use
-// this single measured value for the same purpose.
-static float SampleMenuBackdropLuma() {
-    constexpr int kW = 24;
-    constexpr int kH = 8;
-    float luma = 0.5f;
-    int const sw = GetSystemMetrics(SM_CXSCREEN);
-    int const sh = GetSystemMetrics(SM_CYSCREEN);
-    int x0 = 0;
-    int x1 = sw;
-    int y0 = sh * 55 / 100;
-    int y1 = sh * 95 / 100;
-    POINT pt{};
-    if (GetCursorPos(&pt)) {
-        x0 = std::clamp<int>(pt.x - 250, 0, sw - 1);
-        x1 = std::clamp<int>(pt.x + 250, x0 + 1, sw);
-        y0 = std::clamp<int>(pt.y - 640, 0, sh - 1);
-        y1 = std::clamp<int>(pt.y - 20, y0 + 1, sh);
-    }
-    HDC screen = GetDC(nullptr);
-    if (!screen) return luma;
-    HDC mem = CreateCompatibleDC(screen);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = kW;
-    bi.bmiHeader.biHeight = -kH;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (mem && bmp && bits) {
-        HGDIOBJ old = SelectObject(mem, bmp);
-        SetStretchBltMode(mem, HALFTONE);
-        SetBrushOrgEx(mem, 0, 0, nullptr);
-        if (StretchBlt(mem, 0, 0, kW, kH, screen, x0, y0, x1 - x0, y1 - y0, SRCCOPY)) {
-            auto const* px = static_cast<uint32_t const*>(bits);
-            double sum = 0.0;
-            for (int i = 0; i < kW * kH; ++i) {
-                uint32_t p = px[i];
-                sum += 0.2126 * ((p >> 16) & 0xFF) + 0.7152 * ((p >> 8) & 0xFF) + 0.0722 * (p & 0xFF);
-            }
-            luma = static_cast<float>(sum / (kW * kH) / 255.0);
-        }
-        SelectObject(mem, old);
-    }
-    if (bmp) DeleteObject(bmp);
-    if (mem) DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
-    return luma;
 }
 
 static media::SolidColorBrush MakePuwBorder() {
@@ -1036,14 +958,7 @@ private:
                 });
             }
             ac.AlwaysUseFallback(false);
-            // Same idea as the glass's auto contrast, with one value measured from the desktop: a neutral dark
-            // veil that stays light on dark wallpapers and gets denser as the wallpaper gets brighter. A neutral
-            // tint and a low luminosity opacity keep it from turning the wallpaper's hue into a dark brown/blue.
-            float const luma = SampleMenuBackdropLuma();
-            // Same threshold and slope as the glass's luma layer (LumaDarkenEffect in BuildBrush), on top of a
-            // light base veil.
-            float const over = luma > 0.5f ? luma - 0.5f : 0.0f;
-            double const veil = std::clamp(0.12 + 1.4 * over, 0.12, 0.70);
+            double const veil = std::clamp<double>(ComputeGlassDarkAlpha(ReadGlassConfig(), false), 0.0, 0.78);
             ac.TintColor(winrt::Windows::UI::Color{255, 12, 14, 18});
             ac.TintOpacity(veil);
             ac.TintLuminosityOpacity(0.10);
@@ -2480,7 +2395,9 @@ private:
             || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr) {
             AddRef();
             m_watcher = std::thread([this]() {
-                uint32_t lastPacked = ReadGlassConfig().packed();
+                GlassConfig initCfg = ReadGlassConfig();
+                uint32_t lastPacked = initCfg.packed();
+                bool lastDark = IsEffectiveDark(initCfg);
                 while (!m_stopWatcher.load()) {
                     Sleep(200);
                     if (m_stopWatcher.load()) break;
@@ -2489,8 +2406,10 @@ private:
                         RequestRestoreAndUnadvise();
                         break;
                     }
-                    if (cur.packed() != lastPacked) {
+                    bool curDark = IsEffectiveDark(cur);
+                    if (cur.packed() != lastPacked || curDark != lastDark) {
                         lastPacked = cur.packed();
+                        lastDark = curDark;
                         DispatchReload();
                     }
                 }
@@ -2538,6 +2457,7 @@ private:
             }
 
             TaskbarEdge lastEdge = GetTaskbarEdge();
+            bool lastSysDark = IsWindowsDarkTheme();
             if (count > 0) {
                 while (!m_stopWatcher.load()) {
                     DWORD wait = WaitForMultipleObjects(count, handles, FALSE, 300);
@@ -2546,6 +2466,7 @@ private:
                         break;
                     }
                     if (reloadIdx >= 0 && wait == WAIT_OBJECT_0 + static_cast<DWORD>(reloadIdx)) {
+                        lastSysDark = IsWindowsDarkTheme();
                         DispatchReload();
                     }
                     if (diagIdx >= 0 && wait == WAIT_OBJECT_0 + static_cast<DWORD>(diagIdx)) {
@@ -2581,6 +2502,13 @@ private:
                             lastEdge = cur;
                             DispatchSyncAlignment();
                             ScheduleCloakRefresh();
+                        }
+                        bool curSysDark = IsWindowsDarkTheme();
+                        if (curSysDark != lastSysDark) {
+                            lastSysDark = curSysDark;
+                            if (ReadGlassConfig().theme == THEME_SYSTEM) {
+                                DispatchReload();
+                            }
                         }
                     }
                 }
