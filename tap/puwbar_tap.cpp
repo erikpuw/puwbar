@@ -1862,13 +1862,16 @@ private:
                     };
                     int n = media::VisualTreeHelper::GetChildrenCount(obj);
                     double notifyIconsSpan = 0.0;
+                    double chevronSpan = 0.0;
                     double showDesktopSpan = 0.0;
                     xaml::DependencyObject notifyStackSurface{nullptr};
                     xaml::FrameworkElement notifyIconsFe{nullptr};
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         if (auto fe = child.try_as<xaml::FrameworkElement>()) {
-                            if (fe.Name() == L"NotificationAreaIcons") {
+                            if (fe.Name() == L"NotifyIconStack" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
+                                chevronSpan = vertical ? fe.ActualHeight() : fe.ActualWidth();
+                            } else if (fe.Name() == L"NotificationAreaIcons") {
                                 notifyIconsFe = fe;
                                 if (fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0) {
                                     notifyIconsSpan = vertical ? fe.ActualHeight() : fe.ActualWidth();
@@ -1908,8 +1911,16 @@ private:
                         if (!fe) continue;
                         std::wstring cname(fe.Name());
                         if (cname == L"NotifyIconStack") {
-                            if (vertical) {
-                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                            if (vertical && notifyIconsSpan > 0.0 && chevronSpan > 0.0) {
+                                // On vertical taskbars NotifyIconStack has a fixed height, so host the single
+                                // unified pill on NotificationAreaIcons and float the chevron on top via ZIndex.
+                                SaveAndSet(child, controls::Canvas::ZIndexProperty(), winrt::box_value(1));
+                                SaveAndSet(
+                                    child,
+                                    xaml::FrameworkElement::MarginProperty(),
+                                    winrt::box_value(xaml::Thickness{0.0, 3.0, 0.0, -(chevronSpan + 3.0)}));
+                            } else if (vertical) {
+                                styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, xaml::Thickness{0.0, 0.0, 0.0, 0.0});
                             } else {
                                 notifyStackSurface = findPillSurface(findPillSurface, child, 0);
                                 xaml::Thickness p = (notifyIconsSpan > 0.0)
@@ -1921,9 +1932,10 @@ private:
                         } else if (cname == L"NotificationAreaIcons") {
                             if (notifyIconsSpan > 0.0) {
                                 if (vertical) {
-                                    // On vertical taskbars NotifyIconStack can have a fixed height, so give
-                                    // NotificationAreaIcons its own pill instead of pulling it upward over the chevron.
-                                    styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
+                                    xaml::Thickness p = (chevronSpan > 0.0)
+                                        ? xaml::Thickness{0.0, 3.0 + chevronSpan, 0.0, 3.0}
+                                        : stdPad;
+                                    styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, p);
                                 } else {
                                     // Overlay NotificationAreaIcons flush next to the chevron inside NotifyIconStack's
                                     // single glass pill, keeping 4px right inner padding and a 2px gap to the next pill.
@@ -2394,7 +2406,7 @@ private:
                             auto c = media::VisualTreeHelper::GetChild(trayGridToClear, i);
                             if (auto fe = c.try_as<xaml::FrameworkElement>()) {
                                 auto nm = fe.Name();
-                                if (nm == L"NotificationAreaIcons" || nm == L"ShowDesktopStack" || nm == L"NonActivatableStack") {
+                                if (nm == L"NotifyIconStack" || nm == L"NotificationAreaIcons" || nm == L"ShowDesktopStack" || nm == L"NonActivatableStack") {
                                     fe.ClearValue(xaml::FrameworkElement::MarginProperty());
                                 }
                             }
