@@ -1789,12 +1789,16 @@ private:
                     };
                     int n = media::VisualTreeHelper::GetChildrenCount(obj);
                     bool hasNotifyIcons = false;
+                    bool hasShowDesktop = false;
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         if (auto fe = child.try_as<xaml::FrameworkElement>()) {
                             if (fe.Name() == L"NotificationAreaIcons" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
                                 && findPillSurface(findPillSurface, child, 0)) {
                                 hasNotifyIcons = true;
+                            } else if (fe.Name() == L"ShowDesktopStack" && fe.ActualWidth() > 1.0 && fe.ActualHeight() > 1.0
+                                && findPillSurface(findPillSurface, child, 0)) {
+                                hasShowDesktop = true;
                             }
                         }
                     }
@@ -1819,7 +1823,7 @@ private:
                         SaveAndSet(container, xaml::FrameworkElement::MarginProperty(), winrt::box_value(subMargin));
                     };
                     xaml::Thickness baseBt = TaskbarPillBorderThickness(style);
-                    xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 4.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
+                    xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 2.0} : xaml::Thickness{0.0, 0.0, 2.0, 0.0};
                     xaml::Thickness stdPad = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0};
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
@@ -1854,7 +1858,27 @@ private:
                         } else if (cname == L"ControlCenterButton") {
                             styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, gapM, stdPad);
                         } else if (cname == L"NotificationCenterButton") {
-                            styleSubPill(child, xaml::CornerRadius{r, r, r, r}, baseBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, stdPad);
+                            xaml::CornerRadius subCr = hasShowDesktop
+                                ? (vertical ? xaml::CornerRadius{r, r, 0.0, 0.0} : xaml::CornerRadius{r, 0.0, 0.0, r})
+                                : xaml::CornerRadius{r, r, r, r};
+                            xaml::Thickness subBt = baseBt;
+                            if (hasShowDesktop) {
+                                if (vertical) subBt.Bottom = 0.0;
+                                else subBt.Right = 0.0;
+                            }
+                            xaml::Thickness p = hasShowDesktop
+                                ? (vertical ? xaml::Thickness{0.0, 3.0, 0.0, 0.0} : xaml::Thickness{4.0, 0.0, 0.0, 0.0})
+                                : stdPad;
+                            styleSubPill(child, subCr, subBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, p);
+                        } else if (cname == L"ShowDesktopStack") {
+                            if (hasShowDesktop) {
+                                xaml::CornerRadius subCr = vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0};
+                                xaml::Thickness subBt = baseBt;
+                                if (vertical) subBt.Top = 0.0;
+                                else subBt.Left = 0.0;
+                                xaml::Thickness p = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 3.0} : xaml::Thickness{0.0, 0.0, 4.0, 0.0};
+                                styleSubPill(child, subCr, subBt, xaml::Thickness{0.0, 0.0, 0.0, 0.0}, p);
+                            }
                         }
                     }
                 } catch (...) {}
@@ -1863,10 +1887,9 @@ private:
                     ? (vertical ? xaml::CornerRadius{0.0, 0.0, r, r} : xaml::CornerRadius{0.0, r, r, 0.0})
                     : xaml::CornerRadius{r, r, r, r};
                 xaml::Thickness bt = TaskbarPillBorderThickness(style);
-                if (merged && bt.Left > 0.0) {
-                    // Keep a subtle 1px seam on the inner edge as a divider between apps and System Tray.
-                    if (vertical) bt.Top = 1.0;
-                    else bt.Left = 1.0;
+                if (merged) {
+                    if (vertical) bt.Top = 0.0;
+                    else bt.Left = 0.0;
                 }
                 SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakeTaskbarPillBackground(obj, style));
                 if (obj.try_as<controls::StackPanel>()) {
