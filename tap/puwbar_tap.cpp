@@ -2358,7 +2358,7 @@ private:
             || p == controls::StackPanel::PaddingProperty();
     }
 
-    void RestoreAllOnUiThread() {
+    void RestoreAllOnUiThread(bool forExit = true) {
         m_restoring.store(true);
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
@@ -2632,7 +2632,7 @@ private:
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             RedrawWindow(tray, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         }
-        if (orientationSwitched) {
+        if (forExit && orientationSwitched) {
             SendNotifyMessageW(
                 HWND_BROADCAST,
                 WM_SETTINGCHANGE,
@@ -2642,7 +2642,7 @@ private:
     }
 
     void ReloadStyleOnUiThread() {
-        RestoreAllOnUiThread();
+        RestoreAllOnUiThread(false);
         m_restoring.store(false);
         std::vector<TrackedElement> alive;
         {
