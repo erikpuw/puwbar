@@ -1066,21 +1066,11 @@ private:
             bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
             if (cfg.style == STYLE_CLEAR && !merged) return;
             if (vertical) {
-                // Vertical taskbar: keep Windows' native Width (~48px), only auto-size Height.
-                setProp(xaml::FrameworkElement::HeightProperty(), winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
-                setProp(xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Stretch));
-                setProp(
-                    xaml::FrameworkElement::VerticalAlignmentProperty(),
-                    winrt::box_value(startAligned ? xaml::VerticalAlignment::Top : xaml::VerticalAlignment::Center));
-                setProp(
-                    xaml::FrameworkElement::MarginProperty(),
-                    winrt::box_value(xaml::Thickness{0.0, 4.0, 0.0, 4.0}));
-                // Windows already leaves room for the tray when it decides which apps fit, but a centred frame is
-                // arranged in the whole window and so overlaps the tray. Lift it by half the tray height with a render
-                // transform (a margin would be counted a second time and push apps into the overflow flyout).
-                media::TranslateTransform lift;
-                lift.Y((startAligned || merged) ? 0.0 : -TrayReservedHeight() / 2.0);
-                setProp(xaml::UIElement::RenderTransformProperty(), lift);
+                // Keep TaskbarFrame at Windows' native full-height Stretch so Explorer's "..." overflow
+                // measurement always sees the exact available height (shrinking TaskbarFrame to Height=NaN
+                // breaks vertical overflow trigger and leaves "..." stuck after closing apps).
+                // The floating glass pill sizing/alignment is applied to RootGrid below instead.
+                return;
             } else {
                 // Horizontal taskbar: keep Windows' native Height (~48px), only auto-size Width.
                 setProp(xaml::FrameworkElement::WidthProperty(), winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
@@ -1101,11 +1091,19 @@ private:
 
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
-            if (cfg.style == STYLE_CLEAR && (cfg.trayLayout & TRAY_MERGED) == 0) return;
+            bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+            if (cfg.style == STYLE_CLEAR && !merged) return;
             if (vertical) {
-                // Symmetric horizontal margin (2px each side) so icons stay perfectly centered inside the vertical pill.
+                // Co-size RootGrid vertically to wrap only the visible icons while TaskbarFrame keeps full height.
+                setProp(xaml::FrameworkElement::HeightProperty(), winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
+                setProp(
+                    xaml::FrameworkElement::VerticalAlignmentProperty(),
+                    winrt::box_value(startAligned ? xaml::VerticalAlignment::Top : xaml::VerticalAlignment::Center));
                 setProp(controls::Grid::PaddingProperty(), winrt::box_value(xaml::Thickness{0.0, 4.0, 0.0, 4.0}));
-                setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{2.0, 0.0, 2.0, 0.0}));
+                setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{2.0, 4.0, 2.0, 4.0}));
+                media::TranslateTransform lift;
+                lift.Y((startAligned || merged) ? 0.0 : -TrayReservedHeight() / 2.0);
+                setProp(xaml::UIElement::RenderTransformProperty(), lift);
             } else {
                 // When left-aligned, Windows widens LaunchListButton (45px vs 40px); trim left padding to keep both ends visually symmetric.
                 double leftPad = startAligned ? 0.0 : 3.0;
@@ -1904,7 +1902,7 @@ private:
                     };
                     xaml::Thickness baseBt = TaskbarPillBorderThickness(style);
                     xaml::Thickness gapM = vertical ? xaml::Thickness{0.0, 0.0, 0.0, 2.0} : xaml::Thickness{0.0, 0.0, 2.0, 0.0};
-                    xaml::Thickness stdPad = vertical ? xaml::Thickness{0.0, 3.0, 0.0, 3.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0};
+                    xaml::Thickness stdPad = vertical ? xaml::Thickness{0.0, 1.0, 0.0, 1.0} : xaml::Thickness{4.0, 0.0, 4.0, 0.0};
                     for (int i = 0; i < n; ++i) {
                         auto child = media::VisualTreeHelper::GetChild(obj, i);
                         auto fe = child.try_as<xaml::FrameworkElement>();
@@ -1929,7 +1927,7 @@ private:
                             if (notifyIconsSpan > 0.0) {
                                 if (vertical) {
                                     xaml::Thickness p = (chevronSpan > 0.0)
-                                        ? xaml::Thickness{0.0, chevronSpan, 0.0, 3.0}
+                                        ? xaml::Thickness{0.0, chevronSpan, 0.0, 1.0}
                                         : stdPad;
                                     xaml::Thickness m = (chevronSpan > 0.0)
                                         ? xaml::Thickness{0.0, -chevronSpan, 0.0, 2.0}
