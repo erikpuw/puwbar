@@ -80,7 +80,8 @@ static constexpr int TRAY_SPLIT    = 2; // Split System Tray into individual pil
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
     int style = STYLE_FROSTED_GLASS;
-    int theme = THEME_SYSTEM;
+    int theme = THEME_SYSTEM;      // Taskbar glass tone
+    int popupTheme = THEME_SYSTEM; // Glass surfaces tone
     int taskbarTint = 20; // 0..100
     int popupTint = 35;   // 0..100
     int taskbarBlur = 6;  // 0..30 px
@@ -96,7 +97,8 @@ struct GlassConfig {
             | (static_cast<uint64_t>(popupTint & 0x7F) << 24)
             | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
             | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
-            | (static_cast<uint64_t>(trayLayout & 0x3) << 48);
+            | (static_cast<uint64_t>(trayLayout & 0x3) << 48)
+            | (static_cast<uint64_t>(popupTheme & 0x3) << 52);
     }
 };
 
@@ -116,9 +118,10 @@ static bool IsWindowsDarkTheme() {
     return true;
 }
 
-static bool IsEffectiveDark(GlassConfig const& cfg) {
-    if (cfg.theme == THEME_LIGHT) return false;
-    if (cfg.theme == THEME_DARK) return true;
+static bool IsEffectiveDark(GlassConfig const& cfg, bool isTaskbar = true) {
+    int t = isTaskbar ? cfg.theme : cfg.popupTheme;
+    if (t == THEME_LIGHT) return false;
+    if (t == THEME_DARK) return true;
     return IsWindowsDarkTheme();
 }
 
@@ -127,7 +130,7 @@ static bool IsEffectiveDark(GlassConfig const& cfg) {
 static float ComputeGlassDarkAlpha(GlassConfig const& cfg, bool isTaskbar) {
     int raw = isTaskbar ? cfg.taskbarTint : cfg.popupTint;
     float pct = static_cast<float>(std::clamp(raw, 0, 100)) / 100.0f;
-    if (IsEffectiveDark(cfg)) {
+    if (IsEffectiveDark(cfg, isTaskbar)) {
         return 0.12f + pct * 0.64f;
     }
     return pct * 0.38f;
@@ -172,6 +175,7 @@ static GlassConfig ReadGlassConfig() {
     if (*p == ':' && p[1] != '\0') {
         int parsedTheme = static_cast<int>(strtol(p + 1, &p, 10));
         cfg.theme = (parsedTheme == THEME_LIGHT || parsedTheme == THEME_DARK) ? parsedTheme : THEME_SYSTEM;
+        cfg.popupTheme = cfg.theme;
     }
     if (*p == ':' && p[1] != '\0') {
         cfg.taskbarTint = std::clamp(static_cast<int>(strtol(p + 1, &p, 10)), 0, 100);
@@ -188,6 +192,10 @@ static GlassConfig ReadGlassConfig() {
     if (*p == ':' && p[1] != '\0') {
         int parsedLayout = static_cast<int>(strtol(p + 1, &p, 10));
         cfg.trayLayout = std::clamp(parsedLayout, 0, 3);
+    }
+    if (*p == ':' && p[1] != '\0') {
+        int parsedPopupTheme = static_cast<int>(strtol(p + 1, &p, 10));
+        cfg.popupTheme = (parsedPopupTheme == THEME_LIGHT || parsedPopupTheme == THEME_DARK) ? parsedPopupTheme : THEME_SYSTEM;
     }
     return cfg;
 }
@@ -3058,7 +3066,8 @@ private:
                         bool curSysDark = IsWindowsDarkTheme();
                         if (curSysDark != lastSysDark) {
                             lastSysDark = curSysDark;
-                            if (ReadGlassConfig().theme == THEME_SYSTEM) {
+                            GlassConfig c = ReadGlassConfig();
+                            if (c.theme == THEME_SYSTEM || c.popupTheme == THEME_SYSTEM) {
                                 DispatchReload();
                             }
                         }

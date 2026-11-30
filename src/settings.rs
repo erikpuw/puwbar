@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 728.0, 664.0, 412.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 776.0, 712.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -75,7 +75,8 @@ enum Act {
     Nav(u8),
     Style(u32),
     Surface(u32),
-    Theme(u32),
+    TaskbarTheme(u32),
+    PopupTheme(u32),
     TaskbarTint,
     PopupTint,
     TaskbarBlur,
@@ -430,9 +431,13 @@ unsafe fn run(hwnd: HWND, act: Act) {
             tap::toggle_surface(bit);
             with_state(|st| st.prefs.surfaces ^= bit);
         }
-        Act::Theme(t) => {
+        Act::TaskbarTheme(t) => {
             tap::apply_theme(t);
             with_state(|st| st.prefs.theme = t);
+        }
+        Act::PopupTheme(t) => {
+            tap::apply_popup_theme(t);
+            with_state(|st| st.prefs.popup_theme = t);
         }
         Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur => {}
         Act::TrayLayout(bit) => {
@@ -697,6 +702,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.style,
             st.prefs.surfaces,
             st.prefs.theme,
+            st.prefs.popup_theme,
             st.prefs.taskbar_tint,
             st.prefs.popup_tint,
             st.prefs.taskbar_blur,
@@ -709,7 +715,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart, english, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart, english, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -723,7 +729,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
         let mut p = Pen { g, k, hits: Vec::new(), hover, en: english, dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
-        draw(&mut p, page, scroll, style, surfaces, theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart);
+        draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
         let _ = g.rt.EndDraw(None, None);
@@ -808,6 +814,7 @@ unsafe fn draw(
     style: u32,
     surfaces: u32,
     theme: u32,
+    popup_theme: u32,
     taskbar_tint: u32,
     popup_tint: u32,
     taskbar_blur: u32,
@@ -844,9 +851,9 @@ unsafe fn draw(
     p.g.rt.SetTransform(&Matrix3x2 { M32: (p.dy + p.slide) * k, ..base });
     match page {
         0 => page_overview(p, style, surfaces, autostart),
-        1 => page_look(p, style, taskbar_tint, taskbar_blur, tray_layout),
-        2 => page_surfaces(p, surfaces, popup_tint, popup_blur),
-        3 => page_system(p, autostart, theme),
+        1 => page_look(p, style, theme, taskbar_tint, taskbar_blur, tray_layout),
+        2 => page_surfaces(p, surfaces, popup_theme, popup_tint, popup_blur),
+        3 => page_system(p, autostart),
         _ => page_about(p),
     }
     p.g.rt.SetTransform(&base);
@@ -957,39 +964,69 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
 }
 
 /// Shared "Glass effects" card with two sliders: darkness (0-100%) and blur (0-30 px).
+#[allow(clippy::too_many_arguments)]
 unsafe fn glass_effects_section(
     p: &mut Pen,
     top_y: f32,
+    theme: u32,
+    theme_act: fn(u32) -> Act,
+    theme_enabled: bool,
     tint: u32,
     blur: u32,
     tint_act: Act,
     blur_act: Act,
-    enabled: bool,
+    sliders_enabled: bool,
 ) {
     p.text((CX + 4.0, top_y, CW, 20.0), p.t("Hiệu ứng kính", "Glass effects"), 12.0, false, MUTED, 0);
-    let card = (CX, top_y + 24.0, CW, 120.0);
+    let card = (CX, top_y + 24.0, CW, 168.0);
     p.fill(card, 12.0, CARD);
     p.stroke(card, 12.0, LINE, 1.0);
 
-    let fg = if enabled { TEXT } else { MUTED };
-    let val_col = if enabled { ACCENT } else { MUTED };
+    // Row 1: Glass tone (System / Light / Dark)
+    let tfg = if theme_enabled { TEXT } else { MUTED };
+    p.text((card.0 + 16.0, card.1, 150.0, 48.0), p.t("Chế độ màu", "Glass tone"), 13.0, false, tfg, 0);
+    let modes = [
+        (p.t("Hệ thống", "System"), 0u32),
+        (p.t("Sáng", "Light"), 1u32),
+        (p.t("Tối", "Dark"), 2u32),
+    ];
+    for (i, (label, val)) in modes.into_iter().enumerate() {
+        let r = (card.0 + card.2 - 270.0 + i as f32 * 86.0, card.1 + 9.0, 80.0, 30.0);
+        let act = theme_act(val);
+        let on = theme == val;
+        let sel = p.anim((act, 1), if on && theme_enabled { 1.0 } else { 0.0 });
+        let hov = if theme_enabled { p.hov(act) } else { 0.0 };
+        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
+        if sel > 0.01 {
+            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
+        }
+        p.text(r, label, 12.5, on && theme_enabled, if on && theme_enabled { TEXT } else { MUTED }, 1);
+        if theme_enabled {
+            p.hit(r, act);
+        }
+    }
 
-    // Row 1: Glass darkness (0-100%)
-    p.text((card.0 + 16.0, card.1 + 8.0, CW - 84.0, 20.0), p.t("Độ tối kính", "Glass darkness"), 13.0, false, fg, 0);
+    p.line((card.0 + 16.0, card.1 + 48.0), (card.0 + CW - 16.0, card.1 + 48.0), LINE, 1.0);
+
+    let fg = if sliders_enabled { TEXT } else { MUTED };
+    let val_col = if sliders_enabled { ACCENT } else { MUTED };
+
+    // Row 2: Glass darkness (0-100%)
+    p.text((card.0 + 16.0, card.1 + 56.0, CW - 84.0, 20.0), p.t("Độ tối kính", "Glass darkness"), 13.0, false, fg, 0);
     let tint_lbl = format!("{tint}%");
-    p.text((card.0 + CW - 68.0, card.1 + 8.0, 52.0, 20.0), &tint_lbl, 12.5, true, val_col, 2);
-    p.slider((card.0 + 10.0, card.1 + 30.0, CW - 20.0, 24.0), tint, 100, tint_act, enabled);
+    p.text((card.0 + CW - 68.0, card.1 + 56.0, 52.0, 20.0), &tint_lbl, 12.5, true, val_col, 2);
+    p.slider((card.0 + 10.0, card.1 + 78.0, CW - 20.0, 24.0), tint, 100, tint_act, sliders_enabled);
 
-    p.line((card.0 + 16.0, card.1 + 60.0), (card.0 + CW - 16.0, card.1 + 60.0), LINE, 1.0);
+    p.line((card.0 + 16.0, card.1 + 108.0), (card.0 + CW - 16.0, card.1 + 108.0), LINE, 1.0);
 
-    // Row 2: Glass blur (0-30 px)
-    p.text((card.0 + 16.0, card.1 + 68.0, CW - 84.0, 20.0), p.t("Độ mờ kính", "Glass blur"), 13.0, false, fg, 0);
+    // Row 3: Glass blur (0-30 px)
+    p.text((card.0 + 16.0, card.1 + 116.0, CW - 84.0, 20.0), p.t("Độ mờ kính", "Glass blur"), 13.0, false, fg, 0);
     let blur_lbl = format!("{blur} px");
-    p.text((card.0 + CW - 68.0, card.1 + 68.0, 52.0, 20.0), &blur_lbl, 12.5, true, val_col, 2);
-    p.slider((card.0 + 10.0, card.1 + 90.0, CW - 20.0, 24.0), blur, 30, blur_act, enabled);
+    p.text((card.0 + CW - 68.0, card.1 + 116.0, 52.0, 20.0), &blur_lbl, 12.5, true, val_col, 2);
+    p.slider((card.0 + 10.0, card.1 + 138.0, CW - 20.0, 24.0), blur, 30, blur_act, sliders_enabled);
 }
 
-unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32) {
+unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32) {
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 88.0, 12.0);
     for (i, (vi, en, dvi, den)) in STYLES.iter().enumerate() {
         let (col, row) = ((i % 2) as f32, (i / 2) as f32);
@@ -1009,11 +1046,23 @@ unsafe fn page_look(p: &mut Pen, style: u32, taskbar_tint: u32, taskbar_blur: u3
         p.hit(r, act);
     }
 
-    let glass_enabled = style == 0 || style == 3;
-    glass_effects_section(p, 434.0, taskbar_tint, taskbar_blur, Act::TaskbarTint, Act::TaskbarBlur, glass_enabled);
+    let theme_enabled = style == 0 || style == 3 || style == 5;
+    let sliders_enabled = style == 0 || style == 3;
+    glass_effects_section(
+        p,
+        434.0,
+        theme,
+        Act::TaskbarTheme,
+        theme_enabled,
+        taskbar_tint,
+        taskbar_blur,
+        Act::TaskbarTint,
+        Act::TaskbarBlur,
+        sliders_enabled,
+    );
 
-    p.text((CX + 4.0, 594.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
-    let tr = (CX, 618.0, CW, 96.0);
+    p.text((CX + 4.0, 642.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
+    let tr = (CX, 666.0, CW, 96.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
     let tray_rows = [
@@ -1066,10 +1115,21 @@ unsafe fn pill_art(p: &Pen, pill: R, style: usize, n: usize) {
     }
 }
 
-unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_tint: u32, popup_blur: u32) {
-    glass_effects_section(p, 124.0, popup_tint, popup_blur, Act::PopupTint, Act::PopupBlur, true);
+unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint: u32, popup_blur: u32) {
+    glass_effects_section(
+        p,
+        124.0,
+        popup_theme,
+        Act::PopupTheme,
+        true,
+        popup_tint,
+        popup_blur,
+        Act::PopupTint,
+        Act::PopupBlur,
+        true,
+    );
 
-    p.text((CX + 4.0, 284.0, CW, 20.0), p.t("Cửa sổ hệ thống", "System windows"), 12.0, false, MUTED, 0);
+    p.text((CX + 4.0, 332.0, CW, 20.0), p.t("Cửa sổ hệ thống", "System windows"), 12.0, false, MUTED, 0);
     let names = [
         "Start Menu",
         "Control Center",
@@ -1080,7 +1140,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_tint: u32, popup_blur:
         p.t("Xem trước cửa sổ", "Window previews"),
     ];
     for (i, (name, bit)) in names.iter().zip(tap::SURFACE_BITS).enumerate() {
-        let r = (CX, 310.0 + i as f32 * 49.0, CW, 42.0);
+        let r = (CX, 358.0 + i as f32 * 49.0, CW, 42.0);
         let act = Act::Surface(bit);
         let hov = p.hov(act);
         p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));
@@ -1090,7 +1150,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_tint: u32, popup_blur:
     }
 }
 
-unsafe fn page_system(p: &mut Pen, autostart: bool, theme: u32) {
+unsafe fn page_system(p: &mut Pen, autostart: bool) {
     let row = (CX, 128.0, CW, 56.0);
     let row_hot = p.hov(Act::Autostart);
     p.fill(row, 12.0, mix(CARD, CARD_HOT, row_hot));
@@ -1117,33 +1177,11 @@ unsafe fn page_system(p: &mut Pen, autostart: bool, theme: u32) {
         p.hit(r, act);
     }
 
-    let mode = (CX, 260.0, CW, 56.0);
-    p.fill(mode, 12.0, CARD);
-    p.text((mode.0 + 16.0, mode.1, 150.0, mode.3), p.t("Chế độ màu kính", "Glass tone"), 13.5, false, TEXT, 0);
-    let modes = [
-        (p.t("Hệ thống", "System"), 0u32),
-        (p.t("Sáng", "Light"), 1u32),
-        (p.t("Tối", "Dark"), 2u32),
-    ];
-    for (i, (label, val)) in modes.into_iter().enumerate() {
-        let r = (mode.0 + mode.2 - 270.0 + i as f32 * 86.0, mode.1 + 13.0, 80.0, 30.0);
-        let act = Act::Theme(val);
-        let on = theme == val;
-        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
-        let hov = p.hov(act);
-        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
-        if sel > 0.01 {
-            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
-        }
-        p.text(r, label, 12.5, on, if on { TEXT } else { MUTED }, 1);
-        p.hit(r, act);
-    }
-
     let label = p.t("Áp dụng lại giao diện", "Reapply taskbar glass");
-    p.button((CX, 338.0, 220.0, 38.0), label, Act::Reapply, false);
+    p.button((CX, 272.0, 220.0, 38.0), label, Act::Reapply, false);
     let label = p.t("Thoát PuwBar", "Exit PuwBar");
-    p.button((CX + 232.0, 338.0, 170.0, 38.0), label, Act::Exit, true);
-    p.text((CX, 388.0, CW, 22.0), p.t("Phím tắt thoát nhanh: Ctrl+Alt+F12", "Quick exit shortcut: Ctrl+Alt+F12"), 11.5, false, MUTED, 0);
+    p.button((CX + 232.0, 272.0, 170.0, 38.0), label, Act::Exit, true);
+    p.text((CX, 322.0, CW, 22.0), p.t("Phím tắt thoát nhanh: Ctrl+Alt+F12", "Quick exit shortcut: Ctrl+Alt+F12"), 11.5, false, MUTED, 0);
 }
 
 unsafe fn page_about(p: &mut Pen) {
