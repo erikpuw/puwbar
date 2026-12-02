@@ -727,6 +727,9 @@ static double TrayReservedHeight() {
 // Balanced ease-in-out (~300ms) timed to match Windows 11's native app icon slide-up animation.
 static constexpr float kSlideEase1X = 0.35f, kSlideEase1Y = 0.0f, kSlideEase2X = 0.20f, kSlideEase2Y = 1.0f;
 static constexpr std::chrono::milliseconds kSlideDuration{300};
+// The tray sits in the right corner, so whenever its width changes it enters from the right edge and glides left,
+// instead of following its left edge (which moves right when the tray shrinks).
+static constexpr float kTrayEnterFromRightDip = 36.0f;
 
 // Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
 // so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
@@ -743,7 +746,7 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
 }
 
 // Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
-static void EnableSmoothShellSlide(xaml::UIElement const& el) {
+static void EnableSmoothShellSlide(xaml::UIElement const& el, float enterFromRight = 0.0f) {
     try {
         auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
         if (!visual) return;
@@ -755,6 +758,10 @@ static void EnableSmoothShellSlide(xaml::UIElement const& el) {
 
         auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
         offsetAnim.Target(L"Offset");
+        if (enterFromRight > 0.0f) {
+            offsetAnim.InsertExpressionKeyFrame(
+                0.0f, winrt::hstring(L"this.FinalValue + Vector3(" + std::to_wstring(enterFromRight) + L", 0, 0)"));
+        }
         offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", ease);
         offsetAnim.Duration(kSlideDuration);
 
@@ -1718,7 +1725,9 @@ private:
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
             if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    SlideOrDefer(el);
+                    TaskbarEdge trayEdge = GetTaskbarEdge();
+                    bool trayVertical = (trayEdge == TaskbarEdge::Left || trayEdge == TaskbarEdge::Right);
+                    SlideOrDefer(el, trayVertical ? 0.0f : kTrayEnterFromRightDip);
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
                     m_implicitTargets.push_back(winrt::make_weak(el));
                 }
@@ -2340,11 +2349,11 @@ private:
 
     // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
     // would make the dock tumble on every slider tick. So the slide animation is switched on only after layout settles.
-    void SlideOrDefer(xaml::UIElement const& el) {
+    void SlideOrDefer(xaml::UIElement const& el, float enterFromRight = 0.0f) {
         if (m_deferSlide) {
-            m_deferredSlides.push_back(winrt::make_weak(el));
+            m_deferredSlides.push_back({winrt::make_weak(el), enterFromRight});
         } else {
-            EnableSmoothShellSlide(el);
+            EnableSmoothShellSlide(el, enterFromRight);
         }
     }
 
@@ -2830,13 +2839,13 @@ private:
             }
         }
         m_deferSlide = false;
-        std::vector<winrt::weak_ref<xaml::UIElement>> deferred;
+        std::vector<DeferredSlide> deferred;
         deferred.swap(m_deferredSlides);
-        for (auto& w : deferred) {
+        for (auto& d : deferred) {
             try {
-                if (auto el = w.get()) {
+                if (auto el = d.el.get()) {
                     el.UpdateLayout();
-                    EnableSmoothShellSlide(el);
+                    EnableSmoothShellSlide(el, d.enterFromRight);
                 }
             } catch (...) {
             }
@@ -3336,7 +3345,11 @@ private:
     bool m_deferSlide = false;
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
-    std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
+    struct DeferredSlide {
+        winrt::weak_ref<xaml::UIElement> el;
+        float enterFromRight;
+    };
+    std::vector<DeferredSlide> m_deferredSlides;
     std::atomic<bool> m_orientationSwitched{false};
     std::atomic<bool> m_forceFullReload{false}; // taskbar edge changed: layout must be rebuilt, not just brushes
     std::thread m_watcher;
