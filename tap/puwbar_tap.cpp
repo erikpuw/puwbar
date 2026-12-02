@@ -1699,7 +1699,7 @@ private:
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
+                SlideOrDefer(el);
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_implicitTargets.push_back(winrt::make_weak(el));
             }
@@ -1718,7 +1718,7 @@ private:
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
             if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
+                SlideOrDefer(el);
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_implicitTargets.push_back(winrt::make_weak(el));
             }
@@ -2102,7 +2102,7 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    EnableSmoothShellSlide(el);
+                    SlideOrDefer(el);
                     float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
                     if (shadowZ > 0.0f) {
                         try {
@@ -2316,7 +2316,7 @@ private:
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
-                EnableSmoothShellSlide(el);
+                SlideOrDefer(el);
                 float shadowZ = TaskbarPillShadowZ(style);
                 if (shadowZ > 0.0f) {
                     try {
@@ -2334,6 +2334,16 @@ private:
                 AttachStripReflection(obj, false);
             }
             return;
+        }
+    }
+
+    // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
+    // would make the dock tumble on every slider tick. So the slide animation is switched on only after layout settles.
+    void SlideOrDefer(xaml::UIElement const& el) {
+        if (m_deferSlide) {
+            m_deferredSlides.push_back(winrt::make_weak(el));
+        } else {
+            EnableSmoothShellSlide(el);
         }
     }
 
@@ -2769,6 +2779,7 @@ private:
             }
             m_tracked = alive;
         }
+        m_deferSlide = true;
         for (auto& t : alive) {
             try {
                 if (auto obj = t.target.get()) {
@@ -2780,6 +2791,18 @@ private:
                         ApplyStyleIfMatch(obj, typeCopy, nameCopy, parentCopy);
                         Release();
                     });
+                }
+            } catch (...) {
+            }
+        }
+        m_deferSlide = false;
+        std::vector<winrt::weak_ref<xaml::UIElement>> deferred;
+        deferred.swap(m_deferredSlides);
+        for (auto& w : deferred) {
+            try {
+                if (auto el = w.get()) {
+                    el.UpdateLayout();
+                    EnableSmoothShellSlide(el);
                 }
             } catch (...) {
             }
@@ -3274,6 +3297,8 @@ private:
     winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
+    bool m_deferSlide = false;
+    std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
     // Last render-shift targets of the merged dock (NaN = not placed yet); see SlideRenderShift.
     double m_lastTaskShift = std::nan("");
     double m_lastRootShift = std::nan("");
