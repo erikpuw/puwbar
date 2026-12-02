@@ -741,33 +741,6 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
     }
 }
 
-// The tray is anchored to the right corner. When it grows, the new part is uncovered from the corner outwards (to the
-// left) by a clip whose left inset eases from the added width down to 0; the right-corner group (clock, bell, show
-// desktop) is never moved or clipped. Shrinking just snaps. `el` itself must not slide, or the clock would travel too.
-static void RevealFromCorner(xaml::UIElement const& el, double added) {
-    try {
-        auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
-        if (!visual) return;
-        auto compositor = visual.Compositor();
-        if (!compositor) return;
-        auto clip = compositor.CreateInsetClip();
-        clip.LeftInset(static_cast<float>(added));
-        visual.Clip(clip);
-        auto ease = compositor.CreateCubicBezierEasingFunction(
-            num::float2{kSlideEase1X, kSlideEase1Y}, num::float2{kSlideEase2X, kSlideEase2Y});
-        auto anim = compositor.CreateScalarKeyFrameAnimation();
-        anim.InsertKeyFrame(1.0f, 0.0f, ease);
-        anim.Duration(kSlideDuration);
-        auto batch = compositor.CreateScopedBatch(comp::CompositionBatchTypes::Animation);
-        clip.StartAnimation(L"LeftInset", anim);
-        batch.End();
-        batch.Completed([visual](winrt::Windows::Foundation::IInspectable const&, comp::CompositionBatchCompletedEventArgs const&) {
-            try { visual.Clip(nullptr); } catch (...) {}
-        });
-    } catch (...) {
-    }
-}
-
 // Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
 static void EnableSmoothShellSlide(xaml::UIElement const& el) {
     try {
@@ -1742,19 +1715,7 @@ private:
             }
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
-            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
-                // Horizontal: the frame itself stays put so the clock group never moves; RevealTrayGrowth uncovers new
-                // tray width from the corner instead. A vertical taskbar has no right corner, so it keeps the plain frame slide.
-                TaskbarEdge trayEdge = GetTaskbarEdge();
-                bool trayVertical = (trayEdge == TaskbarEdge::Left || trayEdge == TaskbarEdge::Right);
-                if (trayVertical) {
-                    if (auto el = obj.try_as<xaml::UIElement>()) {
-                        SlideOrDefer(el);
-                        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                        m_implicitTargets.push_back(winrt::make_weak(el));
-                    }
-                }
-            }
+            // The tray never slides: only the dock glides when an app opens or closes.
             UpdateMergedDockLayout();
             return;
         }
@@ -2135,7 +2096,6 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    if (!merged) SlideOrDefer(el);
                     float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
                     if (shadowZ > 0.0f) {
                         try {
@@ -2149,10 +2109,7 @@ private:
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try {
-                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const& sender, xaml::SizeChangedEventArgs const& args) {
-                        if (auto grid = sender.try_as<xaml::FrameworkElement>()) {
-                            RevealTrayGrowth(grid, args.PreviousSize().Width, args.NewSize().Width);
-                        }
+                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
                         UpdateMergedDockLayout();
                     });
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -2373,16 +2330,6 @@ private:
         }
     }
 
-    // Called from the tray grid's SizeChanged. Runs after layout and before the frame renders, so the clip is in place
-    // for the first frame and the new part never flashes at full size.
-    void RevealTrayGrowth(xaml::FrameworkElement const& grid, double before, double after) {
-        if (m_restoring.load() || before < 1.0 || after - before < 1.0) return;
-        TaskbarEdge edge = GetTaskbarEdge();
-        if (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right) return;
-        if ((ReadGlassConfig().trayLayout & TRAY_MERGED) != 0) return;
-        RevealFromCorner(grid, after - before);
-    }
-
     // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
     // would make the dock tumble on every slider tick. So the slide animation is switched on only after layout settles.
     void SlideOrDefer(xaml::UIElement const& el) {
@@ -2547,9 +2494,6 @@ private:
         if (trayGridToClear) {
             try {
                 RunOnObjectThread(trayGridToClear, [trayGridToClear]() {
-                    try {
-                        xaml::Hosting::ElementCompositionPreview::GetElementVisual(trayGridToClear).Clip(nullptr);
-                    } catch (...) {}
                     try {
                         int n = media::VisualTreeHelper::GetChildrenCount(trayGridToClear);
                         for (int i = 0; i < n; ++i) {
