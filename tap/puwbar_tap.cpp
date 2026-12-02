@@ -24,7 +24,6 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
-#include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include <algorithm>
@@ -729,42 +728,16 @@ static double TrayReservedHeight() {
 static constexpr float kSlideEase1X = 0.35f, kSlideEase1Y = 0.0f, kSlideEase2X = 0.20f, kSlideEase2Y = 1.0f;
 static constexpr std::chrono::milliseconds kSlideDuration{300};
 
-// Slides `el`'s RenderTransform to `shift` along one axis. `last` is the previous target (NaN before the first
-// call): the first call places the element directly, later calls glide to the new target from wherever it is now.
-static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double shift, double& last) {
+// Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
+// so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
+static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift) {
     try {
         auto tt = el.RenderTransform().try_as<media::TranslateTransform>();
-        bool fresh = !tt;
-        if (fresh) {
+        if (!tt) {
             tt = media::TranslateTransform{};
             el.RenderTransform(tt);
         }
-        if (!fresh && !std::isnan(last) && std::abs(shift - last) < 0.25) return;
-        double from = vertical ? tt.Y() : tt.X();
-        if (fresh || std::isnan(last) || std::abs(shift - from) < 0.25) {
-            if (vertical) tt.Y(shift); else tt.X(shift);
-            last = shift;
-            return;
-        }
-        last = shift;
-        media::Animation::SplineDoubleKeyFrame end;
-        end.KeyTime(media::Animation::KeyTimeHelper::FromTimeSpan(kSlideDuration));
-        end.Value(shift);
-        media::Animation::KeySpline spline;
-        spline.ControlPoint1(winrt::Windows::Foundation::Point{kSlideEase1X, kSlideEase1Y});
-        spline.ControlPoint2(winrt::Windows::Foundation::Point{kSlideEase2X, kSlideEase2Y});
-        end.KeySpline(spline);
-        media::Animation::SplineDoubleKeyFrame start;
-        start.KeyTime(media::Animation::KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
-        start.Value(from);
-        media::Animation::DoubleAnimationUsingKeyFrames anim;
-        anim.KeyFrames().Append(start);
-        anim.KeyFrames().Append(end);
-        media::Animation::Storyboard::SetTarget(anim, tt);
-        media::Animation::Storyboard::SetTargetProperty(anim, vertical ? L"Y" : L"X");
-        media::Animation::Storyboard board;
-        board.Children().Append(anim);
-        board.Begin();
+        if (vertical) tt.Y(shift); else tt.X(shift);
     } catch (...) {
     }
 }
@@ -1647,7 +1620,7 @@ private:
             if (!split && !vertical) {
                 // Horizontal seamless single-pill merge: expand RootGrid's right padding to host SystemTrayFrame
                 // on top so there is strictly one background, one blur, one border, and one ThemeShadow.
-                if (auto tf = taskFrame.try_as<xaml::UIElement>()) SlideRenderShift(tf, false, 0.0, m_lastTaskShift);
+                if (auto tf = taskFrame.try_as<xaml::UIElement>()) SetRenderShift(tf, false, 0.0);
                 double wantLeft = startAligned ? 0.0 : 3.0;
                 double wantRight = 3.0 + trayW;
                 auto curPad = winrt::unbox_value_or<xaml::Thickness>(
@@ -1665,7 +1638,7 @@ private:
                 double targetTrayLeft = rootLeft + totalW - trayW;
                 double baseTrayLeft = winW - trayW;
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SlideRenderShift(tr, false, targetTrayLeft - baseTrayLeft, m_lastTrayShift);
+                    SetRenderShift(tr, false, targetTrayLeft - baseTrayLeft);
                 }
                 return;
             }
@@ -1681,10 +1654,10 @@ private:
                 double baseTrayLeft = winW - trayW;
 
                 if (auto tf = taskFrame.try_as<xaml::UIElement>()) {
-                    SlideRenderShift(tf, false, targetAppsLeft - baseAppsLeft, m_lastTaskShift);
+                    SetRenderShift(tf, false, targetAppsLeft - baseAppsLeft);
                 }
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SlideRenderShift(tr, false, (targetAppsLeft + appsW + joinGap) - baseTrayLeft, m_lastTrayShift);
+                    SetRenderShift(tr, false, (targetAppsLeft + appsW + joinGap) - baseTrayLeft);
                 }
             } else {
                 // Vertical merge: keep RootGrid padding untouched so Explorer never squeezes apps into "...".
@@ -1697,9 +1670,9 @@ private:
                 double baseAppsTop = startAligned ? 4.0 : (winH - appsH) * 0.5;
                 double baseTrayTop = winH - trayH;
 
-                SlideRenderShift(rootGrid, true, targetAppsTop - baseAppsTop, m_lastRootShift);
+                SetRenderShift(rootGrid, true, targetAppsTop - baseAppsTop);
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SlideRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop, m_lastTrayShift);
+                    SetRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop);
                 }
             }
         } catch (...) {
@@ -2488,7 +2461,6 @@ private:
 
     void RestoreAllOnUiThread(bool forExit = true) {
         m_restoring.store(true);
-        m_lastTaskShift = m_lastRootShift = m_lastTrayShift = std::nan("");
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<winrt::weak_ref<xaml::UIElement>> childVisuals;
@@ -3365,10 +3337,6 @@ private:
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
-    // Last render-shift targets of the merged dock (NaN = not placed yet); see SlideRenderShift.
-    double m_lastTaskShift = std::nan("");
-    double m_lastRootShift = std::nan("");
-    double m_lastTrayShift = std::nan("");
     std::atomic<bool> m_orientationSwitched{false};
     std::atomic<bool> m_forceFullReload{false}; // taskbar edge changed: layout must be rebuilt, not just brushes
     std::thread m_watcher;
