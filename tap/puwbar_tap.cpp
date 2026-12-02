@@ -467,6 +467,19 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
         return effectBrush;
     }
 
+    // Re-reads tint and blur from the config and swaps the effect graph in place, so a slider drag never has to
+    // tear the styled taskbar down and rebuild it.
+    void Refresh(GlassConfig const& cfg) {
+        bool isTaskbar = (m_look != GlassLook::Plain);
+        m_darkAlpha = ComputeGlassDarkAlpha(cfg, isTaskbar);
+        m_blurAmount = static_cast<float>(isTaskbar ? cfg.taskbarBlur : cfg.popupBlur);
+        if (!m_compositor) return;
+        try {
+            CompositionBrush(BuildBrush());
+        } catch (...) {
+        }
+    }
+
     void OnConnected() {
         if (CompositionBrush() || !m_compositor) return;
         try {
@@ -481,6 +494,10 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
     }
 };
 
+// Every live glass brush, so tint/blur/tone changes can refresh them in place (see PuwBarTap::RefreshGlassBrushes).
+static std::mutex g_glassBrushesMutex;
+static std::vector<winrt::weak_ref<media::XamlCompositionBrushBase>> g_glassBrushes;
+
 static media::Brush MakePuwGlass(xaml::DependencyObject const& obj, GlassLook look = GlassLook::Plain) {
     try {
         if (auto el = obj.try_as<xaml::UIElement>()) {
@@ -491,7 +508,12 @@ static media::Brush MakePuwGlass(xaml::DependencyObject const& obj, GlassLook lo
                     bool isTaskbar = (look != GlassLook::Plain);
                     float darkAlpha = ComputeGlassDarkAlpha(cfg, isTaskbar);
                     float blurAmount = static_cast<float>(isTaskbar ? cfg.taskbarBlur : cfg.popupBlur);
-                    return winrt::make<PuwGlassBrush>(compositor, look, darkAlpha, blurAmount);
+                    media::XamlCompositionBrushBase brush = winrt::make<PuwGlassBrush>(compositor, look, darkAlpha, blurAmount);
+                    {
+                        std::lock_guard<std::mutex> lock(g_glassBrushesMutex);
+                        g_glassBrushes.push_back(winrt::make_weak(brush));
+                    }
+                    return brush;
                 }
             }
         }
@@ -2740,6 +2762,9 @@ private:
         // Only Explorer owns the taskbar window. From a UWP host these calls are synchronous cross-process
         // messages to Explorer's taskbar thread and can stall the host's UI (Notifications/Calendar stop reacting).
         if (IsAuxiliaryHostProcess()) return;
+        // A plain style reload re-applies everything right after this, so forcing Explorer to relayout the taskbar
+        // window here would only make its native layout animate in between.
+        if (!forExit && !orientationSwitched) return;
         if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
             SetWindowPos(
                 tray,
@@ -2767,7 +2792,38 @@ private:
         }
     }
 
+    // Tint, blur and tone only change what the glass brushes paint; nothing about layout. Refreshing the brushes in
+    // place keeps a slider drag from restoring and re-applying the whole taskbar on every pixel (which made it jump).
+    // Styles that bake the tone into other objects (Windows 11 acrylic) and layout/surface changes still reload fully.
+    bool TrySoftRefresh(GlassConfig const& cfg) {
+        bool forced = m_forceFullReload.exchange(false);
+        bool eligible = m_hasLastCfg && !forced && !cfg.stop && cfg.style != STYLE_WIN11
+            && cfg.style == m_lastCfg.style && cfg.surfaces == m_lastCfg.surfaces
+            && cfg.trayLayout == m_lastCfg.trayLayout && m_lastCfg.style != STYLE_WIN11;
+        m_lastCfg = cfg;
+        m_hasLastCfg = true;
+        if (!eligible) return false;
+        std::vector<winrt::weak_ref<media::XamlCompositionBrushBase>> brushes;
+        {
+            std::lock_guard<std::mutex> lock(g_glassBrushesMutex);
+            g_glassBrushes.erase(std::remove_if(g_glassBrushes.begin(), g_glassBrushes.end(), [](auto const& w) { return !w.get(); }), g_glassBrushes.end());
+            brushes = g_glassBrushes;
+        }
+        for (auto& w : brushes) {
+            try {
+                if (auto brush = w.get()) {
+                    RunOnObjectThread(brush, [brush, cfg]() {
+                        winrt::get_self<PuwGlassBrush>(brush.as<media::IXamlCompositionBrushBaseOverrides>())->Refresh(cfg);
+                    });
+                }
+            } catch (...) {
+            }
+        }
+        return true;
+    }
+
     void ReloadStyleOnUiThread() {
+        if (TrySoftRefresh(ReadGlassConfig())) return;
         RestoreAllOnUiThread(false);
         m_restoring.store(false);
         std::vector<TrackedElement> alive;
@@ -3177,6 +3233,7 @@ private:
                             != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right);
                         if (orientChanged) {
                             m_orientationSwitched.store(true);
+                            m_forceFullReload.store(true);
                         }
                         lastEdge = cur;
                         if (orientChanged) {
@@ -3196,6 +3253,7 @@ private:
                                 != (lastEdge == TaskbarEdge::Left || lastEdge == TaskbarEdge::Right);
                             if (orientChanged) {
                                 m_orientationSwitched.store(true);
+                            m_forceFullReload.store(true);
                             }
                             lastEdge = cur;
                             if (orientChanged) {
@@ -3298,12 +3356,15 @@ private:
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
     bool m_deferSlide = false;
+    GlassConfig m_lastCfg;
+    bool m_hasLastCfg = false;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
     // Last render-shift targets of the merged dock (NaN = not placed yet); see SlideRenderShift.
     double m_lastTaskShift = std::nan("");
     double m_lastRootShift = std::nan("");
     double m_lastTrayShift = std::nan("");
     std::atomic<bool> m_orientationSwitched{false};
+    std::atomic<bool> m_forceFullReload{false}; // taskbar edge changed: layout must be rebuilt, not just brushes
     std::thread m_watcher;
     std::atomic<unsigned> m_refreshGen{0};
 };
