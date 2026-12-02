@@ -663,6 +663,19 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::
     })
 }
 
+/// At sign-in the tray groups can finish loading after the tap styled the split tray, which then stays unwrapped until a
+/// manual reapply. One reload a few seconds after start does what that reapply does.
+fn spawn_split_tray_settle_reload(reload_event: HANDLE) {
+    if unsafe { read_tray_layout() } & 2 == 0 {
+        return;
+    }
+    let raw = reload_event as usize;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        unsafe { SetEvent(raw as HANDLE) };
+    });
+}
+
 unsafe fn explorer_xaml_ready() -> bool {
     let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
     if tray.is_null() {
@@ -1188,6 +1201,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         attach_res?;
 
         refresh_autostart();
+        spawn_split_tray_settle_reload(reload_event);
         guard.hosts_watcher = Some(spawn_auxiliary_hosts_watcher(dll_path.clone(), stop_event));
 
         let class = wide("PuwBar.Host");

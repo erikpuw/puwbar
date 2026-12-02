@@ -1880,6 +1880,7 @@ private:
                     SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(zero));
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
+                m_splitNeedsRebuild = !TrayGroupsReady(obj);
                 try {
                     auto findPillSurface = [](auto&& self, xaml::DependencyObject const& node, int depth) -> xaml::DependencyObject {
                         if (!node || depth > 3) return nullptr;
@@ -2109,7 +2110,16 @@ private:
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try {
-                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const& sender, xaml::SizeChangedEventArgs const&) {
+                        if (m_splitNeedsRebuild && m_splitRetries < 3 && !m_restoring.load()
+                            && (ReadGlassConfig().trayLayout & TRAY_SPLIT) != 0) {
+                            if (auto grid = sender.try_as<xaml::DependencyObject>(); grid && TrayGroupsReady(grid)) {
+                                m_splitNeedsRebuild = false;
+                                ++m_splitRetries;
+                                m_forceFullReload.store(true);
+                                DispatchReload();
+                            }
+                        }
                         UpdateMergedDockLayout();
                     });
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -2328,6 +2338,26 @@ private:
             }
             return;
         }
+    }
+
+    // The split tray styles the sub-groups it finds under SystemTrayFrameGrid when the grid is styled. Right after sign-in
+    // the grid can be styled before those groups exist or have a size, so no pills get wrapped until a manual reapply.
+    // True once the three groups that get a pill are all present and laid out.
+    static bool TrayGroupsReady(xaml::DependencyObject const& grid) {
+        bool stack = false, control = false, notification = false;
+        try {
+            int n = media::VisualTreeHelper::GetChildrenCount(grid);
+            for (int i = 0; i < n; ++i) {
+                auto fe = media::VisualTreeHelper::GetChild(grid, i).try_as<xaml::FrameworkElement>();
+                if (!fe || fe.ActualWidth() <= 1.0 || fe.ActualHeight() <= 1.0) continue;
+                auto nm = fe.Name();
+                stack = stack || nm == L"NotifyIconStack";
+                control = control || nm == L"ControlCenterButton";
+                notification = notification || nm == L"NotificationCenterButton";
+            }
+        } catch (...) {
+        }
+        return stack && control && notification;
     }
 
     // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
@@ -3326,6 +3356,8 @@ private:
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
     bool m_deferSlide = false;
+    bool m_splitNeedsRebuild = false;  // split tray was styled before its groups were ready
+    int m_splitRetries = 0;
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
