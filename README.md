@@ -28,7 +28,7 @@
 | **Trượt ngang mượt** | Nhịp trượt 300ms khớp với animation mở/đóng ứng dụng của Windows 11, khóa VSync theo tần số quét màn hình. |
 | **Nhẹ & gọn** | Chạy nền khoảng 1,2 MB RAM và 0% CPU. Cài đặt cố định và gỡ sạch qua Windows Installed apps, thoát ra là trả taskbar về nguyên bản. |
 | **Bảng cài đặt** | Bấm chuột trái vào icon PuwBar ở khay để mở. Đổi kiểu giao diện, bật tắt từng khu vực kính, khởi động cùng Windows và ngôn ngữ ngay trong một cửa sổ. |
-| **Menu tray** | Chuột phải vào icon: Cài đặt, Giới thiệu, Thoát (`Ctrl+Alt+F12`). Mọi tùy chọn khác nằm trong bảng cài đặt. |
+| **Menu tray** | Chuột phải vào icon: Cài đặt, Giới thiệu, Thoát. Mọi tùy chọn khác nằm trong bảng cài đặt. Khi menu không bấm được (shell treo), nhấn `Ctrl+Alt+Shift+X` để thoát. |
 
 **Khởi động cùng Windows** hỏi quyền quản trị một lần khi bật để tạo tác vụ Task Scheduler chạy ngay lúc đăng nhập (không trễ, tự chờ Explorer XAML sẵn sàng trong 30 giây). Nếu từ chối UAC, chương trình tự chuyển sang khóa `HKCU\...\Run`. Bỏ tick thì tắt.
 
@@ -70,11 +70,11 @@ Chọn trong bảng cài đặt (bấm chuột trái vào icon ở khay).
 
 ## Cài đặt và dùng
 
-1. Nếu đang chạy bản PuwBar cũ, hãy thoát trước khi cài (`Ctrl+Alt+F12` hoặc chọn **Thoát PuwBar** ở System Tray).
+1. Nếu đang chạy bản PuwBar cũ, hãy thoát trước khi cài (chọn **Thoát PuwBar** ở System Tray).
 2. Tải bộ cài `puwbar-setup-v<version>-x64.exe` (~750 KB) từ mục [Releases](https://github.com/erikpuw/puwbar/releases/latest) và chạy trực tiếp.
 3. Trình cài đặt sẽ cài `puwbar.exe` vào `%LOCALAPPDATA%\Programs\PuwBar`, tạo shortcut Start Menu và đăng ký mục gỡ cài đặt trong **Installed apps**.
 4. Nếu giữ tick **Chạy cùng Windows khi đăng nhập**, Windows sẽ hiện hộp thoại UAC xin quyền Quản trị viên để đăng ký tác vụ Task Scheduler không độ trễ (`HighestAvailable`). Từ chối UAC sẽ tự chuyển sang khởi động thường qua `HKCU\...\Run`.
-5. Bấm vào icon PuwBar ở System Tray để chọn kiểu giao diện, bật/tắt từng khu vực hoặc đổi ngôn ngữ. Nhấn `Ctrl+Alt+F12` hay chọn **Thoát PuwBar** để trả lại taskbar gốc mà không cần khởi động lại Explorer.
+5. Bấm vào icon PuwBar ở System Tray để chọn kiểu giao diện, bật/tắt từng khu vực hoặc đổi ngôn ngữ. Chọn **Thoát PuwBar** để trả lại taskbar gốc mà không cần khởi động lại Explorer.
 
 Nếu máy đang bật mod chỉnh giao diện taskbar trong Windhawk (như `Windows 11 Taskbar Styler`), nên tắt mod đó để tránh hai bên cùng ghi đè thuộc tính XAML.
 

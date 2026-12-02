@@ -29,6 +29,7 @@ const CLSID_PUWBAR_TAP: GUID = GUID {
     data4: [0x9c, 0x62, 0x8a, 0x1f, 0x5e, 0x3b, 0x9d, 0x42],
 };
 
+// Emergency exit when the tray menu is unreachable (hung shell). Four keys so it rarely collides with other apps.
 const EXIT_HOTKEY: i32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 10;
 const TRAY_UID: u32 = 1;
@@ -1002,8 +1003,7 @@ unsafe fn show_about_dialog(hwnd: HWND, lang: Lang) {
                 "PuwBar v{version}\n\n\
 Tùy biến thanh taskbar gốc Windows 11 thành các cụm kính mờ nổi, giữ nguyên toàn bộ tính năng và system tray gốc.\n\n\
 Tác giả: erikpuw\n\
-GitHub: https://github.com/erikpuw/puwbar\n\
-Phím tắt thoát nhanh: Ctrl+Alt+F12"
+GitHub: https://github.com/erikpuw/puwbar"
             ),
         ),
         Lang::En => (
@@ -1012,8 +1012,7 @@ Phím tắt thoát nhanh: Ctrl+Alt+F12"
                 "PuwBar v{version}\n\n\
 Styles the native Windows 11 taskbar into floating frosted glass pills while keeping all native taskbar and system tray features.\n\n\
 Author: erikpuw\n\
-GitHub: https://github.com/erikpuw/puwbar\n\
-Quick exit shortcut: Ctrl+Alt+F12"
+GitHub: https://github.com/erikpuw/puwbar"
             ),
         ),
     };
@@ -1032,8 +1031,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     }
     let lang = read_lang();
     let (lbl_settings, lbl_about, lbl_exit) = match lang {
-        Lang::Vi => ("Cài đặt PuwBar...", "Giới thiệu PuwBar", "Thoát PuwBar	Ctrl+Alt+F12"),
-        Lang::En => ("PuwBar settings...", "About PuwBar", "Exit PuwBar	Ctrl+Alt+F12"),
+        Lang::Vi => ("Cài đặt PuwBar...", "Giới thiệu PuwBar", "Thoát PuwBar"),
+        Lang::En => ("PuwBar settings...", "About PuwBar", "Exit PuwBar"),
     };
     AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, wide(lbl_settings).as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, wide(lbl_about).as_ptr());
@@ -1227,13 +1226,12 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         TRAY_ICON_HANDLE.with(|h| h.set(icon as isize));
         add_tray_icon(hwnd, icon);
 
-        // Do not block startup if another app (e.g. Intel Graphics Command Center) already owns Ctrl+Alt+F12;
-        // the user can still exit from the tray icon or the settings window.
+        // Never blocks startup: if another app already owns the combination, exit stays available from the tray menu.
         let hotkey_ok = RegisterHotKey(
             hwnd,
             EXIT_HOTKEY,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            VK_F12 as u32,
+            MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            u32::from(b'X'),
         ) != 0;
         if let Some(secs) = seconds {
             SetTimer(hwnd, 9, secs.clamp(1, 3600) * 1000, None);

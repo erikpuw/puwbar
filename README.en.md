@@ -28,7 +28,7 @@
 | **Smooth horizontal slide** | 300ms ease-in-out slide timed with Windows 11's app launch animation, VSync-locked to the monitor refresh rate. |
 | **Lightweight & clean** | About 1.2 MB of RAM and 0% CPU at idle. Installs per-user with a standard entry in Windows Installed apps; exiting restores every XAML property cleanly. |
 | **Settings window** | Left-click the PuwBar tray icon to open it. Change the style, toggle each glass surface, start with Windows and the language in one window. |
-| **Tray menu** | Right-click the icon: Settings, About, Exit (`Ctrl+Alt+F12`). Every other option lives in the settings window. |
+| **Tray menu** | Right-click the icon: Settings, About, Exit. Every other option lives in the settings window. If the menu is unreachable (hung shell), press `Ctrl+Alt+Shift+X` to exit. |
 
 **Start with Windows** asks for administrator permission once to create an immediate-logon Task Scheduler task (no startup delay, retries up to 30 seconds while Explorer XAML initializes). If UAC is declined, it falls back to `HKCU\...\Run`. Untick it to turn it off.
 
@@ -70,11 +70,11 @@ Pick one in the settings window (left-click the tray icon).
 
 ## Install & usage
 
-1. If an older copy of PuwBar is currently running, exit it first (`Ctrl+Alt+F12` or **Exit PuwBar** in the System Tray).
+1. If an older copy of PuwBar is currently running, exit it first (**Exit PuwBar** in the System Tray).
 2. Download `puwbar-setup-v<version>-x64.exe` (~750 KB) from [Releases](https://github.com/erikpuw/puwbar/releases/latest) and run it.
 3. The installer installs `puwbar.exe` into `%LOCALAPPDATA%\Programs\PuwBar`, creates the Start Menu shortcut, and registers an entry in Windows **Installed apps** for clean removal.
 4. With **Start with Windows at logon** checked, Windows prompts for Administrator UAC to register a zero-delay Task Scheduler logon task (`HighestAvailable`). Declining UAC falls back to standard `HKCU\...\Run`.
-5. Click the PuwBar icon in the System Tray to pick a taskbar style, toggle individual surfaces, or switch language. Press `Ctrl+Alt+F12` or pick **Exit PuwBar** to restore the default taskbar without restarting Explorer.
+5. Click the PuwBar icon in the System Tray to pick a taskbar style, toggle individual surfaces, or switch language. Pick **Exit PuwBar** to restore the default taskbar without restarting Explorer.
 
 If a taskbar styling mod is active in Windhawk (such as `Windows 11 Taskbar Styler`), disable it before running PuwBar so both do not overwrite the same XAML elements.
 

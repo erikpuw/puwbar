@@ -1181,7 +1181,6 @@ unsafe fn page_system(p: &mut Pen, autostart: bool) {
     p.button((CX, 272.0, 220.0, 38.0), label, Act::Reapply, false);
     let label = p.t("Thoát PuwBar", "Exit PuwBar");
     p.button((CX + 232.0, 272.0, 170.0, 38.0), label, Act::Exit, true);
-    p.text((CX, 322.0, CW, 22.0), p.t("Phím tắt thoát nhanh: Ctrl+Alt+F12", "Quick exit shortcut: Ctrl+Alt+F12"), 11.5, false, MUTED, 0);
 }
 
 unsafe fn page_about(p: &mut Pen) {
