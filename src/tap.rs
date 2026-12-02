@@ -66,6 +66,15 @@ const TASK_NAME: &str = "PuwBar";
 const STOP_EVENT_NAME: &str = "Local\\PuwBar.StopEvent";
 const READY_EVENT_NAME: &str = "Local\\PuwBar.TapReady";
 const RELOAD_EVENT_NAME: &str = "Local\\PuwBar.ReloadEvent";
+const RESTORED_EVENT_NAME: &str = "Local\\PuwBar.RestoredEvent";
+/// How long exit waits for Explorer's tap to finish putting the native taskbar back.
+const RESTORE_WAIT_MS: u32 = 2000;
+/// UWP flyout hosts that get the tap (Start, Quick Settings, Notifications/Calendar, Jump Lists).
+const AUXILIARY_HOSTS: [&str; 3] = [
+    "ShellExperienceHost.exe",
+    "ShellHost.exe",
+    "StartMenuExperienceHost.exe",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lang {
@@ -529,14 +538,14 @@ pub fn tap_dll_path() -> Result<PathBuf, String> {
         .map_err(|e| format!("Không chuẩn hóa được đường dẫn DLL: {e}"))
 }
 
-unsafe fn find_process_pid(target_exe: &str) -> Option<u32> {
+unsafe fn find_process_pids(target_exe: &str) -> Vec<u32> {
+    let mut found = Vec::new();
     let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-        return None;
+        return found;
     }
     let mut entry: PROCESSENTRY32W = std::mem::zeroed();
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = None;
     if Process32FirstW(snap, &mut entry) != 0 {
         loop {
             let len = entry
@@ -546,8 +555,7 @@ unsafe fn find_process_pid(target_exe: &str) -> Option<u32> {
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
             if name.eq_ignore_ascii_case(target_exe) {
-                found = Some(entry.th32ProcessID);
-                break;
+                found.push(entry.th32ProcessID);
             }
             if Process32NextW(snap, &mut entry) == 0 {
                 break;
@@ -556,6 +564,10 @@ unsafe fn find_process_pid(target_exe: &str) -> Option<u32> {
     }
     CloseHandle(snap);
     found
+}
+
+unsafe fn find_process_pid(target_exe: &str) -> Option<u32> {
+    find_process_pids(target_exe).into_iter().next()
 }
 
 unsafe fn explorer_pid() -> Result<u32, String> {
@@ -627,18 +639,13 @@ unsafe fn attach_tap(dll_path: &Path, ready_event: HANDLE) -> Result<(), String>
     attach_tap_pid(pid, dll_path, Some(ready_event))
 }
 
-fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) {
+fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::thread::JoinHandle<()> {
     let stop_raw = stop_event as usize;
     std::thread::spawn(move || unsafe {
         let stop = stop_raw as HANDLE;
-        let hosts = [
-            "ShellExperienceHost.exe",
-            "ShellHost.exe",
-            "StartMenuExperienceHost.exe",
-        ];
-        let mut attached = [0u32; 3];
+        let mut attached = [0u32; AUXILIARY_HOSTS.len()];
         loop {
-            for (i, &exe) in hosts.iter().enumerate() {
+            for (i, &exe) in AUXILIARY_HOSTS.iter().enumerate() {
                 if let Some(pid) = find_process_pid(exe) {
                     if pid != attached[i] && attach_tap_pid(pid, &dll_path, None).is_ok() {
                         attached[i] = pid;
@@ -647,11 +654,12 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) {
                     attached[i] = 0;
                 }
             }
-            if WaitForSingleObject(stop, 250) == WAIT_OBJECT_0 {
+            // Anything but a timeout (signaled, abandoned or failed) means shutdown: never keep attaching.
+            if WaitForSingleObject(stop, 250) != WAIT_TIMEOUT {
                 break;
             }
         }
-    });
+    })
 }
 
 unsafe fn explorer_xaml_ready() -> bool {
@@ -720,11 +728,13 @@ struct SessionGuard {
     stop_event: HANDLE,
     ready_event: HANDLE,
     reload_event: HANDLE,
+    restored_event: HANDLE,
     mutex: HANDLE,
+    hosts_watcher: Option<std::thread::JoinHandle<()>>,
 }
 
-unsafe fn terminate_process_by_name(target_exe: &str) {
-    if let Some(pid) = find_process_pid(target_exe) {
+unsafe fn terminate_processes_by_name(target_exe: &str) {
+    for pid in find_process_pids(target_exe) {
         let proc = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if !proc.is_null() {
             let _ = TerminateProcess(proc, 0);
@@ -740,28 +750,29 @@ impl Drop for SessionGuard {
             // Signal Explorer TAP to restore native taskbar/tray cleanly without restarting Explorer.
             let cfg = std::env::temp_dir().join("puwbar_dark_tint.cfg");
             let _ = std::fs::write(&cfg, b"stop");
-            if !self.stop_event.is_null() {
-                SetEvent(self.stop_event);
-                std::thread::sleep(Duration::from_millis(250));
-                CloseHandle(self.stop_event);
+            SetEvent(self.stop_event);
+            // The host watcher must be gone before hosts are killed, otherwise it re-attaches the tap to the
+            // freshly restarted host while the config still says "stop" and glass lingers there.
+            if let Some(watcher) = self.hosts_watcher.take() {
+                let _ = watcher.join();
             }
+            // Explorer's tap signals this once every saved property is back; the old fixed sleep raced it.
+            WaitForSingleObject(self.restored_event, RESTORE_WAIT_MS);
             // Restart stateless UWP flyout hosts so suspended hosts (Start Menu, Quick Settings,
             // Notifications/Calendar, Jump Lists) immediately revert to 100% native UI and unload the DLL.
-            for host in [
-                "ShellExperienceHost.exe",
-                "ShellHost.exe",
-                "StartMenuExperienceHost.exe",
+            for host in AUXILIARY_HOSTS {
+                terminate_processes_by_name(host);
+            }
+            for handle in [
+                self.stop_event,
+                self.ready_event,
+                self.reload_event,
+                self.restored_event,
+                self.mutex,
             ] {
-                terminate_process_by_name(host);
-            }
-            if !self.ready_event.is_null() {
-                CloseHandle(self.ready_event);
-            }
-            if !self.reload_event.is_null() {
-                CloseHandle(self.reload_event);
-            }
-            if !self.mutex.is_null() {
-                CloseHandle(self.mutex);
+                if !handle.is_null() {
+                    CloseHandle(handle);
+                }
             }
         }
     }
@@ -1131,7 +1142,13 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         let _ = CreateEventW(null(), 0, 0, wide("Local\\PuwBar.DiagEvent").as_ptr());
         let ready_event = CreateEventW(null(), 1, 0, wide(READY_EVENT_NAME).as_ptr());
         let reload_event = CreateEventW(null(), 0, 0, wide(RELOAD_EVENT_NAME).as_ptr());
-        if stop_event.is_null() || ready_event.is_null() || reload_event.is_null() {
+        // Created before the tap attaches: the tap opens it by name and sets it when exit restore is done.
+        let restored_event = CreateEventW(null(), 1, 0, wide(RESTORED_EVENT_NAME).as_ptr());
+        if stop_event.is_null()
+            || ready_event.is_null()
+            || reload_event.is_null()
+            || restored_event.is_null()
+        {
             if !stop_event.is_null() {
                 CloseHandle(stop_event);
             }
@@ -1141,15 +1158,20 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             if !reload_event.is_null() {
                 CloseHandle(reload_event);
             }
+            if !restored_event.is_null() {
+                CloseHandle(restored_event);
+            }
             CloseHandle(mutex);
             return Err("Không tạo được sự kiện điều khiển PuwBar.".into());
         }
         ResetEvent(stop_event);
-        let _guard = SessionGuard {
+        let mut guard = SessionGuard {
             stop_event,
             ready_event,
             reload_event,
+            restored_event,
             mutex,
+            hosts_watcher: None,
         };
 
         // Ensure native taskbars are visible if a previous run left them hidden.
@@ -1167,7 +1189,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         attach_res?;
 
         refresh_autostart();
-        spawn_auxiliary_hosts_watcher(dll_path.clone(), stop_event);
+        guard.hosts_watcher = Some(spawn_auxiliary_hosts_watcher(dll_path.clone(), stop_event));
 
         let class = wide("PuwBar.Host");
         let instance = GetModuleHandleW(null());

@@ -24,6 +24,7 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include <algorithm>
@@ -701,6 +702,51 @@ static double TrayReservedHeight() {
     return scale > 0.0 ? static_cast<double>(rc.bottom - rc.top) / scale : 0.0;
 }
 
+// One curve and length for every dock movement (layout Offset and merged-dock render shift), so they stay in step.
+// Balanced ease-in-out (~300ms) timed to match Windows 11's native app icon slide-up animation.
+static constexpr float kSlideEase1X = 0.35f, kSlideEase1Y = 0.0f, kSlideEase2X = 0.20f, kSlideEase2Y = 1.0f;
+static constexpr std::chrono::milliseconds kSlideDuration{300};
+
+// Slides `el`'s RenderTransform to `shift` along one axis. `last` is the previous target (NaN before the first
+// call): the first call places the element directly, later calls glide to the new target from wherever it is now.
+static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double shift, double& last) {
+    try {
+        auto tt = el.RenderTransform().try_as<media::TranslateTransform>();
+        bool fresh = !tt;
+        if (fresh) {
+            tt = media::TranslateTransform{};
+            el.RenderTransform(tt);
+        }
+        if (!fresh && !std::isnan(last) && std::abs(shift - last) < 0.25) return;
+        double from = vertical ? tt.Y() : tt.X();
+        if (fresh || std::isnan(last) || std::abs(shift - from) < 0.25) {
+            if (vertical) tt.Y(shift); else tt.X(shift);
+            last = shift;
+            return;
+        }
+        last = shift;
+        media::Animation::SplineDoubleKeyFrame end;
+        end.KeyTime(media::Animation::KeyTimeHelper::FromTimeSpan(kSlideDuration));
+        end.Value(shift);
+        media::Animation::KeySpline spline;
+        spline.ControlPoint1(winrt::Windows::Foundation::Point{kSlideEase1X, kSlideEase1Y});
+        spline.ControlPoint2(winrt::Windows::Foundation::Point{kSlideEase2X, kSlideEase2Y});
+        end.KeySpline(spline);
+        media::Animation::SplineDoubleKeyFrame start;
+        start.KeyTime(media::Animation::KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds(0)));
+        start.Value(from);
+        media::Animation::DoubleAnimationUsingKeyFrames anim;
+        anim.KeyFrames().Append(start);
+        anim.KeyFrames().Append(end);
+        media::Animation::Storyboard::SetTarget(anim, tt);
+        media::Animation::Storyboard::SetTargetProperty(anim, vertical ? L"Y" : L"X");
+        media::Animation::Storyboard board;
+        board.Children().Append(anim);
+        board.Begin();
+    } catch (...) {
+    }
+}
+
 // Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
 static void EnableSmoothShellSlide(xaml::UIElement const& el) {
     try {
@@ -709,20 +755,26 @@ static void EnableSmoothShellSlide(xaml::UIElement const& el) {
         auto compositor = visual.Compositor();
         if (!compositor) return;
 
-        // Balanced ease-in-out curve (~300ms) timed to match Windows 11's native app icon slide-up animation.
         auto ease = compositor.CreateCubicBezierEasingFunction(
-            num::float2{0.35f, 0.0f}, num::float2{0.20f, 1.0f});
+            num::float2{kSlideEase1X, kSlideEase1Y}, num::float2{kSlideEase2X, kSlideEase2Y});
 
         auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
         offsetAnim.Target(L"Offset");
         offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", ease);
-        offsetAnim.Duration(std::chrono::milliseconds(300));
+        offsetAnim.Duration(kSlideDuration);
 
         auto implicit = compositor.CreateImplicitAnimationCollection();
         implicit.Insert(L"Offset", offsetAnim);
         visual.ImplicitAnimations(implicit);
     } catch (...) {
     }
+}
+
+// Quick Settings, Notifications/Calendar and Start live in their own UWP host processes, not in Explorer.
+static bool IsAuxiliaryHostProcess() {
+    return GetModuleHandleW(L"ShellExperienceHost.exe") != nullptr
+        || GetModuleHandleW(L"ShellHost.exe") != nullptr
+        || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr;
 }
 
 class PuwBarTap : public IObjectWithSite, public IVisualTreeServiceCallback2 {
@@ -1573,7 +1625,7 @@ private:
             if (!split && !vertical) {
                 // Horizontal seamless single-pill merge: expand RootGrid's right padding to host SystemTrayFrame
                 // on top so there is strictly one background, one blur, one border, and one ThemeShadow.
-                taskFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
+                if (auto tf = taskFrame.try_as<xaml::UIElement>()) SlideRenderShift(tf, false, 0.0, m_lastTaskShift);
                 double wantLeft = startAligned ? 0.0 : 3.0;
                 double wantRight = 3.0 + trayW;
                 auto curPad = winrt::unbox_value_or<xaml::Thickness>(
@@ -1590,9 +1642,9 @@ private:
                 double rootLeft = startAligned ? 8.0 : (winW - totalW) * 0.5;
                 double targetTrayLeft = rootLeft + totalW - trayW;
                 double baseTrayLeft = winW - trayW;
-                media::TranslateTransform trayShift;
-                trayShift.X(targetTrayLeft - baseTrayLeft);
-                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+                if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
+                    SlideRenderShift(tr, false, targetTrayLeft - baseTrayLeft, m_lastTrayShift);
+                }
                 return;
             }
 
@@ -1606,13 +1658,12 @@ private:
                 double baseAppsLeft = startAligned ? 8.0 : (winW - appsW) * 0.5;
                 double baseTrayLeft = winW - trayW;
 
-                media::TranslateTransform appsShift;
-                appsShift.X(targetAppsLeft - baseAppsLeft);
-                taskFrame.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
-
-                media::TranslateTransform trayShift;
-                trayShift.X((targetAppsLeft + appsW + joinGap) - baseTrayLeft);
-                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+                if (auto tf = taskFrame.try_as<xaml::UIElement>()) {
+                    SlideRenderShift(tf, false, targetAppsLeft - baseAppsLeft, m_lastTaskShift);
+                }
+                if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
+                    SlideRenderShift(tr, false, (targetAppsLeft + appsW + joinGap) - baseTrayLeft, m_lastTrayShift);
+                }
             } else {
                 // Vertical merge: keep RootGrid padding untouched so Explorer never squeezes apps into "...".
                 double vGap = split ? 2.0 : -1.0;
@@ -1624,13 +1675,10 @@ private:
                 double baseAppsTop = startAligned ? 4.0 : (winH - appsH) * 0.5;
                 double baseTrayTop = winH - trayH;
 
-                media::TranslateTransform appsShift;
-                appsShift.Y(targetAppsTop - baseAppsTop);
-                rootGrid.SetValue(xaml::UIElement::RenderTransformProperty(), appsShift);
-
-                media::TranslateTransform trayShift;
-                trayShift.Y((targetAppsTop + appsH + vGap) - baseTrayTop);
-                trayFrame.SetValue(xaml::UIElement::RenderTransformProperty(), trayShift);
+                SlideRenderShift(rootGrid, true, targetAppsTop - baseAppsTop, m_lastRootShift);
+                if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
+                    SlideRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop, m_lastTrayShift);
+                }
             }
         } catch (...) {
         }
@@ -1641,6 +1689,8 @@ private:
         std::wstring const& type,
         std::wstring const& name,
         std::wstring const& parentType) {
+        // Exit already asked for the native look: elements created from now on (flyouts, a restarted host) stay native.
+        if (ReadGlassConfig().stop) return;
         // 1. Floating dock frame: follows Bottom/Top/Left/Right edge + Left/Center alignment
         if (type == L"Taskbar.TaskbarFrame") {
             {
@@ -1648,12 +1698,10 @@ private:
                 m_taskbarFrame = winrt::make_weak(obj);
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
-            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
-                if (auto el = obj.try_as<xaml::UIElement>()) {
-                    EnableSmoothShellSlide(el);
-                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_implicitTargets.push_back(winrt::make_weak(el));
-                }
+            if (auto el = obj.try_as<xaml::UIElement>()) {
+                EnableSmoothShellSlide(el);
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_implicitTargets.push_back(winrt::make_weak(el));
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try { fe.UpdateLayout(); } catch (...) {}
@@ -1669,12 +1717,10 @@ private:
             }
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
-            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
-                if (auto el = obj.try_as<xaml::UIElement>()) {
-                    EnableSmoothShellSlide(el);
-                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_implicitTargets.push_back(winrt::make_weak(el));
-                }
+            if (auto el = obj.try_as<xaml::UIElement>()) {
+                EnableSmoothShellSlide(el);
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_implicitTargets.push_back(winrt::make_weak(el));
             }
             UpdateMergedDockLayout();
             return;
@@ -2056,7 +2102,7 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    if (!merged) EnableSmoothShellSlide(el);
+                    EnableSmoothShellSlide(el);
                     float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
                     if (shadowZ > 0.0f) {
                         try {
@@ -2357,6 +2403,7 @@ private:
 
     void RestoreAllOnUiThread(bool forExit = true) {
         m_restoring.store(true);
+        m_lastTaskShift = m_lastRootShift = m_lastTrayShift = std::nan("");
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<winrt::weak_ref<xaml::UIElement>> childVisuals;
@@ -2618,6 +2665,9 @@ private:
             } catch (...) {
             }
         }
+        // Only Explorer owns the taskbar window. From a UWP host these calls are synchronous cross-process
+        // messages to Explorer's taskbar thread and can stall the host's UI (Notifications/Calendar stop reacting).
+        if (IsAuxiliaryHostProcess()) return;
         if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
             SetWindowPos(
                 tray,
@@ -2635,6 +2685,13 @@ private:
                 WM_SETTINGCHANGE,
                 0,
                 reinterpret_cast<LPARAM>(L"TraySettings"));
+        }
+        if (forExit) {
+            // Tell PuwBar's exit that the native taskbar is back, so it stops waiting and cleans the flyout hosts.
+            if (HANDLE done = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.RestoredEvent")) {
+                SetEvent(done);
+                CloseHandle(done);
+            }
         }
     }
 
@@ -2940,9 +2997,7 @@ private:
         m_stopWatcher.store(false);
         // Inside auxiliary UWP hosts (Quick Settings, Notifications/Calendar, Start Menu),
         // only poll the shared dark-tint toggle file so live tray toggles apply without restarting hosts.
-        if (GetModuleHandleW(L"ShellExperienceHost.exe") != nullptr
-            || GetModuleHandleW(L"ShellHost.exe") != nullptr
-            || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr) {
+        if (IsAuxiliaryHostProcess()) {
             AddRef();
             m_watcher = std::thread([this]() {
                 GlassConfig initCfg = ReadGlassConfig();
@@ -3150,6 +3205,10 @@ private:
     winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
+    // Last render-shift targets of the merged dock (NaN = not placed yet); see SlideRenderShift.
+    double m_lastTaskShift = std::nan("");
+    double m_lastRootShift = std::nan("");
+    double m_lastTrayShift = std::nan("");
     std::atomic<bool> m_orientationSwitched{false};
     std::thread m_watcher;
     std::atomic<unsigned> m_refreshGen{0};
