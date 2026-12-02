@@ -727,10 +727,6 @@ static double TrayReservedHeight() {
 // Balanced ease-in-out (~300ms) timed to match Windows 11's native app icon slide-up animation.
 static constexpr float kSlideEase1X = 0.35f, kSlideEase1Y = 0.0f, kSlideEase2X = 0.20f, kSlideEase2Y = 1.0f;
 static constexpr std::chrono::milliseconds kSlideDuration{300};
-// The tray sits in the right corner, so whenever its width changes it enters from the right edge and glides left,
-// instead of following its left edge (which moves right when the tray shrinks).
-static constexpr float kTrayEnterFromRightDip = 36.0f;
-
 // Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
 // so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
 static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift) {
@@ -745,8 +741,35 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
     }
 }
 
+// The tray is anchored to the right corner. When it grows, the new part is uncovered from the corner outwards (to the
+// left) by a clip whose left inset eases from the added width down to 0; the right-corner group (clock, bell, show
+// desktop) is never moved or clipped. Shrinking just snaps. `el` itself must not slide, or the clock would travel too.
+static void RevealFromCorner(xaml::UIElement const& el, double added) {
+    try {
+        auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
+        if (!visual) return;
+        auto compositor = visual.Compositor();
+        if (!compositor) return;
+        auto clip = compositor.CreateInsetClip();
+        clip.LeftInset(static_cast<float>(added));
+        visual.Clip(clip);
+        auto ease = compositor.CreateCubicBezierEasingFunction(
+            num::float2{kSlideEase1X, kSlideEase1Y}, num::float2{kSlideEase2X, kSlideEase2Y});
+        auto anim = compositor.CreateScalarKeyFrameAnimation();
+        anim.InsertKeyFrame(1.0f, 0.0f, ease);
+        anim.Duration(kSlideDuration);
+        auto batch = compositor.CreateScopedBatch(comp::CompositionBatchTypes::Animation);
+        clip.StartAnimation(L"LeftInset", anim);
+        batch.End();
+        batch.Completed([visual](winrt::Windows::Foundation::IInspectable const&, comp::CompositionBatchCompletedEventArgs const&) {
+            try { visual.Clip(nullptr); } catch (...) {}
+        });
+    } catch (...) {
+    }
+}
+
 // Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
-static void EnableSmoothShellSlide(xaml::UIElement const& el, float enterFromRight = 0.0f) {
+static void EnableSmoothShellSlide(xaml::UIElement const& el) {
     try {
         auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
         if (!visual) return;
@@ -758,10 +781,6 @@ static void EnableSmoothShellSlide(xaml::UIElement const& el, float enterFromRig
 
         auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
         offsetAnim.Target(L"Offset");
-        if (enterFromRight > 0.0f) {
-            offsetAnim.InsertExpressionKeyFrame(
-                0.0f, winrt::hstring(L"this.FinalValue + Vector3(" + std::to_wstring(enterFromRight) + L", 0, 0)"));
-        }
         offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", ease);
         offsetAnim.Duration(kSlideDuration);
 
@@ -1724,12 +1743,16 @@ private:
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
             if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
-                if (auto el = obj.try_as<xaml::UIElement>()) {
-                    TaskbarEdge trayEdge = GetTaskbarEdge();
-                    bool trayVertical = (trayEdge == TaskbarEdge::Left || trayEdge == TaskbarEdge::Right);
-                    SlideOrDefer(el, trayVertical ? 0.0f : kTrayEnterFromRightDip);
-                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_implicitTargets.push_back(winrt::make_weak(el));
+                // Horizontal: the frame itself stays put so the clock group never moves; RevealTrayGrowth uncovers new
+                // tray width from the corner instead. A vertical taskbar has no right corner, so it keeps the plain frame slide.
+                TaskbarEdge trayEdge = GetTaskbarEdge();
+                bool trayVertical = (trayEdge == TaskbarEdge::Left || trayEdge == TaskbarEdge::Right);
+                if (trayVertical) {
+                    if (auto el = obj.try_as<xaml::UIElement>()) {
+                        SlideOrDefer(el);
+                        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                        m_implicitTargets.push_back(winrt::make_weak(el));
+                    }
                 }
             }
             UpdateMergedDockLayout();
@@ -2126,7 +2149,10 @@ private:
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try {
-                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                    auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const& sender, xaml::SizeChangedEventArgs const& args) {
+                        if (auto grid = sender.try_as<xaml::FrameworkElement>()) {
+                            RevealTrayGrowth(grid, args.PreviousSize().Width, args.NewSize().Width);
+                        }
                         UpdateMergedDockLayout();
                     });
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -2347,13 +2373,23 @@ private:
         }
     }
 
+    // Called from the tray grid's SizeChanged. Runs after layout and before the frame renders, so the clip is in place
+    // for the first frame and the new part never flashes at full size.
+    void RevealTrayGrowth(xaml::FrameworkElement const& grid, double before, double after) {
+        if (m_restoring.load() || before < 1.0 || after - before < 1.0) return;
+        TaskbarEdge edge = GetTaskbarEdge();
+        if (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right) return;
+        if ((ReadGlassConfig().trayLayout & TRAY_MERGED) != 0) return;
+        RevealFromCorner(grid, after - before);
+    }
+
     // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
     // would make the dock tumble on every slider tick. So the slide animation is switched on only after layout settles.
-    void SlideOrDefer(xaml::UIElement const& el, float enterFromRight = 0.0f) {
+    void SlideOrDefer(xaml::UIElement const& el) {
         if (m_deferSlide) {
-            m_deferredSlides.push_back({winrt::make_weak(el), enterFromRight});
+            m_deferredSlides.push_back(winrt::make_weak(el));
         } else {
-            EnableSmoothShellSlide(el, enterFromRight);
+            EnableSmoothShellSlide(el);
         }
     }
 
@@ -2511,6 +2547,9 @@ private:
         if (trayGridToClear) {
             try {
                 RunOnObjectThread(trayGridToClear, [trayGridToClear]() {
+                    try {
+                        xaml::Hosting::ElementCompositionPreview::GetElementVisual(trayGridToClear).Clip(nullptr);
+                    } catch (...) {}
                     try {
                         int n = media::VisualTreeHelper::GetChildrenCount(trayGridToClear);
                         for (int i = 0; i < n; ++i) {
@@ -2839,13 +2878,13 @@ private:
             }
         }
         m_deferSlide = false;
-        std::vector<DeferredSlide> deferred;
+        std::vector<winrt::weak_ref<xaml::UIElement>> deferred;
         deferred.swap(m_deferredSlides);
-        for (auto& d : deferred) {
+        for (auto& w : deferred) {
             try {
-                if (auto el = d.el.get()) {
+                if (auto el = w.get()) {
                     el.UpdateLayout();
-                    EnableSmoothShellSlide(el, d.enterFromRight);
+                    EnableSmoothShellSlide(el);
                 }
             } catch (...) {
             }
@@ -3345,11 +3384,7 @@ private:
     bool m_deferSlide = false;
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
-    struct DeferredSlide {
-        winrt::weak_ref<xaml::UIElement> el;
-        float enterFromRight;
-    };
-    std::vector<DeferredSlide> m_deferredSlides;
+    std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
     std::atomic<bool> m_orientationSwitched{false};
     std::atomic<bool> m_forceFullReload{false}; // taskbar edge changed: layout must be rebuilt, not just brushes
     std::thread m_watcher;
