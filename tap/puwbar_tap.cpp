@@ -1720,10 +1720,14 @@ private:
                 m_taskbarFrame = winrt::make_weak(obj);
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
-            if (auto el = obj.try_as<xaml::UIElement>()) {
-                SlideOrDefer(el);
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                m_implicitTargets.push_back(winrt::make_weak(el));
+            // Merged: the dock and tray are placed by render shifts, and an Offset slide on top of them makes the
+            // tray's chevron and icons ride over the last app icons, so no implicit slide there.
+            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
+                if (auto el = obj.try_as<xaml::UIElement>()) {
+                    SlideOrDefer(el);
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_implicitTargets.push_back(winrt::make_weak(el));
+                }
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try { fe.UpdateLayout(); } catch (...) {}
@@ -1739,10 +1743,12 @@ private:
             }
             media::TranslateTransform noShift;
             SaveAndSet(obj, xaml::UIElement::RenderTransformProperty(), noShift);
-            if (auto el = obj.try_as<xaml::UIElement>()) {
-                SlideOrDefer(el);
-                std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                m_implicitTargets.push_back(winrt::make_weak(el));
+            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
+                if (auto el = obj.try_as<xaml::UIElement>()) {
+                    SlideOrDefer(el);
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_implicitTargets.push_back(winrt::make_weak(el));
+                }
             }
             UpdateMergedDockLayout();
             return;
@@ -2124,7 +2130,7 @@ private:
                 }
                 ApplyLayoutProps(obj, type, name, parentType, true);
                 if (auto el = obj.try_as<xaml::UIElement>()) {
-                    SlideOrDefer(el);
+                    if (!merged) SlideOrDefer(el);
                     float shadowZ = vertSeamless ? 0.0f : TaskbarPillShadowZ(style);
                     if (shadowZ > 0.0f) {
                         try {
