@@ -2193,7 +2193,10 @@ private:
             bool enabled = (name == L"NotificationCenterGrid") ? ((surfaces & SURF_NOTIFICATIONS) != 0)
                 : (name == L"CalendarCenterGrid") ? ((surfaces & SURF_CALENDAR) != 0)
                 : ((surfaces & SURF_CONTROL_CENTER) != 0);
-            if (enabled) {
+            if (enabled && name == L"CalendarCenterGrid") {
+                // A glass brush on this grid itself leaves the calendar (days, month arrows) unclickable.
+                InstallGlassUnderlay(obj);
+            } else if (enabled) {
                 SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakePuwGlass(obj));
                 LockGlassBackground(obj, controls::Panel::BackgroundProperty());
                 if (obj.try_as<controls::Grid>()) {
@@ -2351,6 +2354,50 @@ private:
         }
     }
 
+    // Keeps a panel's own fill transparent when the shell's visual states put its native brush back.
+    void LockTransparentBackground(xaml::DependencyObject const& obj) {
+        try {
+            auto token = obj.RegisterPropertyChangedCallback(
+                controls::Panel::BackgroundProperty(),
+                [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
+                    try {
+                        auto cur = sender.GetValue(dp).try_as<media::SolidColorBrush>();
+                        if (!cur || cur.Color().A != 0) {
+                            sender.SetValue(dp, media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+                        }
+                    } catch (...) {
+                    }
+                });
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            m_propCallbacks.push_back({winrt::make_weak(obj), controls::Panel::BackgroundProperty(), token});
+        } catch (...) {
+        }
+    }
+
+    // Glass for a panel whose own Background must stay input-neutral: a hit-test-invisible Border placed behind the
+    // panel's content paints the glass, and the panel itself only keeps a transparent fill.
+    void InstallGlassUnderlay(xaml::DependencyObject const& obj) {
+        auto grid = obj.try_as<controls::Grid>();
+        if (!grid) return;
+        try {
+            SaveAndSet(obj, controls::Panel::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+            LockTransparentBackground(obj);
+            controls::Border under;
+            under.IsHitTestVisible(false);
+            under.CornerRadius(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0});
+            under.BorderBrush(MakePuwBorder());
+            under.BorderThickness(xaml::Thickness{1.0, 1.0, 1.0, 1.0});
+            controls::Grid::SetRowSpan(under, 64);
+            controls::Grid::SetColumnSpan(under, 64);
+            grid.Children().InsertAt(0, under);
+            under.Background(MakePuwGlass(under));
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            m_underlays.push_back({winrt::make_weak(grid), winrt::make_weak(under)});
+        } catch (...) {
+        }
+        SoftenFlyoutShadow(obj);
+    }
+
     // Native shell flyouts cast a deep ThemeShadow (Z ~32-64) that is clipped flat by the flyout
     // host window at the taskbar edge; behind see-through glass that clip reads as a hard cut line.
     // Cap the Z of the nearest shadow-casting ancestor so the shadow stays inside the host window.
@@ -2411,6 +2458,7 @@ private:
         std::vector<SavedAcrylic> acrylics;
         std::vector<SavedProp> items;
         std::vector<SavedTranslation> translations;
+        std::vector<GlassUnderlay> underlays;
         xaml::DependencyObject taskFrameToClear{nullptr};
         xaml::DependencyObject trayFrameToClear{nullptr};
         xaml::FrameworkElement trayGridToClear{nullptr};
@@ -2426,6 +2474,7 @@ private:
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
             translations.swap(m_savedTranslations);
+            underlays.swap(m_underlays);
             callbacks.swap(m_propCallbacks);
             sizeCallbacks.swap(m_sizeCallbacks);
             childVisuals.swap(m_childVisualTargets);
@@ -2464,6 +2513,19 @@ private:
                     auto token = sc.token;
                     RunOnObjectThread(fe, [fe, token]() {
                         fe.SizeChanged(token);
+                    });
+                }
+            } catch (...) {
+            }
+        }
+        for (auto& u : underlays) {
+            try {
+                auto grid = u.grid.get();
+                auto border = u.border.get();
+                if (grid && border) {
+                    RunOnObjectThread(grid, [grid, border]() {
+                        uint32_t index = 0;
+                        if (grid.Children().IndexOf(border, index)) grid.Children().RemoveAt(index);
                     });
                 }
             } catch (...) {
@@ -2894,7 +2956,9 @@ private:
                     } catch (...) {
                     }
                 }
-                snprintf(extra, sizeof(extra), " width=%.1f translation=(%.1f,%.1f) rendertransform=", fe.Width(), tx, ty);
+                int hit = -1;
+                if (auto el2 = node.try_as<xaml::UIElement>()) hit = el2.IsHitTestVisible() ? 1 : 0;
+                snprintf(extra, sizeof(extra), " hit=%d width=%.1f translation=(%.1f,%.1f) rendertransform=", hit, fe.Width(), tx, ty);
                 line += extra;
                 line += rt;
             }
@@ -3198,6 +3262,11 @@ private:
     std::vector<winrt::weak_ref<xaml::UIElement>> m_implicitTargets;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_childVisualTargets;
     std::vector<SavedTranslation> m_savedTranslations;
+    struct GlassUnderlay {
+        winrt::weak_ref<controls::Grid> grid;
+        winrt::weak_ref<controls::Border> border;
+    };
+    std::vector<GlassUnderlay> m_underlays;
     winrt::weak_ref<xaml::DependencyObject> m_taskbarFrame;
     winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
     winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
