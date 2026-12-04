@@ -55,14 +55,17 @@ const DEFAULT_POPUP_TINT: u32 = 35;
 const DEFAULT_TASKBAR_BLUR: u32 = 6;
 const DEFAULT_POPUP_BLUR: u32 = 12;
 
-const SURF_START_MENU: u32 = 1 << 0;
-const SURF_CONTROL_CENTER: u32 = 1 << 1;
+pub(crate) const SURF_START_MENU: u32 = 1 << 0;
+pub(crate) const SURF_CONTROL_CENTER: u32 = 1 << 1;
 const SURF_NOTIFICATIONS: u32 = 1 << 2;
 const SURF_CALENDAR: u32 = 1 << 3;
 const SURF_JUMP_LIST: u32 = 1 << 4;
 const SURF_TOOLTIP: u32 = 1 << 5;
 const SURF_THUMBNAIL: u32 = 1 << 6;
-const SURF_ALL: u32 = 0x7F;
+const SURF_SEARCH: u32 = 1 << 7;
+const SURF_ALL: u32 = 0xFF;
+/// Marks registry masks written by v1.0.19+, so pre-existing masks inherit `SURF_SEARCH` from `SURF_START_MENU` once.
+const SURF_HAS_SEARCH: u32 = 1 << 8;
 const TASK_NAME: &str = "PuwBar";
 const STOP_EVENT_NAME: &str = "Local\\PuwBar.StopEvent";
 const READY_EVENT_NAME: &str = "Local\\PuwBar.TapReady";
@@ -267,7 +270,13 @@ unsafe fn save_reg_dword(value_name: &str, val: u32) {
 }
 
 unsafe fn read_surfaces_mask() -> u32 {
-    read_reg_dword(SURFACES_VALUE, SURF_ALL) & SURF_ALL
+    let raw = read_reg_dword(SURFACES_VALUE, SURF_ALL | SURF_HAS_SEARCH);
+    if raw & SURF_HAS_SEARCH == 0 {
+        let search = if raw & SURF_START_MENU != 0 { SURF_SEARCH } else { 0 };
+        (raw & 0x7F) | search
+    } else {
+        raw & SURF_ALL
+    }
 }
 
 unsafe fn read_taskbar_style() -> TaskbarStyle {
@@ -319,7 +328,7 @@ unsafe fn sync_current_glass_cfg() {
 
 unsafe fn save_surfaces_mask(mask: u32) {
     let clean = mask & SURF_ALL;
-    save_reg_dword(SURFACES_VALUE, clean);
+    save_reg_dword(SURFACES_VALUE, clean | SURF_HAS_SEARCH);
     sync_current_glass_cfg();
 }
 
@@ -378,8 +387,9 @@ pub(crate) struct Prefs {
     pub english: bool,
 }
 
-pub(crate) const SURFACE_BITS: [u32; 7] = [
+pub(crate) const SURFACE_BITS: [u32; 8] = [
     SURF_START_MENU,
+    SURF_SEARCH,
     SURF_CONTROL_CENTER,
     SURF_NOTIFICATIONS,
     SURF_CALENDAR,
@@ -1307,13 +1317,14 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(4), TaskbarStyle::Clear);
         assert_eq!(TaskbarStyle::from_u32(5), TaskbarStyle::Windows11);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "7f:0:0:20:35:6:12:0:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "ff:0:0:20:35:6:12:0:0");
         assert_eq!(
             format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50, 0, 20, 1, 2),
             "09:1:1:0:50:0:20:1:2"
         );
+        assert_eq!(format_glass_cfg(SURF_SEARCH, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "80:0:0:20:35:6:12:0:0");
         assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1), "00:2:2:100:100:30:30:2:1");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9), "7f:3:2:100:100:30:30:3:2");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0), "7f:5:0:20:35:6:12:0:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9), "ff:3:2:100:100:30:30:3:2");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0), "ff:5:0:20:35:6:12:0:0");
     }
 }

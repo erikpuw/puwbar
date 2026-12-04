@@ -60,7 +60,8 @@ static constexpr uint32_t SURF_CALENDAR       = 1u << 3;
 static constexpr uint32_t SURF_JUMP_LIST      = 1u << 4;
 static constexpr uint32_t SURF_TOOLTIP        = 1u << 5;
 static constexpr uint32_t SURF_THUMBNAIL      = 1u << 6;
-static constexpr uint32_t SURF_ALL            = 0x7Fu;
+static constexpr uint32_t SURF_SEARCH         = 1u << 7;
+static constexpr uint32_t SURF_ALL            = 0xFFu;
 
 static constexpr int STYLE_FROSTED_GLASS = 0; // Default frosted glass
 static constexpr int STYLE_CRYSTAL_CLEAR = 1; // Transparent glass with glossy reflection
@@ -2285,7 +2286,7 @@ private:
         // 5g. Search (SearchHost.exe): frosted glass on AppBorder & AccentAppBorder
         if ((name == L"AppBorder" || name == L"AccentAppBorder")
             && GetModuleHandleW(L"SearchHost.exe") != nullptr) {
-            if ((ReadGlassConfig().surfaces & SURF_START_MENU) != 0 && obj.try_as<controls::Border>()) {
+            if ((ReadGlassConfig().surfaces & SURF_SEARCH) != 0 && obj.try_as<controls::Border>()) {
                 SaveAndSet(obj, controls::Border::BackgroundProperty(), MakePuwGlass(obj));
                 LockGlassBackground(obj, controls::Border::BackgroundProperty());
                 SaveAndSet(obj, controls::Border::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));

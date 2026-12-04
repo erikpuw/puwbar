@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 776.0, 712.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 776.0, 761.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -922,9 +922,10 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
     card(p, big, Act::Nav(1));
     let (vi, en, _, _) = STYLES[(style as usize).min(STYLES.len() - 1)];
     let on_count = tap::SURFACE_BITS.iter().filter(|b| surfaces & **b != 0).count();
+    let total = tap::SURFACE_BITS.len();
     p.text((big.0 + 18.0, big.1 + 12.0, big.2 - 36.0, 18.0), p.t("Giao diện", "Look"), 12.0, false, MUTED, 0);
     p.text((big.0 + 18.0, big.1 + 34.0, big.2 - 36.0, 32.0), if p.en { en } else { vi }, 20.0, true, TEXT, 0);
-    let status = if p.en { format!("{on_count} of 7 glass surfaces on") } else { format!("{on_count} trên 7 khu vực kính đang bật") };
+    let status = if p.en { format!("{on_count} of {total} glass surfaces on") } else { format!("{on_count} trên {total} khu vực kính đang bật") };
     p.text((big.0 + 18.0, big.1 + 74.0, big.2 - 36.0, 22.0), &status, 12.0, false, ACCENT, 0);
 
     let sx = CX + big_w + 12.0;
@@ -932,7 +933,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
     let c1 = (sx, 128.0, sw, 50.0);
     card(p, c1, Act::Nav(2));
     p.text((c1.0 + 16.0, c1.1 + 5.0, sw - 24.0, 18.0), p.t("Khu vực kính", "Glass surfaces"), 11.0, false, MUTED, 0);
-    let val = if p.en { format!("{on_count} of 7") } else { format!("{on_count} trên 7") };
+    let val = if p.en { format!("{on_count} of {total}") } else { format!("{on_count} trên {total}") };
     p.text((c1.0 + 16.0, c1.1 + 23.0, sw - 24.0, 22.0), &val, 13.5, true, TEXT, 0);
     let c2 = (sx, 190.0, sw, 50.0);
     card(p, c2, Act::Nav(3));
@@ -945,8 +946,8 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
     p.stroke(group, 14.0, LINE, 1.0);
     let rows = [
         (p.t("Khởi động cùng Windows", "Start with Windows"), Act::Autostart, autostart),
-        (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURFACE_BITS[0]), surfaces & tap::SURFACE_BITS[0] != 0),
-        (p.t("Kính cho Control Center", "Glass for Control Center"), Act::Surface(tap::SURFACE_BITS[1]), surfaces & tap::SURFACE_BITS[1] != 0),
+        (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0),
+        (p.t("Kính cho Control Center", "Glass for Control Center"), Act::Surface(tap::SURF_CONTROL_CENTER), surfaces & tap::SURF_CONTROL_CENTER != 0),
     ];
     for (i, (label, act, on)) in rows.into_iter().enumerate() {
         let r = (group.0, group.1 + i as f32 * 46.0, group.2, 46.0);
@@ -1132,6 +1133,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
     p.text((CX + 4.0, 332.0, CW, 20.0), p.t("Cửa sổ hệ thống", "System windows"), 12.0, false, MUTED, 0);
     let names = [
         "Start Menu",
+        p.t("Tìm kiếm", "Search"),
         "Control Center",
         p.t("Thông báo", "Notifications"),
         p.t("Lịch", "Calendar"),
