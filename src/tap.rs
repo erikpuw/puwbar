@@ -70,11 +70,12 @@ const RELOAD_EVENT_NAME: &str = "Local\\PuwBar.ReloadEvent";
 const RESTORED_EVENT_NAME: &str = "Local\\PuwBar.RestoredEvent";
 /// How long exit waits for Explorer's tap to finish putting the native taskbar back.
 const RESTORE_WAIT_MS: u32 = 2000;
-/// UWP flyout hosts that get the tap (Start, Quick Settings, Notifications/Calendar, Jump Lists).
-const AUXILIARY_HOSTS: [&str; 3] = [
+/// UWP flyout hosts that get the tap (Start, Search, Quick Settings, Notifications/Calendar, Jump Lists).
+const AUXILIARY_HOSTS: [&str; 4] = [
     "ShellExperienceHost.exe",
     "ShellHost.exe",
     "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

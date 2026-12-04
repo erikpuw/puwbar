@@ -764,11 +764,12 @@ static void EnableSmoothShellSlide(xaml::UIElement const& el) {
     }
 }
 
-// Quick Settings, Notifications/Calendar and Start live in their own UWP host processes, not in Explorer.
+// Quick Settings, Notifications/Calendar, Start and Search live in their own UWP host processes, not in Explorer.
 static bool IsAuxiliaryHostProcess() {
     return GetModuleHandleW(L"ShellExperienceHost.exe") != nullptr
         || GetModuleHandleW(L"ShellHost.exe") != nullptr
-        || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr;
+        || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr
+        || GetModuleHandleW(L"SearchHost.exe") != nullptr;
 }
 
 class PuwBarTap : public IObjectWithSite, public IVisualTreeServiceCallback2 {
@@ -990,6 +991,8 @@ private:
             || name == L"SystemItemsAcrylic"
             || name == L"JumpListAcrylic"
             || name == L"AcrylicBorder"
+            || name == L"AppBorder"
+            || name == L"AccentAppBorder"
             || name == L"RunningIndicator"
             || name == L"IconPanel"
             || name == L"LeftOverflowButtonDivider"
@@ -2238,6 +2241,21 @@ private:
         // 5f. Start Menu: frosted glass on AcrylicBorder (keeps native two-tone AcrylicOverlay intact)
         if (name == L"AcrylicBorder" && GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr) {
             if ((ReadGlassConfig().surfaces & SURF_START_MENU) != 0) {
+                SaveAndSet(obj, controls::Border::BackgroundProperty(), MakePuwGlass(obj));
+                LockGlassBackground(obj, controls::Border::BackgroundProperty());
+                SaveAndSet(obj, controls::Border::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
+                SaveAndSet(obj, controls::Border::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+                SaveAndSet(obj, controls::Border::BorderBrushProperty(), MakePuwBorder());
+                SaveAndSet(obj, controls::Border::BorderThicknessProperty(), winrt::box_value(xaml::Thickness{1.0, 1.0, 1.0, 1.0}));
+                SoftenFlyoutShadow(obj);
+            }
+            return;
+        }
+
+        // 5g. Search (SearchHost.exe): frosted glass on AppBorder & AccentAppBorder
+        if ((name == L"AppBorder" || name == L"AccentAppBorder")
+            && GetModuleHandleW(L"SearchHost.exe") != nullptr) {
+            if ((ReadGlassConfig().surfaces & SURF_START_MENU) != 0 && obj.try_as<controls::Border>()) {
                 SaveAndSet(obj, controls::Border::BackgroundProperty(), MakePuwGlass(obj));
                 LockGlassBackground(obj, controls::Border::BackgroundProperty());
                 SaveAndSet(obj, controls::Border::BackgroundSizingProperty(), winrt::box_value(controls::BackgroundSizing::InnerBorderEdge));
