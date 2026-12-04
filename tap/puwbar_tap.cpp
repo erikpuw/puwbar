@@ -990,7 +990,7 @@ private:
             || type == L"Windows.UI.Xaml.Controls.FlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.MenuFlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.ToolTip"
-            || name == L"HeaderToggleSwitch"
+            || name == L"SwitchAreaGrid"
             || name == L"NotificationCenterGrid"
             || name == L"CalendarCenterGrid"
             || name == L"ControlCenterRegion"
@@ -2225,16 +2225,29 @@ private:
             return;
         }
 
-        if (name == L"HeaderToggleSwitch" && GetModuleHandleW(L"ShellHost.exe") != nullptr) {
+        if (name == L"SwitchAreaGrid" && GetModuleHandleW(L"ShellHost.exe") != nullptr) {
             if ((ReadGlassConfig().surfaces & SURF_CONTROL_CENTER) != 0) {
-                SaveAndSet(obj, xaml::FrameworkElement::MinWidthProperty(), winrt::box_value(0.0));
-                SaveAndSet(obj, xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Right));
-                if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
-                    try {
-                        fe.InvalidateMeasure();
-                        fe.UpdateLayout();
-                    } catch (...) {}
-                }
+                try {
+                    auto parent = media::VisualTreeHelper::GetParent(obj);
+                    if (parent) {
+                        bool inHeaderToggle = false;
+                        xaml::DependencyObject cur = parent;
+                        for (int d = 0; cur && d < 4; ++d) {
+                            if (auto fe = cur.try_as<xaml::FrameworkElement>(); fe && fe.Name() == L"HeaderToggleSwitch") {
+                                inHeaderToggle = true;
+                                break;
+                            }
+                            cur = media::VisualTreeHelper::GetParent(cur);
+                        }
+                        if (inHeaderToggle) {
+                            SaveAndSet(parent, xaml::FrameworkElement::MinWidthProperty(), winrt::box_value(0.0));
+                            if (auto pfe = parent.try_as<xaml::FrameworkElement>()) {
+                                pfe.InvalidateMeasure();
+                                pfe.UpdateLayout();
+                            }
+                        }
+                    }
+                } catch (...) {}
             }
             return;
         }
@@ -2453,6 +2466,17 @@ private:
     void InstallGlassUnderlay(xaml::DependencyObject const& obj) {
         auto grid = obj.try_as<controls::Grid>();
         if (!grid) return;
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            void* gridAbi = winrt::get_abi(grid);
+            for (auto const& u : m_underlays) {
+                if (auto existing = u.grid.get()) {
+                    if (winrt::get_abi(existing) == gridAbi && u.border.get()) {
+                        return;
+                    }
+                }
+            }
+        }
         try {
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
             SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
