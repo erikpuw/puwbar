@@ -990,7 +990,7 @@ private:
             || type == L"Windows.UI.Xaml.Controls.FlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.MenuFlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.ToolTip"
-            || type == L"Windows.UI.Xaml.Controls.ToggleSwitch"
+            || name == L"HeaderToggleSwitch"
             || name == L"NotificationCenterGrid"
             || name == L"CalendarCenterGrid"
             || name == L"ControlCenterRegion"
@@ -2225,23 +2225,15 @@ private:
             return;
         }
 
-        if (type == L"Windows.UI.Xaml.Controls.ToggleSwitch"
-            && GetModuleHandleW(L"ShellHost.exe") != nullptr) {
+        if (name == L"HeaderToggleSwitch" && GetModuleHandleW(L"ShellHost.exe") != nullptr) {
             if ((ReadGlassConfig().surfaces & SURF_CONTROL_CENTER) != 0) {
-                if (auto ts = obj.try_as<controls::ToggleSwitch>()) {
-                    auto isEmpty = [](winrt::Windows::Foundation::IInspectable const& c) {
-                        if (!c) return true;
-                        if (auto pv = c.try_as<winrt::Windows::Foundation::IPropertyValue>()) {
-                            if (pv.Type() == winrt::Windows::Foundation::PropertyType::String) {
-                                return pv.GetString().empty();
-                            }
-                        }
-                        return false;
-                    };
-                    if (isEmpty(ts.OnContent()) && isEmpty(ts.OffContent())) {
-                        SaveAndSet(obj, xaml::FrameworkElement::MinWidthProperty(), winrt::box_value(0.0));
-                        try { ts.InvalidateMeasure(); } catch (...) {}
-                    }
+                SaveAndSet(obj, xaml::FrameworkElement::MinWidthProperty(), winrt::box_value(0.0));
+                SaveAndSet(obj, xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Right));
+                if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
+                    try {
+                        fe.InvalidateMeasure();
+                        fe.UpdateLayout();
+                    } catch (...) {}
                 }
             }
             return;
