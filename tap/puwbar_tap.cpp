@@ -2199,8 +2199,9 @@ private:
             bool enabled = (name == L"NotificationCenterGrid") ? ((surfaces & SURF_NOTIFICATIONS) != 0)
                 : (name == L"CalendarCenterGrid") ? ((surfaces & SURF_CALENDAR) != 0)
                 : ((surfaces & SURF_CONTROL_CENTER) != 0);
-            if (enabled && name == L"CalendarCenterGrid") {
-                // A glass brush on this grid itself leaves the calendar (days, month arrows) unclickable.
+            if (enabled && (name == L"CalendarCenterGrid" || name == L"ControlCenterRegion")) {
+                // A glass brush directly on these grids interferes with child hit-testing (Calendar)
+                // or initial L2 subpage ToggleSwitch layout (Control Center Wi-Fi / Bluetooth).
                 InstallGlassUnderlay(obj);
             } else if (enabled) {
                 SaveAndSet(obj, controls::Panel::BackgroundProperty(), MakePuwGlass(obj));
