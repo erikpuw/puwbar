@@ -878,6 +878,7 @@ public:
 
             std::wstring parentType;
             bool inMainTaskbarBackground = false;
+            bool hasDispatcher = false;
             IXamlDiagnostics* diag = nullptr;
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -887,6 +888,11 @@ public:
                     parentType = it->second.type;
                 }
                 inMainTaskbarBackground = HasAncestorNameLocked(relation.Parent, L"BackgroundControl");
+                hasDispatcher = (m_dispatcher != nullptr);
+                std::wstring effectiveParentPreview = inMainTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
+                if (!IsInteresting(meta.type, meta.name, effectiveParentPreview) && hasDispatcher) {
+                    return S_OK;
+                }
                 diag = m_diag;
                 if (diag) diag->AddRef();
             }
@@ -983,6 +989,7 @@ private:
             || type == L"Windows.UI.Xaml.Controls.FlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.MenuFlyoutPresenter"
             || type == L"Windows.UI.Xaml.Controls.ToolTip"
+            || type == L"Windows.UI.Xaml.Controls.ToggleSwitch"
             || name == L"NotificationCenterGrid"
             || name == L"CalendarCenterGrid"
             || name == L"ControlCenterRegion"
@@ -2217,6 +2224,28 @@ private:
             return;
         }
 
+        if (type == L"Windows.UI.Xaml.Controls.ToggleSwitch"
+            && GetModuleHandleW(L"ShellHost.exe") != nullptr) {
+            if ((ReadGlassConfig().surfaces & SURF_CONTROL_CENTER) != 0) {
+                if (auto ts = obj.try_as<controls::ToggleSwitch>()) {
+                    auto isEmpty = [](winrt::Windows::Foundation::IInspectable const& c) {
+                        if (!c) return true;
+                        if (auto pv = c.try_as<winrt::Windows::Foundation::IPropertyValue>()) {
+                            if (pv.Type() == winrt::Windows::Foundation::PropertyType::String) {
+                                return pv.GetString().empty();
+                            }
+                        }
+                        return false;
+                    };
+                    if (isEmpty(ts.OnContent()) && isEmpty(ts.OffContent())) {
+                        SaveAndSet(obj, xaml::FrameworkElement::MinWidthProperty(), winrt::box_value(0.0));
+                        try { ts.InvalidateMeasure(); } catch (...) {}
+                    }
+                }
+            }
+            return;
+        }
+
         // 5e. Taskbar Jump Lists: use PuwGlassBrush (never falls back to opaque fbA=255 on focus loss/slide-down)
         //     on JumpListRestyledAcrylic, and make stacked inner acrylic borders transparent so 24%/45%/62% matches exactly.
         if (name == L"JumpListRestyledAcrylic") {
@@ -2433,9 +2462,12 @@ private:
         if (!grid) return;
         try {
             SaveAndSet(obj, controls::Panel::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+            SaveAndSet(obj, controls::Grid::CornerRadiusProperty(), winrt::box_value(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0}));
+            SaveAndSet(obj, controls::Grid::BorderThicknessProperty(), winrt::box_value(xaml::Thickness{0.0, 0.0, 0.0, 0.0}));
             LockTransparentBackground(obj);
             controls::Border under;
             under.IsHitTestVisible(false);
+            under.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
             under.CornerRadius(xaml::CornerRadius{12.0, 12.0, 12.0, 12.0});
             under.BorderBrush(MakePuwBorder());
             under.BorderThickness(xaml::Thickness{1.0, 1.0, 1.0, 1.0});
