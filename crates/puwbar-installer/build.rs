@@ -36,7 +36,9 @@ fn main() {
     let profile = env::var("PROFILE").unwrap_or_else(|_| "release".into());
     let target_root = env::var("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| workspace_root.join("target"));
+        .ok()
+        .or_else(|| out_dir.ancestors().nth(4).map(PathBuf::from))
+        .unwrap_or_else(|| workspace_root.join("target"));
     let primary = target_root.join(&profile).join("puwbar.exe");
     let fallback_release = target_root.join("release").join("puwbar.exe");
     let fallback_debug = target_root.join("debug").join("puwbar.exe");

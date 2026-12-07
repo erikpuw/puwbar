@@ -10,16 +10,23 @@ try {
         throw "Could not read version from Cargo.toml"
     }
 
-    $targetRoot = Join-Path $repoRoot "target"
+    $targetRoot = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+    if ([string]::IsNullOrWhiteSpace($targetRoot)) {
+        $targetRoot = Join-Path $repoRoot "target"
+    }
+    $distBuildDir = $null
+    $usedDistBuild = $false
     $defaultReleaseExe = Join-Path $targetRoot "release\puwbar.exe"
     if (Test-Path $defaultReleaseExe) {
         try {
             $fs = [System.IO.File]::Open($defaultReleaseExe, 'Open', 'ReadWrite', 'None')
             $fs.Close()
         } catch {
-            $targetRoot = Join-Path $repoRoot "target\dist-build"
-            $env:CARGO_TARGET_DIR = $targetRoot
-            Write-Host "Note: target\release\puwbar.exe is currently running; building in target\dist-build..." -ForegroundColor Yellow
+            $distBuildDir = Join-Path $targetRoot "dist-build"
+            $targetRoot = $distBuildDir
+            $env:CARGO_TARGET_DIR = $distBuildDir
+            $usedDistBuild = $true
+            Write-Host "Note: puwbar.exe is currently running; building in $distBuildDir..." -ForegroundColor Yellow
         }
     }
 
@@ -42,5 +49,11 @@ try {
     $sizeMb = [math]::Round((Get-Item $setupDst).Length / 1MB, 2)
     Write-Host "Done: $setupDst ($sizeMb MB)" -ForegroundColor Green
 } finally {
+    if ($usedDistBuild) {
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        if ($distBuildDir -and (Test-Path $distBuildDir)) {
+            Remove-Item -Recurse -Force $distBuildDir -ErrorAction SilentlyContinue
+        }
+    }
     Pop-Location
 }
