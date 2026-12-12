@@ -794,7 +794,7 @@ const STYLES: [(&str, &str, &str, &str); 7] = [
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
     ("Trong suốt hoàn toàn", "Fully transparent", "Taskbar gốc Windows, bỏ nền và viền.", "Native Windows taskbar, no fill or border."),
     ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
-    ("Liquid Glass", "Liquid Glass", "Kính lỏng của PUW Notch: nền khúc xạ ở viền, màu rực.", "PUW Notch glass: backdrop bends at the rim, vivid colour."),
+    ("Liquid Glass", "Liquid Glass", "Kính lỏng, nền khúc xạ ở viền.", "Liquid glass, the backdrop bends at the rim."),
 ];
 
 /// Segoe Fluent Icons glyphs for the five pages.
