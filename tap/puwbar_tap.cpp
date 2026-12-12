@@ -622,6 +622,10 @@ static bool g_liquidDdaExcluded = false;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 
+static std::mutex g_liquidViewMutex;
+static HANDLE g_liquidMap = nullptr;
+static LiquidShared* g_liquidView = nullptr;
+
 static void SetTaskbarDdaExcluded(bool on) {
     if (on == g_liquidDdaExcluded) return;
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -635,18 +639,38 @@ static void SetTaskbarDdaExcluded(bool on) {
     if (set(tray, &d)) g_liquidDdaExcluded = on;
 }
 
-static LiquidShared* LiquidView() {
-    static LiquidShared* view = nullptr;
-    if (view) return view;
+// Caller holds g_liquidViewMutex. Keeps the section handle open alongside the view so the kernel name
+// survives puwbar.exe restarts; otherwise a restarted host creates a fresh empty section while the tap
+// keeps writing into the orphaned one.
+static LiquidShared* LiquidViewLocked() {
+    if (g_liquidView) return g_liquidView;
     HANDLE map = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, L"Local\\PuwBar.LiquidPills");
     if (!map) return nullptr;
-    view = static_cast<LiquidShared*>(MapViewOfFile(map, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(LiquidShared)));
-    CloseHandle(map); // the view keeps the section alive
-    return view;
+    auto* view = static_cast<LiquidShared*>(MapViewOfFile(map, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(LiquidShared)));
+    if (!view) {
+        CloseHandle(map);
+        return nullptr;
+    }
+    g_liquidMap = map;
+    g_liquidView = view;
+    return g_liquidView;
+}
+
+static void CloseLiquidView() {
+    std::lock_guard<std::mutex> lock(g_liquidViewMutex);
+    if (g_liquidView) {
+        UnmapViewOfFile(g_liquidView);
+        g_liquidView = nullptr;
+    }
+    if (g_liquidMap) {
+        CloseHandle(g_liquidMap);
+        g_liquidMap = nullptr;
+    }
 }
 
 static void WriteLiquidShared(std::vector<LiquidPillRect> const& rects) {
-    LiquidShared* view = LiquidView();
+    std::lock_guard<std::mutex> lock(g_liquidViewMutex);
+    LiquidShared* view = LiquidViewLocked();
     if (!view) return;
     InterlockedIncrement(&view->seq);
     view->count = static_cast<uint32_t>(rects.size());
@@ -784,6 +808,7 @@ static void ClearLiquidPills() {
     g_liquidTimer = nullptr;
     SetTaskbarDdaExcluded(false);
     if (had) WriteLiquidShared({});
+    CloseLiquidView();
 }
 
 static double PillRadius(int style) {
