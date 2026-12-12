@@ -169,14 +169,14 @@ float shadowAlpha(float2 p) {
 
 // The left and right walls carry a soft shadow that clings to the glass and lifts it off the backdrop.
 float edgeShadow(float2 p, float sdf) {
-    if (sdf <= -0.5 || sdf > 4.0 * scale) {
+    if (sdf <= -0.5 || sdf > 2.0 * scale) {
         return 0.0;
     }
     float e = 0.75 * scale;
     float2 g = float2(sdAll(p + float2(e, 0.0)) - sdAll(p - float2(e, 0.0)), sdAll(p + float2(0.0, e)) - sdAll(p - float2(0.0, e)));
     float side = smoothstep(0.3, 1.0, abs(g.x) / max(length(g), 1e-4));
-    float t = 1.0 - saturate(max(sdf, 0.0) / (3.5 * scale));
-    return t * t * 0.32 * side;
+    float t = 1.0 - saturate(max(sdf, 0.0) / (1.5 * scale));
+    return t * t * 0.3 * side;
 }
 
 float4 glass_px(VSOut inp) {
@@ -220,7 +220,7 @@ float4 glass_px(VSOut inp) {
 
     // Inside the left and right walls the glass darkens a little toward the edge, continuing the clinging shadow.
     float side_wall = smoothstep(0.55, 0.95, abs(nrm.x));
-    col *= 1.0 - 0.16 * side_wall * smoothstep(-2.5 * scale, 0.0, sdf);
+    col *= 1.0 - 0.12 * side_wall * smoothstep(-1.2 * scale, 0.0, sdf);
 
     // Top and bottom: a thin, soft white line tinted by the colours behind it.
     float fresnel = smoothstep(-0.8 * scale, 0.0, sdf) * (1.0 - smoothstep(0.0, 0.5 * scale, sdf));
