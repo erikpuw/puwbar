@@ -6,7 +6,6 @@
 #include <dwmapi.h>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
-#include <d2d1effects_2.h>
 #include <windows.graphics.effects.interop.h>
 
 #ifdef GetCurrentTime
@@ -70,7 +69,6 @@ static constexpr int STYLE_ICON_REFLECT  = 2; // Completely borderless/transpare
 static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim, no shadow
 static constexpr int STYLE_CLEAR         = 4; // Fully transparent pills: no fill, no blur, no rim, no shadow, no reflection
 static constexpr int STYLE_WIN11         = 5; // Native Windows 11 Acrylic color, soft rounded pill (no transparent glass)
-static constexpr int STYLE_LIQUID_GLASS  = 6; // PUW Notch Liquid Glass: saturated blur, sharp rim band, backdrop rim line
 
 static constexpr int THEME_SYSTEM = 0; // Follow Windows Light/Dark mode
 static constexpr int THEME_LIGHT  = 1; // Subtle dark veil on light glass
@@ -169,7 +167,7 @@ static GlassConfig ReadGlassConfig() {
         int parsedStyle = static_cast<int>(strtol(p + 1, &p, 10));
         if (parsedStyle == STYLE_CRYSTAL_CLEAR || parsedStyle == STYLE_ICON_REFLECT
             || parsedStyle == STYLE_FLAT_FROSTED || parsedStyle == STYLE_CLEAR
-            || parsedStyle == STYLE_WIN11 || parsedStyle == STYLE_LIQUID_GLASS) {
+            || parsedStyle == STYLE_WIN11) {
             cfg.style = parsedStyle;
         } else {
             cfg.style = STYLE_FROSTED_GLASS;
@@ -386,109 +384,6 @@ struct CompositeEffect : winrt::implements<CompositeEffect, ge::IGraphicsEffect,
     }
 };
 
-// Recolours by a 5x4 matrix; Liquid Glass uses it as a saturation boost (D2D1 Saturation stops at 1.0).
-struct ColorMatrixEffect : winrt::implements<ColorMatrixEffect, ge::IGraphicsEffect, ge::IGraphicsEffectSource, ge_interop::IGraphicsEffectD2D1Interop> {
-    winrt::hstring m_name{L"ColorMatrix"};
-    ge::IGraphicsEffectSource m_source{nullptr};
-    float m_matrix[20]{};
-
-    // Rec.709 luma-preserving saturation, the same formula as the PUW Notch shader's saturateColor.
-    static winrt::com_ptr<ColorMatrixEffect> Saturation(ge::IGraphicsEffectSource const& source, float s) {
-        auto fx = winrt::make_self<ColorMatrixEffect>();
-        fx->m_source = source;
-        constexpr float kLuma[3] = {0.2126f, 0.7152f, 0.0722f};
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                fx->m_matrix[i * 4 + j] = kLuma[i] * (1.0f - s) + (i == j ? s : 0.0f);
-            }
-        }
-        fx->m_matrix[3 * 4 + 3] = 1.0f;
-        return fx;
-    }
-
-    winrt::hstring Name() const { return m_name; }
-    void Name(winrt::hstring const& v) { m_name = v; }
-
-    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
-        if (!id) return E_POINTER;
-        *id = CLSID_D2D1ColorMatrix;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ge_interop::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
-        return E_INVALIDARG;
-    }
-    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 3;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, ABI::Windows::Foundation::IPropertyValue** value) noexcept override {
-        if (!value) return E_POINTER;
-        try {
-            winrt::Windows::Foundation::IInspectable boxed{nullptr};
-            if (index == D2D1_COLORMATRIX_PROP_COLOR_MATRIX) {
-                boxed = winrt::Windows::Foundation::PropertyValue::CreateSingleArray(m_matrix);
-            } else if (index == D2D1_COLORMATRIX_PROP_ALPHA_MODE) {
-                boxed = winrt::box_value(static_cast<uint32_t>(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED));
-            } else if (index == D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT) {
-                boxed = winrt::box_value(true);
-            } else {
-                return E_INVALIDARG;
-            }
-            return winrt::get_unknown(boxed)->QueryInterface(IID_PPV_ARGS(value));
-        } catch (...) {
-            return E_FAIL;
-        }
-    }
-    HRESULT STDMETHODCALLTYPE GetSource(UINT index, ge_interop::IGraphicsEffectSource** source) noexcept override {
-        if (!source || index != 0 || !m_source) return E_INVALIDARG;
-        return winrt::get_unknown(m_source)->QueryInterface(IID_PPV_ARGS(source));
-    }
-    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 1;
-        return S_OK;
-    }
-};
-
-// Keeps source 0 where the mask (source 1) has alpha.
-struct AlphaMaskEffect : winrt::implements<AlphaMaskEffect, ge::IGraphicsEffect, ge::IGraphicsEffectSource, ge_interop::IGraphicsEffectD2D1Interop> {
-    winrt::hstring m_name{L"AlphaMask"};
-    ge::IGraphicsEffectSource m_source{nullptr};
-    ge::IGraphicsEffectSource m_mask{nullptr};
-
-    winrt::hstring Name() const { return m_name; }
-    void Name(winrt::hstring const& v) { m_name = v; }
-
-    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
-        if (!id) return E_POINTER;
-        *id = CLSID_D2D1AlphaMask;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, ge_interop::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override {
-        return E_INVALIDARG;
-    }
-    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 0;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetProperty(UINT, ABI::Windows::Foundation::IPropertyValue**) noexcept override {
-        return E_INVALIDARG;
-    }
-    HRESULT STDMETHODCALLTYPE GetSource(UINT index, ge_interop::IGraphicsEffectSource** source) noexcept override {
-        if (!source) return E_POINTER;
-        auto const& s = (index == 0) ? m_source : (index == 1 ? m_mask : ge::IGraphicsEffectSource{nullptr});
-        if (!s) return E_INVALIDARG;
-        return winrt::get_unknown(s)->QueryInterface(IID_PPV_ARGS(source));
-    }
-    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
-        if (!count) return E_POINTER;
-        *count = 2;
-        return S_OK;
-    }
-};
-
 // Used when the composition brush cannot be built at all.
 static winrt::Windows::UI::Color FallbackGlassColor() {
     return winrt::Windows::UI::Color{110, 16, 20, 30};
@@ -497,39 +392,8 @@ static winrt::Windows::UI::Color FallbackGlassColor() {
 // What sits on top of the blurred backdrop + dark veil:
 //   Plain: popup glass (blur 12 + popup dark veil),
 //   Lit:   Frosted pill (blur 6 + taskbar dark veil + surface sheen),
-//   Smoke: Flat Frosted pill (blur 6 + taskbar dark veil, flat rim),
-//   Liquid: Liquid Glass pill (saturated blur, sharp backdrop band along the top and bottom rims, edge shading).
-enum class GlassLook { Plain, Lit, Smoke, Liquid };
-
-// Liquid Glass, after the PUW Notch shader: the backdrop is saturated x1.42, and near the top and bottom rims the
-// frosted blur gives way to the sharp backdrop (the meniscus where the glass thins). The side walls keep no sharp
-// band, as the notch lights only its top and bottom edges.
-static constexpr float kLiquidSaturation = 1.42f;
-struct LiquidStop {
-    double offset;
-    uint8_t alpha;
-    uint8_t rgb;
-};
-// Alpha of the sharp backdrop over the frosted one, top to bottom.
-static constexpr LiquidStop kLiquidSharpBand[] = {
-    {0.00, 230, 255},
-    {0.10, 120, 255},
-    {0.30, 0, 255},
-    {0.70, 0, 255},
-    {0.90, 120, 255},
-    {1.00, 230, 255},
-};
-// Light over the glass: a soft halo under each rim, ~7% shade toward the edges (the notch's inner darkening,
-// heavier at the bottom), the clear core untouched.
-static constexpr LiquidStop kLiquidLight[] = {
-    {0.00, 44, 255},
-    {0.10, 14, 255},
-    {0.22, 10, 0},
-    {0.50, 0, 0},
-    {0.78, 14, 0},
-    {0.92, 18, 0},
-    {1.00, 30, 255},
-};
+//   Smoke: Flat Frosted pill (blur 6 + taskbar dark veil, flat rim).
+enum class GlassLook { Plain, Lit, Smoke };
 
 // Surface lighting shared by Crystal Clear (as its whole background) and the Frosted pill (as a layer
 // over the blurred backdrop), so both read as the same glass slab: a soft sheen right under the top
@@ -573,59 +437,8 @@ struct PuwGlassBrush : media::XamlCompositionBrushBaseT<PuwGlassBrush> {
         return g;
     }
 
-    comp::CompositionLinearGradientBrush MakeVertical(LiquidStop const* stops, size_t n) const {
-        auto g = m_compositor.CreateLinearGradientBrush();
-        g.StartPoint(num::float2{0.5f, 0.0f});
-        g.EndPoint(num::float2{0.5f, 1.0f});
-        for (size_t i = 0; i < n; ++i) {
-            g.ColorStops().Append(m_compositor.CreateColorGradientStop(
-                static_cast<float>(stops[i].offset), winrt::Windows::UI::Color{stops[i].alpha, stops[i].rgb, stops[i].rgb, stops[i].rgb}));
-        }
-        return g;
-    }
-
-    // Graph: saturate(blur) -> + sharp rim band (saturate(backdrop) masked) -> [dark veil] -> liquid light.
-    comp::CompositionEffectBrush BuildLiquidBrush() const {
-        ge::IGraphicsEffectSource backdrop = comp::CompositionEffectSourceParameter(L"Backdrop");
-        auto blur = winrt::make_self<GaussianBlurEffect>();
-        blur->m_source = backdrop;
-        blur->m_blur = m_blurAmount;
-        auto frosted = ColorMatrixEffect::Saturation(blur.as<ge::IGraphicsEffectSource>(), kLiquidSaturation);
-        frosted->m_name = L"Frosted";
-        auto sharp = ColorMatrixEffect::Saturation(backdrop, kLiquidSaturation);
-        sharp->m_name = L"Sharp";
-        auto band = winrt::make_self<AlphaMaskEffect>();
-        band->m_source = sharp.as<ge::IGraphicsEffectSource>();
-        band->m_mask = comp::CompositionEffectSourceParameter(L"Band");
-        auto rim = winrt::make_self<CompositeEffect>();
-        rim->m_name = L"RimComp";
-        rim->m_src0 = frosted.as<ge::IGraphicsEffectSource>();
-        rim->m_src1 = band.as<ge::IGraphicsEffectSource>();
-        ge::IGraphicsEffectSource root = rim.as<ge::IGraphicsEffectSource>();
-
-        if (m_darkAlpha > 0.004f) {
-            auto veil = winrt::make_self<CompositeEffect>();
-            veil->m_name = L"Veil";
-            veil->m_src0 = root;
-            veil->m_src1 = winrt::make_self<ColorTintEffect>(m_darkAlpha).as<ge::IGraphicsEffectSource>();
-            root = veil.as<ge::IGraphicsEffectSource>();
-        }
-        auto light = winrt::make_self<CompositeEffect>();
-        light->m_name = L"LightComp";
-        light->m_src0 = root;
-        light->m_src1 = comp::CompositionEffectSourceParameter(L"Light");
-        root = light.as<ge::IGraphicsEffectSource>();
-
-        auto effectBrush = m_compositor.CreateEffectFactory(root.as<ge::IGraphicsEffect>()).CreateBrush();
-        effectBrush.SetSourceParameter(L"Backdrop", m_compositor.CreateBackdropBrush());
-        effectBrush.SetSourceParameter(L"Band", MakeVertical(kLiquidSharpBand, std::size(kLiquidSharpBand)));
-        effectBrush.SetSourceParameter(L"Light", MakeVertical(kLiquidLight, std::size(kLiquidLight)));
-        return effectBrush;
-    }
-
     // Graph: blur -> [neutral dark veil] -> [surface sheen].
     comp::CompositionEffectBrush BuildBrush() const {
-        if (m_look == GlassLook::Liquid) return BuildLiquidBrush();
         auto blur = winrt::make_self<GaussianBlurEffect>();
         blur->m_source = comp::CompositionEffectSourceParameter(L"Backdrop");
         blur->m_blur = m_blurAmount;
@@ -794,9 +607,6 @@ static media::Brush MakeTaskbarPillBackground(
     if (style == STYLE_FLAT_FROSTED) {
         return MakePuwGlass(obj, GlassLook::Smoke);
     }
-    if (style == STYLE_LIQUID_GLASS) {
-        return MakePuwGlass(obj, GlassLook::Liquid);
-    }
     // Frosted pill: the shared light blur (the macOS dock glass stays quite see-through) plus the
     // shared surface lighting so it reads as a lit glass slab.
     return MakePuwGlass(obj, GlassLook::Lit);
@@ -822,27 +632,6 @@ static media::LinearGradientBrush MakeHairlineCatchRim() {
     return rim;
 }
 
-static media::LinearGradientBrush MakeLiquidRim() {
-    // The notch's rim line: bright on the top and bottom edges, the side walls a thin shadow instead of light.
-    media::LinearGradientBrush rim;
-    rim.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
-    rim.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
-
-    auto addStop = [&](double offset, uint8_t a, uint8_t rgb) {
-        media::GradientStop stop;
-        stop.Offset(offset);
-        stop.Color(winrt::Windows::UI::Color{a, rgb, rgb, rgb});
-        rim.GradientStops().Append(stop);
-    };
-    addStop(0.00, 190, 255); // ~75% top rim line
-    addStop(0.10, 40, 255);  // fades into the rounded corners
-    addStop(0.30, 46, 0);    // ~18% side shadow
-    addStop(0.70, 46, 0);
-    addStop(0.90, 34, 255);
-    addStop(1.00, 140, 255); // ~55% bottom rim line
-    return rim;
-}
-
 static media::Brush MakeTaskbarPillBorder(int style) {
     if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
@@ -854,9 +643,6 @@ static media::Brush MakeTaskbarPillBorder(int style) {
     }
     if (style == STYLE_FLAT_FROSTED) {
         return MakeHairlineCatchRim();
-    }
-    if (style == STYLE_LIQUID_GLASS) {
-        return MakeLiquidRim();
     }
     return MakeGlassSlabRim(style == STYLE_CRYSTAL_CLEAR ? 1.0f : 0.6f);
 }
