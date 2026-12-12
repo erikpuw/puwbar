@@ -160,24 +160,13 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
-// Subtle soft shadow tucked underneath so the glass floats cleanly without a dark outline around the rim.
-float dropShadow(float2 p) {
-    float d = sdAll(p - float2(0.0, 2.0 * scale));
-    if (d <= -0.5 || d > 3.5 * scale) {
-        return 0.0;
-    }
-    float t = 1.0 - saturate(max(d, 0.0) / (3.5 * scale));
-    return t * t * 0.09;
-}
-
 float4 glass_px(VSOut inp) {
     float2 p = inp.uv * canvas_size;
     float sdf = sdAll(p);
     float mask = saturate(0.5 - sdf);
-    float outside = dropShadow(p);
 
     if (mask <= 0.0001) {
-        return float4(0.0, 0.0, 0.0, outside);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
 
     float eps = max(0.75 * scale, 0.75);
@@ -219,7 +208,7 @@ float4 glass_px(VSOut inp) {
     col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
     col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
 
-    return float4(col * mask, mask) + float4(0.0, 0.0, 0.0, outside) * (1.0 - mask);
+    return float4(col * mask, mask);
 }
 
 float4 ps_main(VSOut inp) : SV_TARGET {
