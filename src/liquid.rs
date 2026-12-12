@@ -167,15 +167,16 @@ float shadowAlpha(float2 p) {
     return t * t * 0.16;
 }
 
+// The left and right walls carry a soft shadow that clings to the glass and lifts it off the backdrop.
 float edgeShadow(float2 p, float sdf) {
-    if (sdf <= -0.5 || sdf > 3.0 * scale) {
+    if (sdf <= -0.5 || sdf > 4.0 * scale) {
         return 0.0;
     }
     float e = 0.75 * scale;
     float2 g = float2(sdAll(p + float2(e, 0.0)) - sdAll(p - float2(e, 0.0)), sdAll(p + float2(0.0, e)) - sdAll(p - float2(0.0, e)));
     float side = smoothstep(0.3, 1.0, abs(g.x) / max(length(g), 1e-4));
-    float t = 1.0 - saturate(max(sdf, 0.0) / (2.0 * scale));
-    return t * t * 0.22 * side;
+    float t = 1.0 - saturate(max(sdf, 0.0) / (3.5 * scale));
+    return t * t * 0.32 * side;
 }
 
 float4 glass_px(VSOut inp) {
@@ -217,14 +218,19 @@ float4 glass_px(VSOut inp) {
     float inner = smoothstep(-16.0 * scale, 0.0, sdf);
     col *= 1.0 - 0.07 * inner * inner * (0.55 + 0.45 * lit_bottom);
 
-    float fresnel = smoothstep(-1.0 * scale, 0.0, sdf) * (1.0 - smoothstep(0.0, 0.6 * scale, sdf));
+    // Inside the left and right walls the glass darkens a little toward the edge, continuing the clinging shadow.
+    float side_wall = smoothstep(0.55, 0.95, abs(nrm.x));
+    col *= 1.0 - 0.16 * side_wall * smoothstep(-2.5 * scale, 0.0, sdf);
+
+    // Top and bottom: a thin, soft white line tinted by the colours behind it.
+    float fresnel = smoothstep(-0.8 * scale, 0.0, sdf) * (1.0 - smoothstep(0.0, 0.5 * scale, sdf));
     float3 rim_src = frostAt(p + nrm * 3.0 * scale);
     float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
-    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.6), 0.35);
-    float rim_on = smoothstep(0.15, 0.6, abs(nrm.y));
-    float halo = smoothstep(-3.5 * scale, 0.0, sdf);
-    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.12 + 0.1 * rim_lum) * rim_on);
-    col = lerp(col, rim_col, fresnel * (0.6 + 0.25 * rim_lum) * rim_on);
+    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.7), 0.5);
+    float rim_on = smoothstep(0.3, 0.75, abs(nrm.y));
+    float halo = smoothstep(-2.0 * scale, 0.0, sdf);
+    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.05 + 0.05 * rim_lum) * rim_on);
+    col = lerp(col, rim_col, fresnel * (0.32 + 0.2 * rim_lum) * rim_on);
 
     return float4(col * mask, mask) + float4(0.0, 0.0, 0.0, outside) * (1.0 - mask);
 }
