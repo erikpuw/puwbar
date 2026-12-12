@@ -216,14 +216,15 @@ float4 glass_px(VSOut inp) {
     col *= 1.0 - 0.12 * side_wall * smoothstep(-1.2 * scale, 0.0, sdf);
 
     // Top and bottom: a thin, soft white line tinted by the colours behind it.
-    float fresnel = smoothstep(-0.8 * scale, 0.0, sdf) * (1.0 - smoothstep(0.0, 0.5 * scale, sdf));
+    // Peak sits at -0.5 * scale (the outermost opaque pixel inside an integer-snapped pill).
+    float fresnel = smoothstep(-1.6 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.2 * scale, 0.5 * scale, sdf));
     float3 rim_src = frostAt(p + nrm * 3.0 * scale);
     float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
-    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.7), 0.5);
+    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.7), 0.38);
     float rim_on = smoothstep(0.3, 0.75, abs(nrm.y));
-    float halo = smoothstep(-2.0 * scale, 0.0, sdf);
-    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.05 + 0.05 * rim_lum) * rim_on);
-    col = lerp(col, rim_col, fresnel * (0.32 + 0.2 * rim_lum) * rim_on);
+    float halo = smoothstep(-2.8 * scale, -0.5 * scale, sdf);
+    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.08 + 0.08 * rim_lum) * rim_on);
+    col = lerp(col, rim_col, fresnel * (0.48 + 0.28 * rim_lum) * rim_on);
 
     return float4(col * mask, mask) + float4(0.0, 0.0, 0.0, outside) * (1.0 - mask);
 }
