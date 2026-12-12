@@ -7,7 +7,7 @@ members = [
 
 [package]
 name = "puwbar"
-version = "1.0.19"
+version = "1.0.20"
 edition = "2021"
 description = "Floating frosted glass taskbar styler for Windows 11"
 publish = false
@@ -28,3 +28,4 @@ lto = true
 codegen-units = 1
 opt-level = "s"
 strip = true
+debug = "line-tables-only"
