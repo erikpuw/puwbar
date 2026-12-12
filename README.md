@@ -68,7 +68,7 @@ Chọn trong bảng cài đặt (bấm chuột trái vào icon ở khay).
 
 **Windows 11**: nền màu Windows 11 gốc (tự theo chế độ Sáng/Tối của hệ thống), bo góc mềm 8px, không trong suốt.
 
-**Liquid Glass**: kính lỏng. Gần viền, nền phía sau bị uốn cong như nhìn qua thấu kính, tách màu nhẹ kiểu lăng kính và rõ nét hơn phần giữa. Màu nền được tăng độ rực. Đường viền mảnh lấy độ sáng theo màu nền, kèm một bóng đổ ngắn. Vẫn chỉnh được độ tối, độ mờ và chế độ màu. Kính do `puwbar.exe` vẽ trong một cửa sổ nằm ngay dưới taskbar, nên chỉ có trên taskbar của màn hình chính. Taskbar và lớp kính này không xuất hiện trong các phần mềm ghi màn hình bằng Desktop Duplication (như OBS ở chế độ Display Capture).
+**Liquid Glass**: kính lỏng. Gần viền, nền phía sau bị uốn cong như nhìn qua thấu kính, tách màu nhẹ kiểu lăng kính và rõ nét hơn phần giữa. Màu nền được tăng độ rực. Viền trên và dưới là một đường trắng mảnh ăn màu theo nền, hai cạnh bên có bóng mờ mỏng bám sát. Vẫn chỉnh được độ tối, độ mờ và chế độ màu. Kính do `puwbar.exe` vẽ trong một cửa sổ nằm ngay dưới taskbar, nên chỉ có trên taskbar của màn hình chính. Taskbar và lớp kính này không xuất hiện trong các phần mềm ghi màn hình bằng Desktop Duplication (như OBS ở chế độ Display Capture).
 
 ## Cài đặt và dùng
 

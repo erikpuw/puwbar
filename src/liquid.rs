@@ -5,7 +5,7 @@
 //! of the taskbar's size right under the taskbar, captures what lies behind it with Desktop Duplication (the tap keeps
 //! the taskbar out of it, and this window excludes itself) and renders the glass: refraction that bends the backdrop
 //! near the rim, a slight RGB prism, the sharp backdrop showing through at the rim, a saturation lift, a rim line lit
-//! by the backdrop's own colour and a soft shadow.
+//! by the backdrop's own colour and a thin shadow clinging to the side walls.
 
 use std::sync::atomic::{fence, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -160,13 +160,6 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
-// The bar leaves only a few pixels around each pill, so the drop shadow stays short and close.
-float shadowAlpha(float2 p) {
-    float sh_d = sdAll(p - float2(0.0, 1.5 * scale));
-    float t = saturate(1.0 - max(sh_d, 0.0) / (6.0 * scale));
-    return t * t * 0.16;
-}
-
 // The left and right walls carry a soft shadow that clings to the glass and lifts it off the backdrop.
 float edgeShadow(float2 p, float sdf) {
     if (sdf <= -0.5 || sdf > 2.0 * scale) {
@@ -183,7 +176,7 @@ float4 glass_px(VSOut inp) {
     float2 p = inp.uv * canvas_size;
     float sdf = sdAll(p);
     float mask = saturate(0.5 - sdf);
-    float outside = max(shadowAlpha(p), edgeShadow(p, sdf));
+    float outside = edgeShadow(p, sdf);
 
     if (mask <= 0.0001) {
         return float4(0.0, 0.0, 0.0, outside);
