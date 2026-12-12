@@ -204,7 +204,7 @@ float4 glass_px(VSOut inp) {
 
     col = saturateColor(col, 1.35);
     // Soft luminous glass body lift so the pill floats cleanly instead of looking flat and muddy.
-    float glass_lift = 0.08 * (1.0 - saturate(tint_alpha));
+    float glass_lift = 0.035 * (1.0 - saturate(tint_alpha));
     col = lerp(col, float3(1.0, 1.0, 1.0), glass_lift);
     col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
 
@@ -212,12 +212,12 @@ float4 glass_px(VSOut inp) {
     float fresnel = smoothstep(-2.0 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.15 * scale, 0.5 * scale, sdf));
     float3 rim_src = frostAt(p + nrm * 3.0 * scale);
     float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
-    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.6), 0.22);
+    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
     float top_bias = smoothstep(0.2, -0.85, nrm.y);
     float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, abs(nrm.y)));
     float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
-    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.12 + 0.08 * top_bias + 0.06 * rim_lum) * rim_on);
-    col = lerp(col, rim_col, fresnel * (0.42 + 0.16 * top_bias + 0.18 * rim_lum) * rim_on);
+    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
+    col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
 
     return float4(col * mask, mask) + float4(0.0, 0.0, 0.0, outside) * (1.0 - mask);
 }
