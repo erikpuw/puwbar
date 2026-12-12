@@ -277,10 +277,14 @@ impl Bridge {
     /// A consistent copy of what the tap last wrote (seqlock: the tap makes `seq` odd while it writes).
     fn read(&self) -> Option<Shared> {
         let seq = unsafe { &*(self.view as *const AtomicI32) };
-        for _ in 0..64 {
+        for attempt in 0..128 {
             let before = seq.load(Ordering::Acquire);
             if before & 1 != 0 {
-                std::hint::spin_loop();
+                if attempt % 16 == 15 {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
                 continue;
             }
             let copy = unsafe { std::ptr::read_volatile(self.view) };
@@ -647,7 +651,8 @@ impl Overlay {
         }
         let under_tray = GetWindow(tray, GW_HWNDNEXT).ok() == Some(self.hwnd);
         if !self.shown || rc != self.placed || !under_tray {
-            SetWindowPos(self.hwnd, Some(tray), rc.left, rc.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+            let flags = if self.shown { SWP_NOACTIVATE } else { SWP_NOACTIVATE | SWP_SHOWWINDOW };
+            SetWindowPos(self.hwnd, Some(tray), rc.left, rc.top, w, h, flags)?;
             self.placed = rc;
             self.shown = true;
         }
@@ -915,16 +920,28 @@ unsafe fn run(bridge: Bridge) {
     let mut broken_until: Option<Instant> = None;
     let mut glides: Vec<Glide> = Vec::new();
     let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32)> = None;
+    let mut last_shared: Option<Shared> = None;
+    let mut hide_since: Option<Instant> = None;
     loop {
         pump();
-        let shared = bridge.read();
+        if let Some(s) = bridge.read() {
+            last_shared = Some(s);
+        }
         let tray = FindWindowW(w!("Shell_TrayWnd"), None).ok();
         let mut rc = RECT::default();
-        let live = match (shared, tray) {
+        let live = match (last_shared, tray) {
             (Some(s), Some(t)) => s.count > 0 && IsWindowVisible(t).as_bool() && GetWindowRect(t, &mut rc).is_ok() && !fullscreen_over(t),
             _ => false,
         };
-        let (Some(shared), Some(tray), true) = (shared, tray, live) else {
+        let (Some(shared), Some(tray), true) = (last_shared, tray, live) else {
+            if overlay.as_ref().is_some_and(|o| o.shown) {
+                let start = *hide_since.get_or_insert_with(Instant::now);
+                if start.elapsed() < Duration::from_millis(120) {
+                    let _ = WaitForSingleObject(bridge.changed, 25);
+                    continue;
+                }
+            }
+            hide_since = None;
             if let Some(o) = overlay.as_mut() {
                 o.hide();
             }
@@ -933,6 +950,7 @@ unsafe fn run(bridge: Bridge) {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         };
+        hide_since = None;
         if overlay.is_none() && broken_until.is_none_or(|t| Instant::now() >= t) {
             match Overlay::new() {
                 Ok(o) => overlay = Some(o),
