@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 776.0, 761.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 876.0, 761.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -787,13 +787,14 @@ unsafe fn icon_pixels() -> Option<(Vec<u8>, u32, u32)> {
     Some((px, SIZE as u32, SIZE as u32))
 }
 
-const STYLES: [(&str, &str, &str, &str); 6] = [
+const STYLES: [(&str, &str, &str, &str); 7] = [
     ("Kính mờ", "Frosted glass", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
     ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
     ("Không viền", "Borderless", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
     ("Trong suốt hoàn toàn", "Fully transparent", "Taskbar gốc Windows, bỏ nền và viền.", "Native Windows taskbar, no fill or border."),
     ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
+    ("Liquid Glass", "Liquid Glass", "Kính lỏng như PUW Notch: màu nền rực, viền trên dưới trong và sáng.", "PUW Notch glass: vivid backdrop, clear bright top and bottom rims."),
 ];
 
 /// Segoe Fluent Icons glyphs for the five pages.
@@ -1047,11 +1048,11 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         p.hit(r, act);
     }
 
-    let theme_enabled = style == 0 || style == 3 || style == 5;
-    let sliders_enabled = style == 0 || style == 3;
+    let theme_enabled = matches!(style, 0 | 3 | 5 | 6);
+    let sliders_enabled = matches!(style, 0 | 3 | 6);
     glass_effects_section(
         p,
-        434.0,
+        534.0,
         theme,
         Act::TaskbarTheme,
         theme_enabled,
@@ -1062,8 +1063,8 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         sliders_enabled,
     );
 
-    p.text((CX + 4.0, 642.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
-    let tr = (CX, 666.0, CW, 96.0);
+    p.text((CX + 4.0, 742.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
+    let tr = (CX, 766.0, CW, 96.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
     let tray_rows = [
@@ -1101,6 +1102,13 @@ unsafe fn pill_art(p: &Pen, pill: R, style: usize, n: usize) {
         5 => {
             p.fill(pill, pill.3 * 0.44, 0xE6222226);
             p.stroke(pill, pill.3 * 0.44, 0x33FFFFFF, 0.9);
+        }
+        6 => {
+            p.fill(pill, pill.3 * 0.36, 0x2EFFFFFF);
+            p.stroke(pill, pill.3 * 0.36, 0x40000000, 1.0);
+            let r = pill.3 * 0.36;
+            p.line((pill.0 + r, pill.1 + 0.5), (pill.0 + pill.2 - r, pill.1 + 0.5), 0xD9FFFFFF, 1.0);
+            p.line((pill.0 + r, pill.1 + pill.3 - 0.5), (pill.0 + pill.2 - r, pill.1 + pill.3 - 0.5), 0x99FFFFFF, 1.0);
         }
         _ => {}
     }

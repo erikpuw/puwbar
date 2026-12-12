@@ -19,7 +19,7 @@
 
 | Tính năng | Làm gì |
 |---|---|
-| **Kính mờ thật** | Làm mờ nền phía sau theo thời gian thực, viền kính bắt sáng, bóng đổ nhẹ và bo góc. Có sáu kiểu giao diện để chọn, chỉnh trực tiếp độ tối kính, độ mờ kính và chế độ màu (Hệ thống, Sáng, Tối). |
+| **Kính mờ thật** | Làm mờ nền phía sau theo thời gian thực, viền kính bắt sáng, bóng đổ nhẹ và bo góc. Có bảy kiểu giao diện để chọn, chỉnh trực tiếp độ tối kính, độ mờ kính và chế độ màu (Hệ thống, Sáng, Tối). |
 | **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền một khối với taskbar ở giữa màn hình hoặc chia System Tray thành từng ô riêng (có thể bật riêng hoặc kết hợp cả hai). |
 | **Giữ nguyên bản gốc** | Không ẩn hay thay thế Explorer. Giữ đủ animation tray (RunCat 365, UniKey), menu chuột phải gốc, lưới icon overflow, Start menu và xem trước cửa sổ. |
 | **Đủ 4 cạnh & Left/Center** | Tự xoay bố cục theo thời gian thực khi đổi vị trí taskbar (**Bottom / Top / Left / Right**) hoặc căn lề (**Left / Center**) trong Windows Settings. |
@@ -67,6 +67,8 @@ Chọn trong bảng cài đặt (bấm chuột trái vào icon ở khay).
 ![Kiểu Trong suốt hoàn toàn](assets/screenshots/style-clear.png)
 
 **Windows 11**: nền màu Windows 11 gốc (tự theo chế độ Sáng/Tối của hệ thống), bo góc mềm 8px, không trong suốt.
+
+**Liquid Glass**: lấy theo kính của PUW Notch. Nền phía sau được tăng độ rực màu, sát mép trên và mép dưới thì kính trong dần để thấy rõ nền, có một đường sáng mảnh ở hai mép đó và bóng mờ dọc hai cạnh bên. Vẫn chỉnh được độ tối, độ mờ và chế độ màu.
 
 ## Cài đặt và dùng
 

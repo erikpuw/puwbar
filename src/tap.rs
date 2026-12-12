@@ -153,6 +153,7 @@ enum TaskbarStyle {
     FlatFrosted = 3,
     Clear = 4,
     Windows11 = 5,
+    LiquidGlass = 6,
 }
 
 impl TaskbarStyle {
@@ -163,6 +164,7 @@ impl TaskbarStyle {
             3 => Self::FlatFrosted,
             4 => Self::Clear,
             5 => Self::Windows11,
+            6 => Self::LiquidGlass,
             _ => Self::FrostedGlass,
         }
     }
@@ -1316,6 +1318,7 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(3), TaskbarStyle::FlatFrosted);
         assert_eq!(TaskbarStyle::from_u32(4), TaskbarStyle::Clear);
         assert_eq!(TaskbarStyle::from_u32(5), TaskbarStyle::Windows11);
+        assert_eq!(TaskbarStyle::from_u32(6), TaskbarStyle::LiquidGlass);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "ff:0:0:20:35:6:12:0:0");
         assert_eq!(
@@ -1326,5 +1329,6 @@ mod tests {
         assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1), "00:2:2:100:100:30:30:2:1");
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9), "ff:3:2:100:100:30:30:3:2");
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0), "ff:5:0:20:35:6:12:0:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::LiquidGlass, 0, 20, 35, 6, 12, 0, 0), "ff:6:0:20:35:6:12:0:0");
     }
 }
