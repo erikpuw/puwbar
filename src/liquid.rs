@@ -160,14 +160,14 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
-// Soft ambient lift shadow, biased slightly downward so the glass floats without hard side brackets.
+// Subtle soft shadow tucked underneath so the glass floats cleanly without a dark outline around the rim.
 float dropShadow(float2 p) {
-    float d = sdAll(p - float2(0.0, 1.0 * scale));
-    if (d <= -0.5 || d > 3.0 * scale) {
+    float d = sdAll(p - float2(0.0, 2.0 * scale));
+    if (d <= -0.5 || d > 3.5 * scale) {
         return 0.0;
     }
-    float t = 1.0 - saturate(max(d, 0.0) / (3.0 * scale));
-    return t * t * 0.16;
+    float t = 1.0 - saturate(max(d, 0.0) / (3.5 * scale));
+    return t * t * 0.09;
 }
 
 float4 glass_px(VSOut inp) {
@@ -192,34 +192,32 @@ float4 glass_px(VSOut inp) {
     float height = sqrt(max(0.0, 1.0 - (1.0 - meniscus) * (1.0 - meniscus)));
     float rim_f = 1.0 - height;
     float bend = pow(rim_f, 1.85);
-    float2 q = p - nrm * bend * 24.0 * scale;
+    float2 q = p - nrm * bend * 22.0 * scale;
 
     float2 prism = nrm * 1.5 * scale * smoothstep(-2.0 * scale, 0.0, sdf);
-    float sharp_mix = pow(rim_f, 0.8);
+    float sharp_mix = pow(rim_f, 1.5) * 0.45;
     float3 col = float3(
         lerp(frostAt(q + prism).r, clearAt(q + prism).r, sharp_mix),
         lerp(frostAt(q).g, clearAt(q).g, sharp_mix),
         lerp(frostAt(q - prism).b, clearAt(q - prism).b, sharp_mix)
     );
 
-    col = saturateColor(col, 1.42);
+    col = saturateColor(col, 1.35);
+    // Soft luminous glass body lift so the pill floats cleanly instead of looking flat and muddy.
+    float glass_lift = 0.08 * (1.0 - saturate(tint_alpha));
+    col = lerp(col, float3(1.0, 1.0, 1.0), glass_lift);
     col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
 
-    float lit_bottom = smoothstep(0.25, 0.9, nrm.y);
-    float inner = smoothstep(-16.0 * scale, 0.0, sdf);
-    col *= 1.0 - 0.07 * inner * inner * (0.55 + 0.45 * lit_bottom);
-
-    // Top and bottom: a thin, soft white line tinted by the colours behind it.
-    // Peak sits at -0.5 * scale (the outermost opaque pixel inside an integer-snapped pill).
-    float fresnel = smoothstep(-1.6 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.2 * scale, 0.5 * scale, sdf));
+    // Continuous soft glass rim + inner specular glow: brightest on top, gentle bounce on bottom, fading smoothly along the sides.
+    float fresnel = smoothstep(-2.0 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.15 * scale, 0.5 * scale, sdf));
     float3 rim_src = frostAt(p + nrm * 3.0 * scale);
     float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
-    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.7), 0.38);
+    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.6), 0.22);
     float top_bias = smoothstep(0.2, -0.85, nrm.y);
-    float rim_on = lerp(0.28, lerp(0.82, 1.0, top_bias), smoothstep(0.15, 0.85, abs(nrm.y)));
-    float halo = smoothstep(-2.8 * scale, -0.5 * scale, sdf);
-    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.08 + 0.08 * rim_lum) * rim_on);
-    col = lerp(col, rim_col, fresnel * (0.48 + 0.28 * rim_lum) * rim_on);
+    float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, abs(nrm.y)));
+    float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
+    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.12 + 0.08 * top_bias + 0.06 * rim_lum) * rim_on);
+    col = lerp(col, rim_col, fresnel * (0.42 + 0.16 * top_bias + 0.18 * rim_lum) * rim_on);
 
     return float4(col * mask, mask) + float4(0.0, 0.0, 0.0, outside) * (1.0 - mask);
 }
