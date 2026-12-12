@@ -153,6 +153,7 @@ enum TaskbarStyle {
     FlatFrosted = 3,
     Clear = 4,
     Windows11 = 5,
+    LiquidGlass = 6,
 }
 
 impl TaskbarStyle {
@@ -163,6 +164,7 @@ impl TaskbarStyle {
             3 => Self::FlatFrosted,
             4 => Self::Clear,
             5 => Self::Windows11,
+            6 => Self::LiquidGlass,
             _ => Self::FrostedGlass,
         }
     }
@@ -1203,6 +1205,8 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
 
         // Sync persisted enabled surfaces, taskbar style, theme & tint for Explorer and AppContainer hosts.
         sync_current_glass_cfg();
+        // Liquid Glass shader: idle until the tap publishes pills, so it is started whatever the style.
+        crate::liquid::spawn();
 
         // Boost priority during initial attach so PuwBar styles Explorer as soon as XAML initializes.
         let proc = GetCurrentProcess();
@@ -1316,6 +1320,7 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(3), TaskbarStyle::FlatFrosted);
         assert_eq!(TaskbarStyle::from_u32(4), TaskbarStyle::Clear);
         assert_eq!(TaskbarStyle::from_u32(5), TaskbarStyle::Windows11);
+        assert_eq!(TaskbarStyle::from_u32(6), TaskbarStyle::LiquidGlass);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "ff:0:0:20:35:6:12:0:0");
         assert_eq!(

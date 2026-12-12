@@ -19,7 +19,7 @@
 
 | Feature | What it does |
 |---|---|
-| **Real frosted glass** | Real-time blur of whatever is behind the bar, a glass rim that catches the light, soft shadows, and rounded corners. Six styles to choose from, with direct sliders for glass darkness, blur, and tone (System, Light, Dark). |
+| **Real frosted glass** | Real-time blur of whatever is behind the bar, a glass rim that catches the light, soft shadows, and rounded corners. Seven styles to choose from, with direct sliders for glass darkness, blur, and tone (System, Light, Dark). |
 | **Merge & split System Tray** | Optionally merge the System Tray into one continuous bar with the taskbar, or split System Tray groups into separate tiles (either toggle works alone or together). |
 | **Native behavior intact** | Never hides or replaces Explorer. Keeps live tray animations (RunCat 365, UniKey), native right-click menus, the overflow icon grid, Start menu, and window previews. |
 | **All 4 edges & Left/Center** | Adapts live when switching taskbar position (**Bottom / Top / Left / Right**) or alignment (**Left / Center**) in Windows Settings. |
@@ -67,6 +67,8 @@ Pick one in the settings window (left-click the tray icon).
 ![Fully transparent style](assets/screenshots/style-clear.png)
 
 **Windows 11**: uses the native Windows 11 color (following your Windows Light/Dark mode), soft 8px corners, and no see-through glass.
+
+**Liquid Glass**: the same shader as PUW Notch. Near the rim the backdrop bends as if seen through a lens, splits slightly into colours like a prism and turns sharper than the middle. The backdrop gets a saturation lift, the thin rim line takes its brightness from the colours behind it, and a short shadow sits underneath. Darkness, blur and tone sliders still apply. `puwbar.exe` draws this glass in a window right under the taskbar, so it only shows on the main monitor's taskbar. The taskbar and this glass are left out of recorders that use Desktop Duplication (such as OBS Display Capture).
 
 ## Install & usage
 

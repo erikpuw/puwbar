@@ -69,6 +69,7 @@ static constexpr int STYLE_ICON_REFLECT  = 2; // Completely borderless/transpare
 static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim, no shadow
 static constexpr int STYLE_CLEAR         = 4; // Fully transparent pills: no fill, no blur, no rim, no shadow, no reflection
 static constexpr int STYLE_WIN11         = 5; // Native Windows 11 Acrylic color, soft rounded pill (no transparent glass)
+static constexpr int STYLE_LIQUID_GLASS  = 6; // Clear pills; puwbar.exe draws the PUW Notch Liquid Glass shader under them
 
 static constexpr int THEME_SYSTEM = 0; // Follow Windows Light/Dark mode
 static constexpr int THEME_LIGHT  = 1; // Subtle dark veil on light glass
@@ -167,7 +168,7 @@ static GlassConfig ReadGlassConfig() {
         int parsedStyle = static_cast<int>(strtol(p + 1, &p, 10));
         if (parsedStyle == STYLE_CRYSTAL_CLEAR || parsedStyle == STYLE_ICON_REFLECT
             || parsedStyle == STYLE_FLAT_FROSTED || parsedStyle == STYLE_CLEAR
-            || parsedStyle == STYLE_WIN11) {
+            || parsedStyle == STYLE_WIN11 || parsedStyle == STYLE_LIQUID_GLASS) {
             cfg.style = parsedStyle;
         } else {
             cfg.style = STYLE_FROSTED_GLASS;
@@ -587,6 +588,204 @@ static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = 
     return ac;
 }
 
+// ---- Liquid Glass bridge -------------------------------------------------------------------------------------------
+// Composition brushes cannot bend the backdrop, so in Liquid Glass the pills stay clear and puwbar.exe draws the glass
+// with the PUW Notch shader in a window right under the taskbar. The tap hands it each pill's rectangle (pixels,
+// relative to the taskbar window) through shared memory, and keeps the taskbar out of Desktop Duplication so the
+// shader samples what lies behind the bar rather than its icons. Layout matches puwbar's `liquid::Shared`.
+static constexpr uint32_t kLiquidMaxPills = 16;
+struct LiquidPillRect {
+    float x, y, w, h, r;
+    bool operator==(LiquidPillRect const& o) const {
+        return x == o.x && y == o.y && w == o.w && h == o.h && r == o.r;
+    }
+};
+struct LiquidShared {
+    volatile LONG seq; // odd while the tap writes
+    uint32_t count;
+    float tint;        // dark veil alpha, as the frosted pill's
+    float blur;        // Gaussian sigma in pixels
+    LiquidPillRect pills[kLiquidMaxPills];
+};
+
+static std::mutex g_liquidMutex;
+struct LiquidPill {
+    winrt::weak_ref<xaml::FrameworkElement> el;
+    winrt::event_token layoutToken{};
+};
+static std::vector<LiquidPill> g_liquidPills;
+static std::vector<LiquidPillRect> g_liquidLast;
+static float g_liquidTint = 0.0f;
+static float g_liquidBlur = 6.0f;
+static bool g_liquidPublishedParams = false;
+static bool g_liquidDdaExcluded = false;
+static xaml::DispatcherTimer g_liquidTimer{nullptr};
+static winrt::event_token g_liquidTickToken{};
+
+static void SetTaskbarDdaExcluded(bool on) {
+    if (on == g_liquidDdaExcluded) return;
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!tray) return;
+    struct Data { DWORD attr; PVOID data; SIZE_T size; };
+    using SetFn = BOOL(WINAPI*)(HWND, Data*);
+    static SetFn set = reinterpret_cast<SetFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!set) return;
+    BOOL flag = on ? TRUE : FALSE;
+    Data d{24 /* WCA_EXCLUDED_FROM_DDA */, &flag, sizeof(flag)};
+    if (set(tray, &d)) g_liquidDdaExcluded = on;
+}
+
+static LiquidShared* LiquidView() {
+    static LiquidShared* view = nullptr;
+    if (view) return view;
+    HANDLE map = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, L"Local\\PuwBar.LiquidPills");
+    if (!map) return nullptr;
+    view = static_cast<LiquidShared*>(MapViewOfFile(map, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(LiquidShared)));
+    CloseHandle(map); // the view keeps the section alive
+    return view;
+}
+
+static void WriteLiquidShared(std::vector<LiquidPillRect> const& rects) {
+    LiquidShared* view = LiquidView();
+    if (!view) return;
+    InterlockedIncrement(&view->seq);
+    view->count = static_cast<uint32_t>(rects.size());
+    view->tint = g_liquidTint;
+    view->blur = g_liquidBlur;
+    for (size_t i = 0; i < rects.size(); ++i) view->pills[i] = rects[i];
+    InterlockedIncrement(&view->seq);
+    if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.LiquidChanged")) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+}
+
+static double ElementCornerRadius(xaml::FrameworkElement const& fe) {
+    if (auto g = fe.try_as<controls::Grid>()) return g.CornerRadius().TopLeft;
+    if (auto sp = fe.try_as<controls::StackPanel>()) return sp.CornerRadius().TopLeft;
+    if (auto b = fe.try_as<controls::Border>()) return b.CornerRadius().TopLeft;
+    if (auto c = fe.try_as<controls::Control>()) return c.CornerRadius().TopLeft;
+    return 12.0;
+}
+
+// Measures every live pill on the main taskbar and hands the set to puwbar.exe when it moved. UI thread only.
+static void PublishLiquidPills() {
+    std::vector<winrt::weak_ref<xaml::FrameworkElement>> pills;
+    {
+        std::lock_guard<std::mutex> lock(g_liquidMutex);
+        if (g_liquidPills.empty()) return;
+        for (auto const& p : g_liquidPills) pills.push_back(p.el);
+    }
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    RECT rc{};
+    if (!tray || !GetWindowRect(tray, &rc)) return;
+    double scale = static_cast<double>(GetDpiForWindow(tray)) / 96.0;
+    if (scale <= 0.0) return;
+    double winW = (rc.right - rc.left) / scale;
+    double winH = (rc.bottom - rc.top) / scale;
+
+    std::vector<LiquidPillRect> rects;
+    for (auto const& w : pills) {
+        if (rects.size() >= kLiquidMaxPills) break;
+        try {
+            auto fe = w.get();
+            if (!fe || fe.Visibility() != xaml::Visibility::Visible) continue;
+            double ew = fe.ActualWidth(), eh = fe.ActualHeight();
+            if (ew < 2.0 || eh < 2.0) continue;
+            // Only the main taskbar's island matches the Shell_TrayWnd size; other monitors' bars are left clear.
+            if (auto root = fe.XamlRoot()) {
+                auto size = root.Size();
+                if (std::abs(size.Width - winW) > 2.0 || std::abs(size.Height - winH) > 2.0) continue;
+            }
+            auto b = fe.TransformToVisual(nullptr).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
+            rects.push_back(LiquidPillRect{
+                static_cast<float>(std::round(b.X * scale)),
+                static_cast<float>(std::round(b.Y * scale)),
+                static_cast<float>(std::round(b.Width * scale)),
+                static_cast<float>(std::round(b.Height * scale)),
+                static_cast<float>(ElementCornerRadius(fe) * scale)});
+        } catch (...) {
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_liquidMutex);
+        if (g_liquidPublishedParams && rects == g_liquidLast) return;
+        g_liquidLast = rects;
+        g_liquidPublishedParams = true;
+    }
+    SetTaskbarDdaExcluded(!rects.empty());
+    WriteLiquidShared(rects);
+}
+
+// Re-reads the veil and blur, so a slider drag reaches the shader without rebuilding the pills.
+static void RefreshLiquidParams(GlassConfig const& cfg) {
+    std::lock_guard<std::mutex> lock(g_liquidMutex);
+    g_liquidTint = ComputeGlassDarkAlpha(cfg, true);
+    g_liquidBlur = static_cast<float>(cfg.taskbarBlur);
+    g_liquidPublishedParams = false;
+}
+
+static void TrackLiquidPill(xaml::DependencyObject const& obj) {
+    auto fe = obj.try_as<xaml::FrameworkElement>();
+    if (!fe) return;
+    RefreshLiquidParams(ReadGlassConfig());
+    {
+        std::lock_guard<std::mutex> lock(g_liquidMutex);
+        for (auto const& p : g_liquidPills) {
+            if (auto e = p.el.get(); e && e == fe) return;
+        }
+    }
+    try {
+        // Layout moves reach puwbar at once; render shifts and late layouts at the latest a quarter second later.
+        auto token = fe.LayoutUpdated([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
+            PublishLiquidPills();
+        });
+        {
+            std::lock_guard<std::mutex> lock(g_liquidMutex);
+            g_liquidPills.push_back(LiquidPill{winrt::make_weak(fe), token});
+        }
+        if (!g_liquidTimer) {
+            g_liquidTimer = xaml::DispatcherTimer{};
+            g_liquidTimer.Interval(std::chrono::milliseconds{250});
+            g_liquidTickToken = g_liquidTimer.Tick([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
+                PublishLiquidPills();
+            });
+        }
+        g_liquidTimer.Start();
+    } catch (...) {
+    }
+}
+
+// Forgets every pill (style reload or exit): the shader window hides and the taskbar shows to Desktop Duplication again.
+static void ClearLiquidPills() {
+    bool had = false;
+    std::vector<LiquidPill> pills;
+    {
+        std::lock_guard<std::mutex> lock(g_liquidMutex);
+        had = !g_liquidPills.empty() || !g_liquidLast.empty();
+        pills.swap(g_liquidPills);
+        g_liquidLast.clear();
+        g_liquidPublishedParams = false;
+    }
+    // Handlers are revoked so the tap DLL can unload safely after exit.
+    for (auto const& p : pills) {
+        try {
+            if (auto fe = p.el.get()) fe.LayoutUpdated(p.layoutToken);
+        } catch (...) {
+        }
+    }
+    try {
+        if (g_liquidTimer) {
+            g_liquidTimer.Stop();
+            g_liquidTimer.Tick(g_liquidTickToken);
+        }
+    } catch (...) {
+    }
+    g_liquidTimer = nullptr;
+    SetTaskbarDdaExcluded(false);
+    if (had) WriteLiquidShared({});
+}
+
 static double PillRadius(int style) {
     return (style == STYLE_WIN11) ? 8.0 : 12.0;
 }
@@ -596,6 +795,10 @@ static media::Brush MakeTaskbarPillBackground(
     int style,
     media::Brush const& nativeBrush = nullptr) {
     if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
+        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    }
+    if (style == STYLE_LIQUID_GLASS) {
+        TrackLiquidPill(obj);
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     if (style == STYLE_WIN11) {
@@ -633,7 +836,7 @@ static media::LinearGradientBrush MakeHairlineCatchRim() {
 }
 
 static media::Brush MakeTaskbarPillBorder(int style) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
+    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
     }
     if (style == STYLE_WIN11) {
@@ -658,7 +861,8 @@ static xaml::Thickness TaskbarPillBorderThickness(int style) {
 static float TaskbarPillShadowZ(int style) {
     // Keep elevation low: ThemeShadow blur scales with Z and gets clipped by the taskbar
     // XAML island bounds, leaving a hard horizontal cut line at the taskbar edge.
-    if (style == STYLE_ICON_REFLECT || style == STYLE_FLAT_FROSTED || style == STYLE_CLEAR) return 0.0f;
+    if (style == STYLE_ICON_REFLECT || style == STYLE_FLAT_FROSTED || style == STYLE_CLEAR
+        || style == STYLE_LIQUID_GLASS) return 0.0f;
     return (style == STYLE_CRYSTAL_CLEAR || style == STYLE_WIN11) ? 4.0f : 3.0f;
 }
 
@@ -740,6 +944,7 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
         if (vertical) tt.Y(shift); else tt.X(shift);
     } catch (...) {
     }
+    PublishLiquidPills();
 }
 
 // Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
@@ -2573,6 +2778,7 @@ private:
             m_trayFrame = {};
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
+            ClearLiquidPills();
             translations.swap(m_savedTranslations);
             underlays.swap(m_underlays);
             callbacks.swap(m_propCallbacks);
@@ -2891,7 +3097,12 @@ private:
     }
 
     void ReloadStyleOnUiThread() {
-        if (TrySoftRefresh(ReadGlassConfig())) return;
+        GlassConfig reloadCfg = ReadGlassConfig();
+        if (TrySoftRefresh(reloadCfg)) {
+            RefreshLiquidParams(reloadCfg);
+            PublishLiquidPills();
+            return;
+        }
         RestoreAllOnUiThread(false);
         m_restoring.store(false);
         std::vector<TrackedElement> alive;
