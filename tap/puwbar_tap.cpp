@@ -756,13 +756,12 @@ static void TrackLiquidPill(xaml::DependencyObject const& obj) {
     }
 }
 
-// Forgets every pill (style reload or exit): the shader window hides and the taskbar shows to Desktop Duplication again.
-static void ClearLiquidPills() {
-    bool had = false;
+// Forgets every pill. On layout reloads that stay in Liquid Glass, keeps the D3D11 swapchain and cached
+// backdrop alive so toggling Merge/Split never tears down or fades the glass back in.
+static void ClearLiquidPills(bool shutdownEngine = true) {
     std::vector<LiquidPill> pills;
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
-        had = !g_liquidPills.empty() || !g_liquidLast.empty();
         pills.swap(g_liquidPills);
         g_liquidLast.clear();
         g_liquidPublishedParams = false;
@@ -774,6 +773,7 @@ static void ClearLiquidPills() {
         } catch (...) {
         }
     }
+    if (!shutdownEngine) return;
     try {
         if (g_liquidTimer) {
             g_liquidTimer.Stop();
@@ -2735,7 +2735,8 @@ private:
             m_trayFrame = {};
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
-            ClearLiquidPills();
+            bool keepLiquid = !forExit && ReadGlassConfig().style == STYLE_LIQUID_GLASS;
+            ClearLiquidPills(!keepLiquid);
             translations.swap(m_savedTranslations);
             underlays.swap(m_underlays);
             callbacks.swap(m_propCallbacks);
@@ -3098,6 +3099,9 @@ private:
             RunOnObjectThread(anchor, [this]() {
                 UpdateMergedDockLayout();
                 PublishLiquidPills();
+                if (ReadGlassConfig().style != STYLE_LIQUID_GLASS) {
+                    ClearLiquidPills(true);
+                }
                 Release();
             });
         }
