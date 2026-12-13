@@ -1758,6 +1758,22 @@ private:
         }
     }
 
+    static void ResetHorizontalRootPadding(xaml::FrameworkElement const& rootGrid, bool startAligned) {
+        try {
+            double wantLeft = startAligned ? 0.0 : 3.0;
+            auto curPad = winrt::unbox_value_or<xaml::Thickness>(
+                rootGrid.GetValue(controls::Grid::PaddingProperty()),
+                xaml::Thickness{wantLeft, 0.0, 3.0, 0.0});
+            if (std::abs(curPad.Right - 3.0) > 0.5 || std::abs(curPad.Left - wantLeft) > 0.5) {
+                rootGrid.SetValue(
+                    controls::Grid::PaddingProperty(),
+                    winrt::box_value(xaml::Thickness{wantLeft, curPad.Top, 3.0, curPad.Bottom}));
+                rootGrid.UpdateLayout();
+            }
+        } catch (...) {
+        }
+    }
+
     // Positions TaskbarFrame and SystemTrayFrame side-by-side (or stacked vertically) as one joined pill
     // when MergeTray is enabled, using RenderTransform so Explorer's layout/overflow math stays intact.
     void UpdateMergedDockLayout() {
@@ -1785,10 +1801,13 @@ private:
                     trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
                 } catch (...) {}
             }
-            if (cfg.style == STYLE_CLEAR && taskFrame) {
+            if (taskFrame) {
                 try {
                     taskFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
                 } catch (...) {}
+            }
+            if (!vertical && rootGrid) {
+                ResetHorizontalRootPadding(rootGrid, startAligned);
             }
             PublishLiquidPills();
             return;
@@ -1839,6 +1858,10 @@ private:
 
             double joinGap = split ? 2.0 : 0.0;
             if (!vertical) {
+                if (split) {
+                    ResetHorizontalRootPadding(rootGrid, startAligned);
+                    appsW = rootGrid.ActualWidth();
+                }
                 double totalW = appsW + joinGap + trayW;
                 double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
                 double targetAppsLeft = startAligned
@@ -3108,17 +3131,21 @@ private:
         if (anchor) {
             AddRef();
             RunOnObjectThread(anchor, [this, anchor]() {
-                UpdateMergedDockLayout();
-                try {
-                    if (auto rootFe = anchor.try_as<xaml::FrameworkElement>()) {
-                        if (auto root = rootFe.XamlRoot()) {
-                            if (auto contentFe = root.Content().try_as<xaml::FrameworkElement>()) {
-                                contentFe.UpdateLayout();
+                auto updateRootLayout = [&]() {
+                    try {
+                        if (auto rootFe = anchor.try_as<xaml::FrameworkElement>()) {
+                            if (auto root = rootFe.XamlRoot()) {
+                                if (auto contentFe = root.Content().try_as<xaml::FrameworkElement>()) {
+                                    contentFe.UpdateLayout();
+                                }
                             }
                         }
+                    } catch (...) {
                     }
-                } catch (...) {
-                }
+                };
+                updateRootLayout();
+                UpdateMergedDockLayout();
+                updateRootLayout();
                 g_liquidBatching = false;
                 if (ReadGlassConfig().style != STYLE_LIQUID_GLASS) {
                     ClearLiquidPills(true);
