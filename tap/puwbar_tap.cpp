@@ -768,7 +768,7 @@ static void TrackLiquidPill(xaml::DependencyObject const& obj) {
     try {
         // Layout moves reach puwbar at once; render shifts and late layouts at the latest a quarter second later.
         auto token = fe.LayoutUpdated([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
-            PublishLiquidPills();
+            ScheduleLiquidPublish();
         });
         {
             std::lock_guard<std::mutex> lock(g_liquidMutex);
@@ -1828,16 +1828,21 @@ private:
         bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
         bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
         if (!merged) {
-            if (trayFrame) {
+            auto zeroShift = [](xaml::DependencyObject const& obj) {
+                if (!obj) return;
                 try {
-                    trayFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
+                    if (auto el = obj.try_as<xaml::UIElement>()) {
+                        if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
+                            tt.X(0.0);
+                            tt.Y(0.0);
+                            return;
+                        }
+                    }
+                    obj.ClearValue(xaml::UIElement::RenderTransformProperty());
                 } catch (...) {}
-            }
-            if (taskFrame) {
-                try {
-                    taskFrame.ClearValue(xaml::UIElement::RenderTransformProperty());
-                } catch (...) {}
-            }
+            };
+            zeroShift(trayFrame);
+            zeroShift(taskFrame);
             if (!vertical && rootGrid) {
                 ResetHorizontalRootPadding(rootGrid, startAligned);
             }
@@ -2806,8 +2811,19 @@ private:
         for (auto const& frameObj : {taskFrameToClear, trayFrameToClear}) {
             if (!frameObj) continue;
             try {
-                RunOnObjectThread(frameObj, [frameObj]() {
-                    try { frameObj.ClearValue(xaml::UIElement::RenderTransformProperty()); } catch (...) {}
+                RunOnObjectThread(frameObj, [frameObj, forExit]() {
+                    try {
+                        if (!forExit) {
+                            if (auto el = frameObj.try_as<xaml::UIElement>()) {
+                                if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
+                                    tt.X(0.0);
+                                    tt.Y(0.0);
+                                    return;
+                                }
+                            }
+                        }
+                        frameObj.ClearValue(xaml::UIElement::RenderTransformProperty());
+                    } catch (...) {}
                 });
             } catch (...) {}
         }
