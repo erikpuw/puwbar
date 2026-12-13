@@ -895,7 +895,7 @@ unsafe fn run(bridge: Bridge) {
             continue;
         }
         let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits());
-        let captured = o.capture(rc, if moving { 0 } else { IDLE_WAIT_MS });
+        let captured = o.capture(rc, 0);
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 100);
             continue;
@@ -907,8 +907,8 @@ unsafe fn run(bridge: Bridge) {
                 drawn = Some(state);
             }
         }
-        // Clears a pending change signal: the loop has just read the latest pills.
-        let _ = WaitForSingleObject(bridge.changed, 0);
+        // Wake immediately when the tap signals a pill change, else poll for desktop updates every IDLE_WAIT_MS.
+        let _ = WaitForSingleObject(bridge.changed, if moving { 0 } else { IDLE_WAIT_MS });
     }
 }
 
