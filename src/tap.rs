@@ -1205,8 +1205,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
 
         // Sync persisted enabled surfaces, taskbar style, theme & tint for Explorer and AppContainer hosts.
         sync_current_glass_cfg();
-        // Liquid Glass shader: idle until the tap publishes pills, so it is started whatever the style.
-        crate::liquid::spawn();
+        // Liquid Glass now renders in-process inside puwbar_tap.dll via the XAML Compositor swapchain.
 
         // Boost priority during initial attach so PuwBar styles Explorer as soon as XAML initializes.
         let proc = GetCurrentProcess();
