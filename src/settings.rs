@@ -977,7 +977,8 @@ unsafe fn glass_effects_section(
     blur: u32,
     tint_act: Act,
     blur_act: Act,
-    sliders_enabled: bool,
+    tint_enabled: bool,
+    blur_enabled: bool,
 ) {
     p.text((CX + 4.0, top_y, CW, 20.0), p.t("Hiệu ứng kính", "Glass effects"), 12.0, false, MUTED, 0);
     let card = (CX, top_y + 24.0, CW, 168.0);
@@ -1010,22 +1011,25 @@ unsafe fn glass_effects_section(
 
     p.line((card.0 + 16.0, card.1 + 48.0), (card.0 + CW - 16.0, card.1 + 48.0), LINE, 1.0);
 
-    let fg = if sliders_enabled { TEXT } else { MUTED };
-    let val_col = if sliders_enabled { ACCENT } else { MUTED };
+    let tint_fg = if tint_enabled { TEXT } else { MUTED };
+    let tint_val_col = if tint_enabled { ACCENT } else { MUTED };
 
     // Row 2: Glass darkness (0-100%)
-    p.text((card.0 + 16.0, card.1 + 56.0, CW - 84.0, 20.0), p.t("Độ tối kính", "Glass darkness"), 13.0, false, fg, 0);
+    p.text((card.0 + 16.0, card.1 + 56.0, CW - 84.0, 20.0), p.t("Độ tối kính", "Glass darkness"), 13.0, false, tint_fg, 0);
     let tint_lbl = format!("{tint}%");
-    p.text((card.0 + CW - 68.0, card.1 + 56.0, 52.0, 20.0), &tint_lbl, 12.5, true, val_col, 2);
-    p.slider((card.0 + 10.0, card.1 + 78.0, CW - 20.0, 24.0), tint, 100, tint_act, sliders_enabled);
+    p.text((card.0 + CW - 68.0, card.1 + 56.0, 52.0, 20.0), &tint_lbl, 12.5, true, tint_val_col, 2);
+    p.slider((card.0 + 10.0, card.1 + 78.0, CW - 20.0, 24.0), tint, 100, tint_act, tint_enabled);
 
     p.line((card.0 + 16.0, card.1 + 108.0), (card.0 + CW - 16.0, card.1 + 108.0), LINE, 1.0);
 
+    let blur_fg = if blur_enabled { TEXT } else { MUTED };
+    let blur_val_col = if blur_enabled { ACCENT } else { MUTED };
+
     // Row 3: Glass blur (0-30 px)
-    p.text((card.0 + 16.0, card.1 + 116.0, CW - 84.0, 20.0), p.t("Độ mờ kính", "Glass blur"), 13.0, false, fg, 0);
+    p.text((card.0 + 16.0, card.1 + 116.0, CW - 84.0, 20.0), p.t("Độ mờ kính", "Glass blur"), 13.0, false, blur_fg, 0);
     let blur_lbl = format!("{blur} px");
-    p.text((card.0 + CW - 68.0, card.1 + 116.0, 52.0, 20.0), &blur_lbl, 12.5, true, val_col, 2);
-    p.slider((card.0 + 10.0, card.1 + 138.0, CW - 20.0, 24.0), blur, 30, blur_act, sliders_enabled);
+    p.text((card.0 + CW - 68.0, card.1 + 116.0, 52.0, 20.0), &blur_lbl, 12.5, true, blur_val_col, 2);
+    p.slider((card.0 + 10.0, card.1 + 138.0, CW - 20.0, 24.0), blur, 30, blur_act, blur_enabled);
 }
 
 unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32) {
@@ -1048,8 +1052,9 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         p.hit(r, act);
     }
 
-    let theme_enabled = matches!(style, 0 | 3 | 5 | 6);
-    let sliders_enabled = matches!(style, 0 | 3 | 6);
+    let theme_enabled = matches!(style, 0 | 1 | 3 | 5 | 6);
+    let tint_enabled = matches!(style, 0 | 1 | 3 | 6);
+    let blur_enabled = matches!(style, 0 | 3 | 6);
     glass_effects_section(
         p,
         534.0,
@@ -1060,7 +1065,8 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         taskbar_blur,
         Act::TaskbarTint,
         Act::TaskbarBlur,
-        sliders_enabled,
+        tint_enabled,
+        blur_enabled,
     );
 
     p.text((CX + 4.0, 742.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
@@ -1132,6 +1138,7 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
         popup_blur,
         Act::PopupTint,
         Act::PopupBlur,
+        true,
         true,
     );
 
