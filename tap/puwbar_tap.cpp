@@ -1946,7 +1946,7 @@ private:
 
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_sizeCallbacks.push_back({weakStrip, token});
-                m_childVisualTargets.push_back(weakFrame);
+                m_childVisualTargets.push_back(SavedChildVisual{weakFrame, band.sprite, {}, {}, false});
                 return;
             }
 
@@ -1981,30 +1981,40 @@ private:
             // out yet, and on a style reload the tray margins change without resizing it (no SizeChanged).
             // Capped at 90 ticks, and stops early once the clock was found on a few passes in a row, so
             // idle CPU stays strictly 0%.
+            winrt::event_token savedLayoutTok{};
             {
                 auto tries = std::make_shared<int>(0);
                 auto stable = std::make_shared<int>(readyNow ? 1 : 0);
                 auto layoutTok = std::make_shared<winrt::event_token>();
                 *layoutTok = stripFe.LayoutUpdated(
-                    [weakStrip, weakStripEl, weakFrame, leftBand, clockBand, rightBand, tries, stable, layoutTok](
+                    [weakStrip, weakStripEl, weakFrame, container, leftBand, clockBand, rightBand, tries, stable, layoutTok](
                         winrt::Windows::Foundation::IInspectable const&,
                         winrt::Windows::Foundation::IInspectable const&) {
                         auto st = weakStrip.get();
                         auto se = weakStripEl.get();
                         auto fr = weakFrame.get();
                         if (!st || !se || !fr) return;
+                        try {
+                            if (!container.IsVisible()) {
+                                st.LayoutUpdated(*layoutTok);
+                                return;
+                            }
+                        } catch (...) {
+                            return;
+                        }
                         bool done = UpdateStripReflectionGeometry(st, se, fr, leftBand, clockBand, rightBand, true);                        *stable = done ? *stable + 1 : 0;
                         if (*stable >= 4 || ++(*tries) >= 90) {
                             try { st.LayoutUpdated(*layoutTok); } catch (...) {}
                         }
                     });
+                savedLayoutTok = *layoutTok;
             }
 
             xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(frameEl, container);
 
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
             m_sizeCallbacks.push_back({weakStrip, token});
-            m_childVisualTargets.push_back(weakFrame);
+            m_childVisualTargets.push_back(SavedChildVisual{weakFrame, container, weakStrip, savedLayoutTok, true});
         } catch (...) {
         }
     }
@@ -2582,7 +2592,7 @@ private:
         m_restoring.store(true);
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
-        std::vector<winrt::weak_ref<xaml::UIElement>> childVisuals;
+        std::vector<SavedChildVisual> childVisuals;
         std::vector<winrt::weak_ref<xaml::UIElement>> implicits;
         std::vector<SavedAcrylic> acrylics;
         std::vector<SavedProp> items;
@@ -2664,10 +2674,29 @@ private:
         }
         for (auto& cv : childVisuals) {
             try {
-                if (auto el = cv.get()) {
-                    RunOnObjectThread(el, [el]() {
+                if (cv.hasLayoutToken) {
+                    if (auto st = cv.layoutStrip.get()) {
+                        auto tok = cv.layoutToken;
+                        RunOnObjectThread(st, [st, tok]() {
+                            try { st.LayoutUpdated(tok); } catch (...) {}
+                        });
+                    }
+                }
+                auto vis = cv.visual;
+                if (auto el = cv.target.get()) {
+                    RunOnObjectThread(el, [el, vis]() {
+                        if (vis) {
+                            try { vis.IsVisible(false); } catch (...) {}
+                            try {
+                                if (auto c = vis.try_as<comp::ContainerVisual>()) {
+                                    c.Children().RemoveAll();
+                                }
+                            } catch (...) {}
+                        }
                         xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(el, nullptr);
                     });
+                } else if (vis) {
+                    try { vis.IsVisible(false); } catch (...) {}
                 }
             } catch (...) {
             }
@@ -3481,7 +3510,14 @@ private:
     std::vector<SavedSizeCallback> m_sizeCallbacks;
     std::vector<SavedAcrylic> m_savedAcrylics;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_implicitTargets;
-    std::vector<winrt::weak_ref<xaml::UIElement>> m_childVisualTargets;
+    struct SavedChildVisual {
+        winrt::weak_ref<xaml::UIElement> target;
+        comp::Visual visual{nullptr};
+        winrt::weak_ref<xaml::FrameworkElement> layoutStrip;
+        winrt::event_token layoutToken{};
+        bool hasLayoutToken = false;
+    };
+    std::vector<SavedChildVisual> m_childVisualTargets;
     std::vector<SavedTranslation> m_savedTranslations;
     struct GlassUnderlay {
         winrt::weak_ref<controls::Grid> grid;
