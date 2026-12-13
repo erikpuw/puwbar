@@ -877,11 +877,38 @@ static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double
     return false;
 }
 
+static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
+    if (!fe) return false;
+    try {
+        auto root = fe.XamlRoot();
+        if (!root) return true;
+        HWND trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+        RECT rc{};
+        if (!trayHwnd || !GetWindowRect(trayHwnd, &rc)) return true;
+        double scale = static_cast<double>(GetDpiForWindow(trayHwnd)) / 96.0;
+        if (scale <= 0.0) return true;
+        double winW = static_cast<double>(rc.right - rc.left) / scale;
+        double winH = static_cast<double>(rc.bottom - rc.top) / scale;
+        auto size = root.Size();
+        return std::abs(size.Width - winW) <= 4.0 && std::abs(size.Height - winH) <= 4.0;
+    } catch (...) {
+    }
+    return true;
+}
+
 static bool SyncMergedDockShift(GlassConfig const& cfg) {
-    auto taskFrame = g_overlayTaskFrame.get();
     auto rootGrid = g_overlayRootGrid.get();
-    auto trayFrame = g_overlayTrayFrame.get();
     auto trayGrid = g_overlayTrayGrid.get();
+    xaml::DependencyObject taskFrame{nullptr};
+    xaml::DependencyObject trayFrame{nullptr};
+    try {
+        if (rootGrid) taskFrame = media::VisualTreeHelper::GetParent(rootGrid);
+    } catch (...) {}
+    if (!taskFrame) taskFrame = g_overlayTaskFrame.get();
+    try {
+        if (trayGrid) trayFrame = media::VisualTreeHelper::GetParent(trayGrid);
+    } catch (...) {}
+    if (!trayFrame) trayFrame = g_overlayTrayFrame.get();
 
     bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
     bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
@@ -919,12 +946,15 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         auto trayBaseRef = trayInsideTask ? tfUi : xaml::UIElement{nullptr};
         double baseTrayX = winW - trayW;
         double baseTrayY = winH - trayH;
-        if (auto trayParent = media::VisualTreeHelper::GetParent(trayFrame).try_as<xaml::UIElement>()) {
-            auto pPt = trayParent.TransformToVisual(trayBaseRef).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
-            auto fOff = trUi.ActualOffset();
-            auto gPt = trayGrid.TransformToVisual(trUi).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
-            baseTrayX = static_cast<double>(pPt.X) + static_cast<double>(fOff.x) + static_cast<double>(gPt.X);
-            baseTrayY = static_cast<double>(pPt.Y) + static_cast<double>(fOff.y) + static_cast<double>(gPt.Y);
+        try {
+            if (auto trayParent = media::VisualTreeHelper::GetParent(trayFrame).try_as<xaml::UIElement>()) {
+                auto pPt = trayParent.TransformToVisual(trayBaseRef).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+                auto fOff = trUi.ActualOffset();
+                auto gPt = trayGrid.TransformToVisual(trUi).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+                baseTrayX = static_cast<double>(pPt.X) + static_cast<double>(fOff.x) + static_cast<double>(gPt.X);
+                baseTrayY = static_cast<double>(pPt.Y) + static_cast<double>(fOff.y) + static_cast<double>(gPt.Y);
+            }
+        } catch (...) {
         }
 
         double joinGap = split ? 4.0 : 8.0;
@@ -1131,7 +1161,10 @@ static void PublishLiquidPills() {
         }
     }
 
-    if (merged && !split && hasAppsPill && hasTraySingle) {
+    double mergedGap = vertical
+        ? ((std::max)(appsY0, trayY0) - (std::min)(appsY1, trayY1))
+        : ((std::max)(appsX0, trayX0) - (std::min)(appsX1, trayX1));
+    if (merged && !split && hasAppsPill && hasTraySingle && mergedGap <= 48.0) {
         rects.push_back(makeDipPill(
             (std::min)(appsX0, trayX0),
             (std::min)(appsY0, trayY0),
@@ -2152,7 +2185,9 @@ private:
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
-                g_overlayRootGrid = winrt::make_weak(fe);
+                if (IsMainTaskbarElement(fe)) {
+                    g_overlayRootGrid = winrt::make_weak(fe);
+                }
                 try {
                     auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
                         UpdateMergedDockLayout();
@@ -2215,7 +2250,9 @@ private:
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
-                g_overlayTrayGrid = winrt::make_weak(fe);
+                if (IsMainTaskbarElement(fe)) {
+                    g_overlayTrayGrid = winrt::make_weak(fe);
+                }
                 try {
                     auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
                         UpdateMergedDockLayout();
