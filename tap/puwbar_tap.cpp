@@ -1675,7 +1675,6 @@ private:
             || name == L"AppBorder"
             || name == L"AccentAppBorder"
             || name == L"RunningIndicator"
-            || name == L"IconPanel"
             || name == L"LeftOverflowButtonDivider"
             || name == L"RightOverflowButtonDivider"
             || (name == L"ExperienceToggleButtonRootPanel"
@@ -1804,10 +1803,6 @@ private:
             || (type == L"Taskbar.ExperienceToggleButton" && name == L"LaunchListButton")
             || name == L"SystemTrayFrameGrid"
             || (name == L"ExperienceToggleButtonRootPanel" && parentType == L"Taskbar.AugmentedEntryPointButton")) {
-            return;
-        }
-
-        if (name == L"IconPanel") {
             return;
         }
 
@@ -2451,11 +2446,6 @@ private:
             return;
         }
 
-        if (name == L"IconPanel") {
-            ApplyLayoutProps(obj, type, name, parentType, true);
-            return;
-        }
-
         if (name == L"RunningIndicator") {
             ApplyLayoutProps(obj, type, name, parentType, true);
             // Keep right-edge indicator locked on Right even when VisualStateManager updates active app state.
@@ -2843,104 +2833,10 @@ private:
             } catch (...) {
             }
         }
-        // Pass 3: when orientation switched, restore TaskbarFrame to the exact Shell_TrayWnd dimensions in XAML
-        // pixels (Stretch/Stretch, Margin=0, no RenderTransform) and force a full measure/arrange pass.
-        double trayW = 0.0;
-        double trayH = 0.0;
-        if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
-            RECT rc{};
-            if (GetWindowRect(tray, &rc)) {
-                double scale = static_cast<double>(GetDpiForWindow(tray)) / 96.0;
-                if (scale > 0.0) {
-                    trayW = static_cast<double>(rc.right - rc.left) / scale;
-                    trayH = static_cast<double>(rc.bottom - rc.top) / scale;
-                }
-            }
-        }
-        std::vector<TrackedElement> layoutTargets;
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            for (auto const& t : m_tracked) {
-                if (t.type == L"Taskbar.TaskbarFrame"
-                    || (t.name == L"RootGrid" && t.parentType == L"Taskbar.TaskbarFrame")
-                    || (t.type == L"Taskbar.TaskbarBackground" && t.name == L"BackgroundControl")
-                    || t.type == L"SystemTray.SystemTrayFrame"
-                    || t.name == L"SystemTrayFrameGrid") {
-                    layoutTargets.push_back(t);
-                }
-            }
-        }
-        for (auto const& t : layoutTargets) {
-            try {
-                if (auto obj = t.target.get()) {
-                    bool isFrame = (t.type == L"Taskbar.TaskbarFrame");
-                    bool isTrayFrame = (t.type == L"SystemTray.SystemTrayFrame");
-                    bool isTrayGrid = (t.name == L"SystemTrayFrameGrid");
-                    RunOnObjectThread(obj, [obj, isFrame, isTrayFrame, isTrayGrid, orientationSwitched, trayW, trayH]() {
-                        if (isFrame && orientationSwitched) {
-                            try {
-                                if (trayW > 0.0) {
-                                    obj.SetValue(xaml::FrameworkElement::WidthProperty(), winrt::box_value(trayW));
-                                }
-                                if (trayH > 0.0) {
-                                    obj.SetValue(xaml::FrameworkElement::HeightProperty(), winrt::box_value(trayH));
-                                }
-                                obj.SetValue(
-                                    xaml::FrameworkElement::HorizontalAlignmentProperty(),
-                                    winrt::box_value(xaml::HorizontalAlignment::Stretch));
-                                obj.SetValue(
-                                    xaml::FrameworkElement::VerticalAlignmentProperty(),
-                                    winrt::box_value(xaml::VerticalAlignment::Stretch));
-                                obj.SetValue(
-                                    xaml::FrameworkElement::MarginProperty(),
-                                    winrt::box_value(xaml::Thickness{0.0, 0.0, 0.0, 0.0}));
-                                obj.ClearValue(xaml::UIElement::RenderTransformProperty());
-                            } catch (...) {}
-                        }
-                        if (isTrayFrame) {
-                            try { obj.ClearValue(xaml::UIElement::RenderTransformProperty()); } catch (...) {}
-                        }
-                        if (isTrayGrid) {
-                            try {
-                                int n = media::VisualTreeHelper::GetChildrenCount(obj);
-                                for (int i = 0; i < n; ++i) {
-                                    auto c = media::VisualTreeHelper::GetChild(obj, i);
-                                    if (auto cfe = c.try_as<xaml::FrameworkElement>()) {
-                                        cfe.InvalidateMeasure();
-                                        cfe.InvalidateArrange();
-                                    }
-                                }
-                            } catch (...) {}
-                        }
-                        if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
-                            try {
-                                fe.InvalidateMeasure();
-                                fe.InvalidateArrange();
-                                fe.UpdateLayout();
-                            } catch (...) {}
-                        }
-                        if (isFrame || isTrayFrame) {
-                            try {
-                                if (auto parent = media::VisualTreeHelper::GetParent(obj)) {
-                                    if (auto pfe = parent.try_as<xaml::FrameworkElement>()) {
-                                        pfe.InvalidateMeasure();
-                                        pfe.InvalidateArrange();
-                                        pfe.UpdateLayout();
-                                    }
-                                }
-                            } catch (...) {}
-                        }
-                    });
-                }
-            } catch (...) {
-            }
-        }
         // Only Explorer owns the taskbar window. From a UWP host these calls are synchronous cross-process
         // messages to Explorer's taskbar thread and can stall the host's UI (Notifications/Calendar stop reacting).
         if (IsAuxiliaryHostProcess()) return;
-        // A plain style reload re-applies everything right after this, so forcing Explorer to relayout the taskbar
-        // window here would only make its native layout animate in between.
-        if (!forExit && !orientationSwitched) return;
+        if (!forExit) return;
         if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
             SetWindowPos(
                 tray,
@@ -2952,7 +2848,8 @@ private:
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             RedrawWindow(tray, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
         }
-        if (forExit && orientationSwitched) {
+        if (orientationSwitched) {
+            m_orientationSwitched.store(false);
             SendNotifyMessageW(
                 HWND_BROADCAST,
                 WM_SETTINGCHANGE,
@@ -3139,7 +3036,6 @@ private:
                     || (t.type == L"Taskbar.ExperienceToggleButton" && t.name == L"LaunchListButton")
                     || t.name == L"SystemTrayFrameGrid"
                     || t.name == L"RunningIndicator"
-                    || t.name == L"IconPanel"
                     || (t.name == L"ExperienceToggleButtonRootPanel"
                         && t.parentType == L"Taskbar.AugmentedEntryPointButton")) {
                     targets.push_back(t);
