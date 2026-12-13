@@ -608,6 +608,33 @@ static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static InProcLiquid g_inProcLiquid;
 static bool g_liquidBatching = false;
+static winrt::event_token g_liquidRenderToken{};
+static bool g_liquidRenderHooked = false;
+static int g_liquidRenderFrames = 0;
+
+static void PublishLiquidPills();
+
+static void ScheduleLiquidPublish(int frames = 2) {
+    g_liquidRenderFrames = (std::max)(g_liquidRenderFrames, frames);
+    if (g_liquidRenderHooked) return;
+    try {
+        g_liquidRenderToken = media::CompositionTarget::Rendering(
+            [](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
+                PublishLiquidPills();
+                if (--g_liquidRenderFrames <= 0) {
+                    g_liquidRenderFrames = 0;
+                    if (g_liquidRenderHooked) {
+                        g_liquidRenderHooked = false;
+                        try { media::CompositionTarget::Rendering(g_liquidRenderToken); } catch (...) {}
+                    }
+                }
+            });
+        g_liquidRenderHooked = true;
+    } catch (...) {
+        g_liquidRenderHooked = false;
+        PublishLiquidPills();
+    }
+}
 
 static void SetTaskbarDdaExcluded(bool on) {
     if (on == g_liquidDdaExcluded) return;
@@ -777,6 +804,11 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
         }
     }
     if (!shutdownEngine) return;
+    if (g_liquidRenderHooked) {
+        g_liquidRenderHooked = false;
+        g_liquidRenderFrames = 0;
+        try { media::CompositionTarget::Rendering(g_liquidRenderToken); } catch (...) {}
+    }
     try {
         if (g_liquidTimer) {
             g_liquidTimer.Stop();
@@ -943,7 +975,7 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
         if (vertical) tt.Y(shift); else tt.X(shift);
     } catch (...) {
     }
-    if (publish) PublishLiquidPills();
+    if (publish) ScheduleLiquidPublish();
 }
 
 // Quick Settings, Notifications/Calendar, Start and Search live in their own UWP host processes, not in Explorer.
@@ -1809,7 +1841,7 @@ private:
             if (!vertical && rootGrid) {
                 ResetHorizontalRootPadding(rootGrid, startAligned);
             }
-            PublishLiquidPills();
+            ScheduleLiquidPublish();
             return;
         }
         if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return;
@@ -1852,7 +1884,7 @@ private:
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
                     SetRenderShift(tr, false, targetTrayLeft - baseTrayLeft, false);
                 }
-                PublishLiquidPills();
+                ScheduleLiquidPublish();
                 return;
             }
 
@@ -1892,7 +1924,7 @@ private:
                     SetRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop, false);
                 }
             }
-            PublishLiquidPills();
+            ScheduleLiquidPublish();
         } catch (...) {
         }
     }
@@ -3154,7 +3186,7 @@ private:
                         std::lock_guard<std::mutex> lock(g_liquidMutex);
                         g_liquidPublishedParams = false;
                     }
-                    PublishLiquidPills();
+                    ScheduleLiquidPublish();
                 }
                 Release();
             });
