@@ -920,10 +920,11 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         double baseTrayX = winW - trayW;
         double baseTrayY = winH - trayH;
         if (auto trayParent = media::VisualTreeHelper::GetParent(trayFrame).try_as<xaml::UIElement>()) {
-            auto tb = trayParent.TransformToVisual(trayBaseRef).TransformBounds(
-                winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(trayW), static_cast<float>(trayH)});
-            baseTrayX = static_cast<double>(tb.X);
-            baseTrayY = static_cast<double>(tb.Y);
+            auto pPt = trayParent.TransformToVisual(trayBaseRef).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+            auto fOff = trUi.ActualOffset();
+            auto gPt = trayGrid.TransformToVisual(trUi).TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+            baseTrayX = static_cast<double>(pPt.X) + static_cast<double>(fOff.x) + static_cast<double>(gPt.X);
+            baseTrayY = static_cast<double>(pPt.Y) + static_cast<double>(fOff.y) + static_cast<double>(gPt.Y);
         }
 
         double joinGap = split ? 4.0 : 8.0;
@@ -1391,7 +1392,13 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
             tt = media::TranslateTransform{};
             el.RenderTransform(tt);
         }
-        if (vertical) tt.Y(shift); else tt.X(shift);
+        if (vertical) {
+            tt.X(0.0);
+            tt.Y(shift);
+        } else {
+            tt.X(shift);
+            tt.Y(0.0);
+        }
     } catch (...) {
     }
     if (publish) ScheduleLiquidPublish();
@@ -1768,51 +1775,16 @@ private:
         }
 
         if (name == L"IconPanel") {
-            // Taskbar.TaskListButton's custom ArrangeOverride always arranges IconPanel at 48px inside a 42px
-            // vertical button on the main taskbar, placing BackgroundElement at x=7..47 and Icon at x=15 (+3px
-            // right of Start at x=12). Inside the "..." overflow flyout, buttons are already 48px wide and centred,
-            // so only shift main-taskbar buttons by -3px.
-            bool inOverflow = false;
-            try {
-                xaml::DependencyObject cur = obj;
-                for (int d = 0; cur && d < 8; ++d) {
-                    auto cn = winrt::get_class_name(cur);
-                    if (cn == L"Taskbar.OverflowFlyoutList" || cn == L"Taskbar.FlyoutFrame") {
-                        inOverflow = true;
-                        break;
-                    }
-                    cur = media::VisualTreeHelper::GetParent(cur);
-                }
-            } catch (...) {
-            }
-            media::TranslateTransform shift;
-            shift.X((vertical && !inOverflow) ? -3.0 : 0.0);
-            setProp(xaml::UIElement::RenderTransformProperty(), shift);
             return;
         }
 
         if (name == L"RunningIndicator") {
-            bool inOverflow = false;
-            try {
-                xaml::DependencyObject cur = obj;
-                for (int d = 0; cur && d < 8; ++d) {
-                    auto cn = winrt::get_class_name(cur);
-                    if (cn == L"Taskbar.OverflowFlyoutList" || cn == L"Taskbar.FlyoutFrame") {
-                        inOverflow = true;
-                        break;
-                    }
-                    cur = media::VisualTreeHelper::GetParent(cur);
-                }
-            } catch (...) {
-            }
             if (edge == TaskbarEdge::Right) {
                 setProp(xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Right));
                 setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{1.0, 1.0, 1.0, 1.0}));
             } else if (edge == TaskbarEdge::Left) {
                 setProp(xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Left));
-                // Compensate for IconPanel's -3px render shift on the main taskbar only.
-                double leftM = inOverflow ? 1.0 : 4.0;
-                setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{leftM, 1.0, 1.0, 1.0}));
+                setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{1.0, 1.0, 1.0, 1.0}));
             } else {
                 setProp(xaml::FrameworkElement::HorizontalAlignmentProperty(), winrt::box_value(xaml::HorizontalAlignment::Center));
                 setProp(xaml::FrameworkElement::MarginProperty(), winrt::box_value(xaml::Thickness{1.0, 1.0, 1.0, 1.0}));
