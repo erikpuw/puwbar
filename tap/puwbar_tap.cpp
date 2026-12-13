@@ -612,22 +612,14 @@ static winrt::event_token g_liquidRenderToken{};
 static bool g_liquidRenderHooked = false;
 static int g_liquidRenderFrames = 0;
 
-struct PendingShift {
-    winrt::weak_ref<xaml::DependencyObject> el;
-    double dx = 0.0;
-    double dy = 0.0;
-};
-static std::vector<PendingShift> g_pendingShifts;
-
 static void PublishLiquidPills();
 
-static void ScheduleLiquidPublish(int frames = 1) {
+static void ScheduleLiquidPublish(int frames = 2) {
     g_liquidRenderFrames = (std::max)(g_liquidRenderFrames, frames);
     if (g_liquidRenderHooked) return;
     try {
         g_liquidRenderToken = media::CompositionTarget::Rendering(
             [](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
-                g_pendingShifts.clear();
                 PublishLiquidPills();
                 if (--g_liquidRenderFrames <= 0) {
                     g_liquidRenderFrames = 0;
@@ -640,65 +632,24 @@ static void ScheduleLiquidPublish(int frames = 1) {
         g_liquidRenderHooked = true;
     } catch (...) {
         g_liquidRenderHooked = false;
-        g_pendingShifts.clear();
         PublishLiquidPills();
     }
-}
-
-static void AddPendingShift(xaml::DependencyObject const& obj, double dx, double dy) {
-    if (!obj || (std::abs(dx) < 0.01 && std::abs(dy) < 0.01)) return;
-    void* targetAbi = winrt::get_abi(obj);
-    for (auto& p : g_pendingShifts) {
-        if (auto existing = p.el.get(); existing && winrt::get_abi(existing) == targetAbi) {
-            p.dx += dx;
-            p.dy += dy;
-            ScheduleLiquidPublish(1);
-            return;
-        }
-    }
-    g_pendingShifts.push_back(PendingShift{winrt::make_weak(obj), dx, dy});
-    ScheduleLiquidPublish(1);
-}
-
-static std::pair<double, double> PendingShiftForElement(xaml::DependencyObject const& obj) {
-    if (g_pendingShifts.empty() || !obj) return {0.0, 0.0};
-    double dx = 0.0, dy = 0.0;
-    try {
-        xaml::DependencyObject cur = obj;
-        for (int depth = 0; cur && depth < 12; ++depth) {
-            void* curAbi = winrt::get_abi(cur);
-            for (auto const& p : g_pendingShifts) {
-                if (auto e = p.el.get(); e && winrt::get_abi(e) == curAbi) {
-                    dx += p.dx;
-                    dy += p.dy;
-                }
-            }
-            cur = media::VisualTreeHelper::GetParent(cur);
-        }
-    } catch (...) {
-    }
-    return {dx, dy};
 }
 
 static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearProperty = false) {
     if (!obj) return;
     try {
-        double oldX = 0.0, oldY = 0.0;
-        if (auto el = obj.try_as<xaml::UIElement>()) {
-            if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
-                oldX = tt.X();
-                oldY = tt.Y();
-                if (!clearProperty) {
+        if (!clearProperty) {
+            if (auto el = obj.try_as<xaml::UIElement>()) {
+                if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
                     tt.X(0.0);
                     tt.Y(0.0);
-                    AddPendingShift(obj, -oldX, -oldY);
                     return;
                 }
             }
         }
         if (clearProperty) {
             obj.ClearValue(xaml::UIElement::RenderTransformProperty());
-            AddPendingShift(obj, -oldX, -oldY);
         }
     } catch (...) {
     }
@@ -762,9 +713,6 @@ static void PublishLiquidPills() {
             }
             if (!sampleFe) sampleFe = fe;
             auto b = fe.TransformToVisual(refEl).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
-            auto [pdx, pdy] = PendingShiftForElement(fe);
-            b.X += static_cast<float>(pdx);
-            b.Y += static_cast<float>(pdy);
             rects.push_back(LiquidPillRect{
                 static_cast<float>(std::round(b.X * scale)),
                 static_cast<float>(std::round(b.Y * scale)),
@@ -875,7 +823,6 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
         }
     }
     if (!shutdownEngine) return;
-    g_pendingShifts.clear();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
         g_liquidRenderFrames = 0;
@@ -1044,13 +991,10 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
             tt = media::TranslateTransform{};
             el.RenderTransform(tt);
         }
-        double oldVal = vertical ? tt.Y() : tt.X();
         if (vertical) tt.Y(shift); else tt.X(shift);
-        double delta = shift - oldVal;
-        AddPendingShift(el, vertical ? 0.0 : delta, vertical ? delta : 0.0);
     } catch (...) {
     }
-    if (publish) PublishLiquidPills();
+    if (publish) ScheduleLiquidPublish();
 }
 
 // Quick Settings, Notifications/Calendar, Start and Search live in their own UWP host processes, not in Explorer.
@@ -1908,7 +1852,7 @@ private:
             if (!vertical && rootGrid) {
                 ResetHorizontalRootPadding(rootGrid, startAligned);
             }
-            PublishLiquidPills();
+            ScheduleLiquidPublish();
             return;
         }
         if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return;
@@ -1951,7 +1895,7 @@ private:
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
                     SetRenderShift(tr, false, targetTrayLeft - baseTrayLeft, false);
                 }
-                PublishLiquidPills();
+                ScheduleLiquidPublish();
                 return;
             }
 
@@ -1991,7 +1935,7 @@ private:
                     SetRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop, false);
                 }
             }
-            PublishLiquidPills();
+            ScheduleLiquidPublish();
         } catch (...) {
         }
     }
@@ -3253,7 +3197,7 @@ private:
                         std::lock_guard<std::mutex> lock(g_liquidMutex);
                         g_liquidPublishedParams = false;
                     }
-                    PublishLiquidPills();
+                    ScheduleLiquidPublish();
                 }
                 Release();
             });

@@ -3,8 +3,6 @@
 mod desktop;
 mod gfx;
 mod glass;
-#[allow(dead_code)]
-mod liquid;
 mod settings;
 mod shell;
 mod tap;
