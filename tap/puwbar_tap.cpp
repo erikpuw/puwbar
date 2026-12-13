@@ -45,8 +45,6 @@ namespace ge = winrt::Windows::Graphics::Effects;
 namespace ge_interop = ABI::Windows::Graphics::Effects;
 namespace num = winrt::Windows::Foundation::Numerics;
 
-#include "liquid_inproc.hpp"
-
 // {7F4B2C91-3E8A-4D15-9C62-8A1F5E3B9D42}
 static constexpr GUID CLSID_PuwBarTap = {
     0x7f4b2c91, 0x3e8a, 0x4d15, {0x9c, 0x62, 0x8a, 0x1f, 0x5e, 0x3b, 0x9d, 0x42}
@@ -590,9 +588,26 @@ static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = 
     return ac;
 }
 
-// ---- Liquid Glass (in-process XAML Compositor swapchain) -----------------------------------------------------------
-// Drawing inside Explorer's own XAML Compositor tree via CreateCompositionSurfaceForSwapChain keeps the refracted
-// glass locked to the exact same DWM frame as the taskbar and System Tray (0 ms lag).
+// ---- Liquid Glass bridge -------------------------------------------------------------------------------------------
+// Composition brushes cannot bend the backdrop, so in Liquid Glass the pills stay clear and puwbar.exe draws the glass
+// with the PUW Notch shader in a window right under the taskbar. The tap hands it each pill's rectangle (pixels,
+// relative to the taskbar window) through shared memory, and keeps the taskbar out of Desktop Duplication so the
+// shader samples what lies behind the bar rather than its icons. Layout matches puwbar's `liquid::Shared`.
+static constexpr uint32_t kLiquidMaxPills = 16;
+struct LiquidPillRect {
+    float x, y, w, h, r;
+    bool operator==(LiquidPillRect const& o) const {
+        return x == o.x && y == o.y && w == o.w && h == o.h && r == o.r;
+    }
+};
+struct LiquidShared {
+    volatile LONG seq; // odd while the tap writes
+    uint32_t count;
+    float tint;        // dark veil alpha, as the frosted pill's
+    float blur;        // Gaussian sigma in pixels
+    LiquidPillRect pills[kLiquidMaxPills];
+};
+
 static std::mutex g_liquidMutex;
 struct LiquidPill {
     winrt::weak_ref<xaml::FrameworkElement> el;
@@ -606,11 +621,14 @@ static bool g_liquidPublishedParams = false;
 static bool g_liquidDdaExcluded = false;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
-static InProcLiquid g_inProcLiquid;
 static bool g_liquidBatching = false;
 static winrt::event_token g_liquidRenderToken{};
 static bool g_liquidRenderHooked = false;
 static int g_liquidRenderFrames = 0;
+
+static std::mutex g_liquidViewMutex;
+static HANDLE g_liquidMap = nullptr;
+static LiquidShared* g_liquidView = nullptr;
 
 static void PublishLiquidPills();
 
@@ -668,6 +686,51 @@ static void SetTaskbarDdaExcluded(bool on) {
     if (set(tray, &d)) g_liquidDdaExcluded = on;
 }
 
+// Caller holds g_liquidViewMutex. Keeps the section handle open alongside the view so the kernel name
+// survives puwbar.exe restarts; otherwise a restarted host creates a fresh empty section while the tap
+// keeps writing into the orphaned one.
+static LiquidShared* LiquidViewLocked() {
+    if (g_liquidView) return g_liquidView;
+    HANDLE map = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, L"Local\\PuwBar.LiquidPills");
+    if (!map) return nullptr;
+    auto* view = static_cast<LiquidShared*>(MapViewOfFile(map, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(LiquidShared)));
+    if (!view) {
+        CloseHandle(map);
+        return nullptr;
+    }
+    g_liquidMap = map;
+    g_liquidView = view;
+    return g_liquidView;
+}
+
+static void CloseLiquidView() {
+    std::lock_guard<std::mutex> lock(g_liquidViewMutex);
+    if (g_liquidView) {
+        UnmapViewOfFile(g_liquidView);
+        g_liquidView = nullptr;
+    }
+    if (g_liquidMap) {
+        CloseHandle(g_liquidMap);
+        g_liquidMap = nullptr;
+    }
+}
+
+static void WriteLiquidShared(std::vector<LiquidPillRect> const& rects) {
+    std::lock_guard<std::mutex> lock(g_liquidViewMutex);
+    LiquidShared* view = LiquidViewLocked();
+    if (!view) return;
+    InterlockedIncrement(&view->seq);
+    view->count = static_cast<uint32_t>(rects.size());
+    view->tint = g_liquidTint;
+    view->blur = g_liquidBlur;
+    for (size_t i = 0; i < rects.size(); ++i) view->pills[i] = rects[i];
+    InterlockedIncrement(&view->seq);
+    if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.LiquidChanged")) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+}
+
 static double ElementCornerRadius(xaml::FrameworkElement const& fe) {
     auto maxCorner = [](xaml::CornerRadius const& cr) {
         return (std::max)({cr.TopLeft, cr.TopRight, cr.BottomRight, cr.BottomLeft});
@@ -697,8 +760,6 @@ static void PublishLiquidPills() {
     double winH = (rc.bottom - rc.top) / scale;
 
     std::vector<LiquidPillRect> rects;
-    xaml::FrameworkElement sampleFe{nullptr};
-    auto refEl = g_inProcLiquid.UnderlayElement();
     for (auto const& w : pills) {
         if (rects.size() >= kLiquidMaxPills) break;
         try {
@@ -711,8 +772,7 @@ static void PublishLiquidPills() {
                 auto size = root.Size();
                 if (std::abs(size.Width - winW) > 2.0 || std::abs(size.Height - winH) > 2.0) continue;
             }
-            if (!sampleFe) sampleFe = fe;
-            auto b = fe.TransformToVisual(refEl).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
+            auto b = fe.TransformToVisual(nullptr).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
             rects.push_back(LiquidPillRect{
                 static_cast<float>(std::round(b.X * scale)),
                 static_cast<float>(std::round(b.Y * scale)),
@@ -748,22 +808,14 @@ static void PublishLiquidPills() {
             }
         }
     }
-    float tint = 0.0f;
-    float blur = 6.0f;
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
         if (g_liquidPublishedParams && rects == g_liquidLast) return;
         g_liquidLast = rects;
         g_liquidPublishedParams = true;
-        tint = g_liquidTint;
-        blur = g_liquidBlur;
     }
     SetTaskbarDdaExcluded(!rects.empty());
-    if (rects.empty() || !sampleFe) {
-        g_inProcLiquid.Hide();
-    } else {
-        g_inProcLiquid.UpdateAndRenderNow(sampleFe, tray, winW, winH, scale, rects, tint, blur);
-    }
+    WriteLiquidShared(rects);
 }
 
 // Re-reads the veil and blur, so a slider drag reaches the shader without rebuilding the pills.
@@ -837,7 +889,8 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
     }
     g_liquidTimer = nullptr;
     SetTaskbarDdaExcluded(false);
-    g_inProcLiquid.Shutdown();
+    WriteLiquidShared({});
+    CloseLiquidView();
 }
 
 static double PillRadius(int style) {

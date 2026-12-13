@@ -35,7 +35,6 @@ fn find_vcvars64() -> Option<PathBuf> {
 
 fn main() {
     println!("cargo:rerun-if-changed=tap/puwbar_tap.cpp");
-    println!("cargo:rerun-if-changed=tap/liquid_inproc.hpp");
     println!("cargo:rerun-if-changed=tap/puwbar_tap.def");
     println!("cargo:rerun-if-changed=assets/puwbar.rc");
     println!("cargo:rerun-if-changed=assets/puwbar.ico");
@@ -71,10 +70,6 @@ fn main() {
         built_dll.display(),
         obj.display(),
         def.display()
-    );
-    let script = script.replace(
-        "windowsapp.lib ole32.lib user32.lib gdi32.lib dxguid.lib dwmapi.lib",
-        "windowsapp.lib ole32.lib user32.lib gdi32.lib dxguid.lib dwmapi.lib d3d11.lib dxgi.lib d3dcompiler.lib",
     );
     std::fs::write(&bat, script).expect("không ghi được build_tap.bat");
 

@@ -3,6 +3,7 @@
 mod desktop;
 mod gfx;
 mod glass;
+mod liquid;
 mod settings;
 mod shell;
 mod tap;
