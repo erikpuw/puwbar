@@ -77,6 +77,8 @@ struct Shared {
     count: u32,
     tint: f32,
     blur: f32,
+    style: u32,
+    dark: u32,
     pills: [PillRect; MAX_PILLS],
 }
 
@@ -93,7 +95,9 @@ cbuffer Params : register(b0) {
     float reveal;
     float2 blur_dir;
     float count;
-    float3 _pad0;
+    float style_id;
+    float is_dark;
+    float _pad0;
     float4 pills[16];
     float4 radii[4];
 };
@@ -161,9 +165,19 @@ float4 glass_px(VSOut inp) {
     float2 p = inp.uv * canvas_size;
     float sdf = sdAll(p);
     float mask = saturate(0.5 - sdf);
+    int st = (int)(style_id + 0.5);
+
+    // Subtle drop shadow outside pill for Frosted (0), Crystal (1), Win11 (5).
+    float sh_a = 0.0;
+    if ((st == 0 || st == 1 || st == 5) && sdf > -1.0 && sdf < 8.0 * scale) {
+        float sh_sdf = sdAll(p - float2(0.0, 1.5 * scale));
+        if (sh_sdf > 0.0) {
+            sh_a = exp(-sh_sdf / (2.2 * scale)) * (is_dark > 0.5 ? 0.24 : 0.16) * (1.0 - mask);
+        }
+    }
 
     if (mask <= 0.0001) {
-        return float4(0.0, 0.0, 0.0, 0.0);
+        return float4(0.0, 0.0, 0.0, sh_a);
     }
 
     float eps = max(0.75 * scale, 0.75);
@@ -173,41 +187,78 @@ float4 glass_px(VSOut inp) {
     );
     float glen = length(grad);
     float2 nrm = (glen > 1e-4) ? (grad / glen) : float2(0.0, 1.0);
-
-    float meniscus = saturate(max(-sdf, 0.0) / (22.0 * scale));
-    float height = sqrt(max(0.0, 1.0 - (1.0 - meniscus) * (1.0 - meniscus)));
-    float rim_f = 1.0 - height;
-    float bend = pow(rim_f, 1.85);
-    float2 q = p - nrm * bend * 24.0 * scale;
-
-    float2 prism = nrm * 1.5 * scale * smoothstep(-2.0 * scale, 0.0, sdf);
-    float sharp_mix = pow(rim_f, 0.8);
-    float3 col = float3(
-        lerp(frostAt(q + prism).r, clearAt(q + prism).r, sharp_mix),
-        lerp(frostAt(q).g, clearAt(q).g, sharp_mix),
-        lerp(frostAt(q - prism).b, clearAt(q - prism).b, sharp_mix)
-    );
-
-    col = saturateColor(col, 1.35);
-    // Soft luminous glass body lift so the pill floats cleanly instead of looking flat and muddy.
-    float glass_lift = 0.035 * (1.0 - saturate(tint_alpha));
-    col = lerp(col, float3(1.0, 1.0, 1.0), glass_lift);
-    col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-
-    // Continuous soft glass rim + inner specular glow: brightest on top, gentle bounce on bottom, fading smoothly along the sides.
-    float fresnel = smoothstep(-2.0 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.15 * scale, 0.5 * scale, sdf));
-    float3 rim_src = frostAt(p + nrm * 3.0 * scale);
-    float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
-    float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
     bool vertical = canvas_size.y > canvas_size.x;
     float long_axis = vertical ? abs(nrm.x) : abs(nrm.y);
     float top_bias = vertical ? smoothstep(0.2, -0.85, nrm.x) : smoothstep(0.2, -0.85, nrm.y);
-    float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
-    float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
-    col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
-    col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
+    float fresnel = smoothstep(-2.0 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.15 * scale, 0.5 * scale, sdf));
+    float3 col = float3(0.0, 0.0, 0.0);
 
-    return float4(col * mask, mask);
+    if (st == 6) {
+        // Liquid Glass: curved meniscus refraction, RGB prism, saturation lift, adaptive rim & inner halo.
+        float meniscus = saturate(max(-sdf, 0.0) / (22.0 * scale));
+        float height = sqrt(max(0.0, 1.0 - (1.0 - meniscus) * (1.0 - meniscus)));
+        float rim_f = 1.0 - height;
+        float bend = pow(rim_f, 1.85);
+        float2 q = p - nrm * bend * 24.0 * scale;
+
+        float2 prism = nrm * 1.5 * scale * smoothstep(-2.0 * scale, 0.0, sdf);
+        float sharp_mix = pow(rim_f, 0.8);
+        col = float3(
+            lerp(frostAt(q + prism).r, clearAt(q + prism).r, sharp_mix),
+            lerp(frostAt(q).g, clearAt(q).g, sharp_mix),
+            lerp(frostAt(q - prism).b, clearAt(q - prism).b, sharp_mix)
+        );
+
+        col = saturateColor(col, 1.35);
+        float glass_lift = 0.035 * (1.0 - saturate(tint_alpha));
+        col = lerp(col, float3(1.0, 1.0, 1.0), glass_lift);
+        col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
+
+        float3 rim_src = frostAt(p + nrm * 3.0 * scale);
+        float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
+        float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
+        float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
+        col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
+        col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
+    } else if (st == 5) {
+        // Windows 11 Acrylic: blurred backdrop blended with native Light/Dark surface + subtle border.
+        float3 base = frostAt(p);
+        float3 surf = (is_dark > 0.5) ? float3(0.125, 0.125, 0.125) : float3(0.953, 0.953, 0.953);
+        float surf_a = (is_dark > 0.5) ? 0.78 : 0.82;
+        col = lerp(base, surf, surf_a);
+        float3 border_c = (is_dark > 0.5) ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
+        float border_a = (is_dark > 0.5) ? 0.09 : 0.07;
+        col = lerp(col, border_c, fresnel * border_a);
+    } else if (st == 1) {
+        // Crystal Clear: sharp backdrop + subtle glossy sheen + crisp specular rim.
+        col = saturateColor(clearAt(p), 1.08);
+        col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
+        float sheen = smoothstep(-14.0 * scale, 0.0, sdf) * top_bias * 0.07;
+        col = lerp(col, float3(1.0, 1.0, 1.0), sheen);
+        float rim_on = lerp(0.25, lerp(0.55, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * (is_dark > 0.5 ? 0.28 : 0.42) * rim_on);
+    } else if (st == 3) {
+        // Flat Frosted: blurred backdrop + dark veil + thin 0.65px catch-light rim, no shadow.
+        col = frostAt(p);
+        col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
+        float thin_rim = smoothstep(-1.1 * scale, -0.35 * scale, sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, sdf));
+        float rim_on = lerp(0.20, lerp(0.50, 0.95, top_bias), smoothstep(0.15, 0.85, long_axis));
+        col = lerp(col, float3(1.0, 1.0, 1.0), thin_rim * (is_dark > 0.5 ? 0.22 : 0.34) * rim_on);
+    } else {
+        // Frosted Glass (0): blurred backdrop + dark veil + crisp top-biased rim.
+        col = frostAt(p);
+        if (is_dark < 0.5) {
+            col = lerp(col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
+        }
+        col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
+        float rim_on = lerp(0.22, lerp(0.55, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * (is_dark > 0.5 ? 0.24 : 0.38) * rim_on);
+    }
+
+    float3 out_rgb = col * mask;
+    float out_a = mask + sh_a * (1.0 - mask);
+    return float4(out_rgb, out_a);
 }
 
 float4 ps_main(VSOut inp) : SV_TARGET {
@@ -225,7 +276,9 @@ struct ShaderParams {
     reveal: f32,
     blur_dir: [f32; 2],
     count: f32,
-    _pad: [f32; 3],
+    style_id: f32,
+    is_dark: f32,
+    _pad0: f32,
     pills: [[f32; 4]; MAX_PILLS],
     radii: [[f32; 4]; MAX_PILLS / 4],
 }
@@ -719,18 +772,25 @@ impl Overlay {
         Ok(())
     }
 
-    unsafe fn render(&mut self, pills: &[PillRect], scale: f32, tint: f32, blur: f32) -> Result<()> {
+    unsafe fn render(&mut self, pills: &[PillRect], scale: f32, tint: f32, blur: f32, style: u32, dark: u32) -> Result<()> {
         let (Some(backdrop), Some(ba), Some(bb)) = (&self.backdrop, &self.blur_a, &self.blur_b) else {
             return Ok(());
+        };
+        let eff_blur = match style {
+            1 => 0.0,
+            5 => blur.max(18.0),
+            _ => blur,
         };
         let reveal = if self.has_frame { smooth_progress(self.reveal_start, GLASS_REVEAL) } else { 0.0 };
         let mut params = ShaderParams {
             canvas_size: [self.size.0 as f32, self.size.1 as f32],
             scale,
-            blur_sigma: blur,
+            blur_sigma: eff_blur,
             tint_alpha: tint,
             reveal,
             count: pills.len().min(MAX_PILLS) as f32,
+            style_id: style as f32,
+            is_dark: dark as f32,
             ..Default::default()
         };
         for (i, p) in pills.iter().take(MAX_PILLS).enumerate() {
@@ -752,12 +812,12 @@ impl Overlay {
         ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
 
         // Separable half-resolution Gaussian passes driven by the blur sigma (0 = sharp glass).
-        let frosted = if blur >= 0.25 {
+        let frosted = if eff_blur >= 0.25 {
             let (bw, bh) = ((self.tex_size.0 / 2).max(1), (self.tex_size.1 / 2).max(1));
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: bw as f32, Height: bh as f32, MaxDepth: 1.0, ..Default::default() }]));
             ctx.PSSetShader(&self.ps_blur, None);
-            let passes = if blur > 8.0 { 2 } else { 1 };
-            let radius = (blur / (passes as f32 * 4.5)).max(0.2);
+            let passes = if eff_blur > 8.0 { 2 } else { 1 };
+            let radius = (eff_blur / (passes as f32 * 4.5)).max(0.2);
             for pass in 0..passes {
                 let src = if pass == 0 { &backdrop.srv } else { &bb.srv };
                 params.blur_dir = [radius / bw as f32, 0.0];
@@ -844,7 +904,7 @@ unsafe fn run(bridge: Bridge) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let mut overlay: Option<Overlay> = None;
     let mut broken_until: Option<Instant> = None;
-    let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32)> = None;
+    let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32, u32, u32)> = None;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
     loop {
@@ -894,7 +954,7 @@ unsafe fn run(bridge: Bridge) {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         }
-        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits());
+        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark);
         let captured = o.capture(rc, 0);
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 100);
@@ -903,7 +963,7 @@ unsafe fn run(bridge: Bridge) {
         if moving || captured == Capture::Updated || drawn.as_ref() != Some(&state) {
             let scale = GetDpiForWindow(tray) as f32 / 96.0;
             let blur = shared.blur.clamp(0.0, 30.0);
-            if o.render(pills, scale.max(1.0), shared.tint.clamp(0.0, 1.0), blur).is_ok() {
+            if o.render(pills, scale.max(1.0), shared.tint.clamp(0.0, 1.0), blur, shared.style, shared.dark).is_ok() {
                 drawn = Some(state);
             }
         }
@@ -927,7 +987,7 @@ mod tests {
     #[test]
     fn layouts_match_the_tap_and_hlsl() {
         assert_eq!(size_of::<PillRect>(), 20);
-        assert_eq!(size_of::<Shared>(), 16 + 20 * MAX_PILLS);
+        assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
         assert_eq!(size_of::<ShaderParams>(), 48 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
     }
