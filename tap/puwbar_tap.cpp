@@ -627,7 +627,9 @@ static float g_liquidTint = 0.0f;
 static float g_liquidBlur = 6.0f;
 static uint32_t g_liquidStyle = STYLE_FROSTED_GLASS;
 static uint32_t g_liquidDark = 1;
+static winrt::weak_ref<xaml::DependencyObject> g_overlayTaskFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayRootGrid;
+static winrt::weak_ref<xaml::DependencyObject> g_overlayTrayFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayTrayGrid;
 static bool g_liquidPublishedParams = false;
 static bool g_liquidDdaExcluded = false;
@@ -839,11 +841,131 @@ static bool MeasureAppsBounds(
 static double PillRadius(int style);
 enum class TaskbarEdge { Bottom, Top, Left, Right };
 static TaskbarEdge GetTaskbarEdge();
+static bool IsTaskbarAlignedStart();
+static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift, bool publish);
+
+static bool ZeroShiftIfNonZero(xaml::DependencyObject const& obj) {
+    if (!obj) return false;
+    try {
+        if (auto el = obj.try_as<xaml::UIElement>()) {
+            if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
+                if (std::abs(tt.X()) > 0.5 || std::abs(tt.Y()) > 0.5) {
+                    tt.X(0.0);
+                    tt.Y(0.0);
+                    return true;
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double want) {
+    if (!el) return false;
+    try {
+        if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
+            double cur = vertical ? tt.Y() : tt.X();
+            double other = vertical ? tt.X() : tt.Y();
+            if (std::abs(cur - want) <= 0.5 && std::abs(other) <= 0.5) return false;
+        }
+        SetRenderShift(el, !vertical, 0.0, false);
+        SetRenderShift(el, vertical, want, false);
+        return true;
+    } catch (...) {
+    }
+    return false;
+}
+
+static bool SyncMergedDockShift(GlassConfig const& cfg) {
+    auto taskFrame = g_overlayTaskFrame.get();
+    auto rootGrid = g_overlayRootGrid.get();
+    auto trayFrame = g_overlayTrayFrame.get();
+    auto trayGrid = g_overlayTrayGrid.get();
+
+    bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+    bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
+    if (!merged) {
+        bool c1 = ZeroShiftIfNonZero(taskFrame);
+        bool c2 = ZeroShiftIfNonZero(trayFrame);
+        return c1 || c2;
+    }
+    if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return false;
+
+    HWND trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+    RECT rc{};
+    if (!trayHwnd || !GetWindowRect(trayHwnd, &rc)) return false;
+    double scale = static_cast<double>(GetDpiForWindow(trayHwnd)) / 96.0;
+    if (scale <= 0.0) return false;
+    double winW = static_cast<double>(rc.right - rc.left) / scale;
+    double winH = static_cast<double>(rc.bottom - rc.top) / scale;
+    TaskbarEdge edge = GetTaskbarEdge();
+    bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+    bool startAligned = IsTaskbarAlignedStart();
+
+    try {
+        auto tfUi = taskFrame.try_as<xaml::UIElement>();
+        auto trUi = trayFrame.try_as<xaml::UIElement>();
+        if (!tfUi || !trUi) return false;
+
+        winrt::Windows::Foundation::Rect appsRect{};
+        std::vector<winrt::Windows::Foundation::Rect> extraRects;
+        if (!MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, tfUi)) return false;
+        double trayW = trayGrid.ActualWidth();
+        double trayH = trayGrid.ActualHeight();
+        if (trayW <= 1.0 || trayH <= 1.0) return false;
+
+        bool trayInsideTask = IsDescendantOf(trayFrame, taskFrame);
+        auto trayBaseRef = trayInsideTask ? tfUi : xaml::UIElement{nullptr};
+        double baseTrayX = winW - trayW;
+        double baseTrayY = winH - trayH;
+        if (auto trayParent = media::VisualTreeHelper::GetParent(trayFrame).try_as<xaml::UIElement>()) {
+            auto tb = trayParent.TransformToVisual(trayBaseRef).TransformBounds(
+                winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(trayW), static_cast<float>(trayH)});
+            baseTrayX = static_cast<double>(tb.X);
+            baseTrayY = static_cast<double>(tb.Y);
+        }
+
+        double joinGap = split ? 4.0 : 8.0;
+        bool changed = false;
+        if (!vertical) {
+            double appsW = static_cast<double>(appsRect.Width);
+            double baseAppsX = static_cast<double>(appsRect.X);
+            double totalW = appsW + joinGap + trayW;
+            double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
+            double targetAppsLeft = startAligned
+                ? 8.0
+                : std::clamp((winW - totalW) * 0.5, 8.0, maxLeft);
+            double wantTaskX = targetAppsLeft - baseAppsX;
+            double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
+            changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX);
+            changed |= ApplyShiftIfChanged(trUi, false, wantTrayX);
+        } else {
+            double appsH = static_cast<double>(appsRect.Height);
+            double baseAppsY = static_cast<double>(appsRect.Y);
+            double totalH = appsH + joinGap + trayH;
+            double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
+            double targetAppsTop = startAligned
+                ? 4.0
+                : std::floor(std::clamp((winH - totalH) * 0.5, 4.0, maxTop));
+            double wantTaskY = targetAppsTop - baseAppsY;
+            double wantTrayY = (targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0));
+            changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY);
+            changed |= ApplyShiftIfChanged(trUi, true, wantTrayY);
+        }
+        return changed;
+    } catch (...) {
+    }
+    return false;
+}
 
 // Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
 static void PublishLiquidPills() {
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
     GlassConfig cfg = ReadGlassConfig();
+    if (!cfg.stop && SyncMergedDockShift(cfg)) {
+        ScheduleLiquidPublish(2);
+    }
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
         float newTint = ComputeGlassDarkAlpha(cfg, true);
@@ -2022,93 +2144,8 @@ private:
     // Positions TaskbarFrame and SystemTrayFrame side-by-side (or stacked vertically) as one joined pill
     // when MergeTray is enabled, using RenderTransform only so Explorer's native layout stays untouched.
     void UpdateMergedDockLayout() {
-        xaml::DependencyObject taskFrame{nullptr};
-        xaml::FrameworkElement rootGrid{nullptr};
-        xaml::DependencyObject trayFrame{nullptr};
-        xaml::FrameworkElement trayGrid{nullptr};
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            taskFrame = m_taskbarFrame.get();
-            rootGrid = m_rootGrid.get();
-            trayFrame = m_trayFrame.get();
-            trayGrid = m_trayGrid.get();
-        }
-        GlassConfig cfg = ReadGlassConfig();
-        TaskbarEdge edge = GetTaskbarEdge();
-        bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-        bool startAligned = IsTaskbarAlignedStart();
-
-        bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
-        bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
-        if (!merged) {
-            ZeroRenderShift(taskFrame, false);
-            ZeroRenderShift(trayFrame, false);
-            ScheduleLiquidPublish();
-            return;
-        }
-        if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return;
-
-        HWND trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
-        RECT rc{};
-        if (!trayHwnd || !GetWindowRect(trayHwnd, &rc)) return;
-        double scale = static_cast<double>(GetDpiForWindow(trayHwnd)) / 96.0;
-        if (scale <= 0.0) return;
-        double winW = static_cast<double>(rc.right - rc.left) / scale;
-        double winH = static_cast<double>(rc.bottom - rc.top) / scale;
-
-        try {
-            auto tfUi = taskFrame.try_as<xaml::UIElement>();
-            auto trUi = trayFrame.try_as<xaml::UIElement>();
-            if (!tfUi || !trUi) return;
-
-            // Measure apps in taskFrame-local coordinates (invariant to taskFrame.RenderTransform).
-            winrt::Windows::Foundation::Rect appsRect{};
-            std::vector<winrt::Windows::Foundation::Rect> extraRects;
-            if (!MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, tfUi)) return;
-            double trayW = trayGrid.ActualWidth();
-            double trayH = trayGrid.ActualHeight();
-            if (trayW <= 1.0 || trayH <= 1.0) return;
-
-            bool trayInsideTask = IsDescendantOf(trayFrame, taskFrame);
-            auto trayBaseRef = trayInsideTask ? tfUi : xaml::UIElement{nullptr};
-            double baseTrayX = winW - trayW;
-            double baseTrayY = winH - trayH;
-            if (auto trayParent = media::VisualTreeHelper::GetParent(trayFrame).try_as<xaml::UIElement>()) {
-                auto tb = trayParent.TransformToVisual(trayBaseRef).TransformBounds(
-                    winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(trayW), static_cast<float>(trayH)});
-                baseTrayX = static_cast<double>(tb.X);
-                baseTrayY = static_cast<double>(tb.Y);
-            }
-
-            double joinGap = split ? 4.0 : 8.0;
-            if (!vertical) {
-                double appsW = static_cast<double>(appsRect.Width);
-                double baseAppsX = static_cast<double>(appsRect.X);
-                double totalW = appsW + joinGap + trayW;
-                double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
-                double targetAppsLeft = startAligned
-                    ? 8.0
-                    : std::clamp((winW - totalW) * 0.5, 8.0, maxLeft);
-                double wantTaskX = targetAppsLeft - baseAppsX;
-                double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
-                SetRenderShift(tfUi, false, wantTaskX, false);
-                SetRenderShift(trUi, false, wantTrayX, false);
-            } else {
-                double appsH = static_cast<double>(appsRect.Height);
-                double baseAppsY = static_cast<double>(appsRect.Y);
-                double totalH = appsH + joinGap + trayH;
-                double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
-                double targetAppsTop = startAligned
-                    ? 4.0
-                    : std::floor(std::clamp((winH - totalH) * 0.5, 4.0, maxTop));
-                double wantTaskY = targetAppsTop - baseAppsY;
-                double wantTrayY = (targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0));
-                SetRenderShift(tfUi, true, wantTaskY, false);
-                SetRenderShift(trUi, true, wantTrayY, false);
-            }
-            ScheduleLiquidPublish();
-        } catch (...) {
-        }
+        SyncMergedDockShift(ReadGlassConfig());
+        ScheduleLiquidPublish();
     }
 
     void ApplyStyleIfMatch(
@@ -2120,6 +2157,7 @@ private:
         if (ReadGlassConfig().stop) return;
         // 1. TaskbarFrame: track reference for MergeTray shift; keep native Explorer layout untouched.
         if (type == L"Taskbar.TaskbarFrame") {
+            g_overlayTaskFrame = winrt::make_weak(obj);
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_taskbarFrame = winrt::make_weak(obj);
@@ -2129,6 +2167,7 @@ private:
         }
 
         if (type == L"SystemTray.SystemTrayFrame") {
+            g_overlayTrayFrame = winrt::make_weak(obj);
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_trayFrame = winrt::make_weak(obj);
@@ -2151,7 +2190,7 @@ private:
                     m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                 } catch (...) {}
             }
-            if (UsesOverlayPills(cfg.style)) {
+            if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
                 TrackLiquidPill(obj);
             }
             UpdateMergedDockLayout();
@@ -2214,7 +2253,7 @@ private:
                     m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                 } catch (...) {}
             }
-            if (UsesOverlayPills(cfg.style)) {
+            if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
                 TrackLiquidPill(obj);
             }
             UpdateMergedDockLayout();
@@ -3017,7 +3056,8 @@ private:
                 UpdateMergedDockLayout();
                 updateRootLayout();
                 g_liquidBatching = false;
-                if (!UsesOverlayPills(ReadGlassConfig().style)) {
+                auto reloadEndCfg = ReadGlassConfig();
+                if (!UsesOverlayPills(reloadEndCfg.style) && (reloadEndCfg.trayLayout & TRAY_MERGED) == 0) {
                     ClearLiquidPills(true);
                 } else {
                     {
