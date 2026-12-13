@@ -53,14 +53,11 @@ const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
 const OPEN_SDDL: windows::core::PCWSTR = w!("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
 
-/// The tap's dock glide: one curve and length for every pill move (`kSlideEase*`, `kSlideDuration`).
-const SLIDE: Duration = Duration::from_millis(300);
-const SLIDE_EASE: (f32, f32, f32, f32) = (0.35, 0.0, 0.2, 1.0);
 const GLASS_REVEAL: Duration = Duration::from_millis(220);
 /// Changes hidden entirely behind the bar (our own redraws included) refresh the backdrop at most this often.
 const UNDER_BAR_REFRESH: Duration = Duration::from_millis(500);
 /// Idle wait for a new desktop frame; bounds how late a pill move is noticed while nothing on screen changes.
-const IDLE_WAIT_MS: u32 = 50;
+const IDLE_WAIT_MS: u32 = 16;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 
 #[repr(C)]
@@ -202,8 +199,10 @@ float4 glass_px(VSOut inp) {
     float3 rim_src = frostAt(p + nrm * 3.0 * scale);
     float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
     float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
-    float top_bias = smoothstep(0.2, -0.85, nrm.y);
-    float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, abs(nrm.y)));
+    bool vertical = canvas_size.y > canvas_size.x;
+    float long_axis = vertical ? abs(nrm.x) : abs(nrm.y);
+    float top_bias = vertical ? smoothstep(0.2, -0.85, nrm.x) : smoothstep(0.2, -0.85, nrm.y);
+    float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
     float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
     col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
     col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
@@ -294,71 +293,9 @@ pub fn spawn() {
     let _ = std::thread::Builder::new().name("liquid".into()).spawn(move || unsafe { run(bridge) });
 }
 
-/// Cubic Bézier ease, `x` in 0..=1 (CSS `cubic-bezier`), solved for its time with Newton steps then bisection.
-fn bezier_ease(x: f32, (x1, y1, x2, y2): (f32, f32, f32, f32)) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    let curve = |t: f32, a: f32, b: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t;
-    let slope = |t: f32, a: f32, b: f32| 3.0 * (1.0 - t) * (1.0 - t) * a + 6.0 * (1.0 - t) * t * (b - a) + 3.0 * t * t * (1.0 - b);
-    let mut t = x;
-    for _ in 0..8 {
-        let err = curve(t, x1, x2) - x;
-        let d = slope(t, x1, x2);
-        if err.abs() < 1e-5 || d.abs() < 1e-6 {
-            break;
-        }
-        t = (t - err / d).clamp(0.0, 1.0);
-    }
-    if (curve(t, x1, x2) - x).abs() > 1e-3 {
-        let (mut lo, mut hi) = (0.0f32, 1.0f32);
-        for _ in 0..24 {
-            t = 0.5 * (lo + hi);
-            if curve(t, x1, x2) < x {
-                lo = t;
-            } else {
-                hi = t;
-            }
-        }
-    }
-    curve(t, y1, y2)
-}
-
 fn smooth_progress(start: Option<Instant>, span: Duration) -> f32 {
     let t = start.map_or(1.0, |at| (at.elapsed().as_secs_f32() / span.as_secs_f32()).min(1.0));
     t * t * (3.0 - 2.0 * t)
-}
-
-/// One pill gliding from where it was drawn last to where the tap says it is now.
-#[derive(Clone, Copy)]
-struct Glide {
-    from: PillRect,
-    to: PillRect,
-    start: Instant,
-}
-
-impl Glide {
-    fn at(&self, now: Instant) -> PillRect {
-        let x = (now.saturating_duration_since(self.start).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0);
-        let k = bezier_ease(x, SLIDE_EASE);
-        let mix = |a: f32, b: f32| a + (b - a) * k;
-        PillRect { x: mix(self.from.x, self.to.x), y: mix(self.from.y, self.to.y), w: mix(self.from.w, self.to.w), h: mix(self.from.h, self.to.h), r: mix(self.from.r, self.to.r) }
-    }
-
-    fn moving(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) < SLIDE && self.from != self.to
-    }
-}
-
-/// Retargets the glides: a new or removed pill snaps the whole set, a moved one glides from where it is drawn.
-fn retarget(glides: &mut Vec<Glide>, targets: &[PillRect], now: Instant) {
-    if glides.len() != targets.len() {
-        *glides = targets.iter().map(|&t| Glide { from: t, to: t, start: now }).collect();
-        return;
-    }
-    for (g, &t) in glides.iter_mut().zip(targets) {
-        if g.to != t {
-            *g = Glide { from: g.at(now), to: t, start: now };
-        }
-    }
 }
 
 fn set_composition_attribute(hwnd: HWND, attr: u32, value: &mut i32) -> bool {
@@ -907,7 +844,6 @@ unsafe fn run(bridge: Bridge) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let mut overlay: Option<Overlay> = None;
     let mut broken_until: Option<Instant> = None;
-    let mut glides: Vec<Glide> = Vec::new();
     let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32)> = None;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
@@ -934,7 +870,6 @@ unsafe fn run(bridge: Bridge) {
             if let Some(o) = overlay.as_mut() {
                 o.hide();
             }
-            glides.clear();
             drawn = None;
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
@@ -951,17 +886,15 @@ unsafe fn run(bridge: Bridge) {
             continue;
         };
 
-        let now = Instant::now();
         let count = (shared.count as usize).min(MAX_PILLS);
-        retarget(&mut glides, &shared.pills[..count], now);
-        let pills: Vec<PillRect> = glides.iter().map(|g| g.at(now)).collect();
-        let moving = glides.iter().any(|g| g.moving(now)) || o.revealing();
+        let pills = &shared.pills[..count];
+        let moving = o.revealing();
 
         if o.place(tray, rc).is_err() {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         }
-        let state = (pills.clone(), rc, shared.tint.to_bits(), shared.blur.to_bits());
+        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits());
         let captured = o.capture(rc, if moving { 0 } else { IDLE_WAIT_MS });
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 100);
@@ -970,7 +903,7 @@ unsafe fn run(bridge: Bridge) {
         if moving || captured == Capture::Updated || drawn.as_ref() != Some(&state) {
             let scale = GetDpiForWindow(tray) as f32 / 96.0;
             let blur = shared.blur.clamp(0.0, 30.0);
-            if o.render(&pills, scale.max(1.0), shared.tint.clamp(0.0, 1.0), blur).is_ok() {
+            if o.render(pills, scale.max(1.0), shared.tint.clamp(0.0, 1.0), blur).is_ok() {
                 drawn = Some(state);
             }
         }
@@ -997,28 +930,5 @@ mod tests {
         assert_eq!(size_of::<Shared>(), 16 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
         assert_eq!(size_of::<ShaderParams>(), 48 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
-    }
-
-    #[test]
-    fn slide_ease_runs_from_start_to_end() {
-        assert!(bezier_ease(0.0, SLIDE_EASE).abs() < 1e-3);
-        assert!((bezier_ease(1.0, SLIDE_EASE) - 1.0).abs() < 1e-3);
-        let mid = bezier_ease(0.5, SLIDE_EASE);
-        assert!(mid > 0.5 && mid < 1.0, "the curve front-loads the move: {mid}");
-    }
-
-    #[test]
-    fn a_moved_pill_glides_while_a_new_set_snaps() {
-        let start = Instant::now();
-        let a = PillRect { x: 0.0, y: 0.0, w: 100.0, h: 40.0, r: 12.0 };
-        let b = PillRect { x: 50.0, ..a };
-        let mut glides = Vec::new();
-        retarget(&mut glides, &[a], start);
-        assert_eq!(glides[0].at(start), a);
-        retarget(&mut glides, &[b], start);
-        assert_eq!(glides[0].at(start), a, "a move starts where the pill is drawn");
-        assert_eq!(glides[0].at(start + SLIDE), b);
-        retarget(&mut glides, &[a, b], start);
-        assert_eq!(glides[0].at(start), a, "a different pill count snaps");
     }
 }

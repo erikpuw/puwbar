@@ -685,10 +685,13 @@ static void WriteLiquidShared(std::vector<LiquidPillRect> const& rects) {
 }
 
 static double ElementCornerRadius(xaml::FrameworkElement const& fe) {
-    if (auto g = fe.try_as<controls::Grid>()) return g.CornerRadius().TopLeft;
-    if (auto sp = fe.try_as<controls::StackPanel>()) return sp.CornerRadius().TopLeft;
-    if (auto b = fe.try_as<controls::Border>()) return b.CornerRadius().TopLeft;
-    if (auto c = fe.try_as<controls::Control>()) return c.CornerRadius().TopLeft;
+    auto maxCorner = [](xaml::CornerRadius const& cr) {
+        return (std::max)({cr.TopLeft, cr.TopRight, cr.BottomRight, cr.BottomLeft});
+    };
+    if (auto g = fe.try_as<controls::Grid>()) return maxCorner(g.CornerRadius());
+    if (auto sp = fe.try_as<controls::StackPanel>()) return maxCorner(sp.CornerRadius());
+    if (auto b = fe.try_as<controls::Border>()) return maxCorner(b.CornerRadius());
+    if (auto c = fe.try_as<controls::Control>()) return maxCorner(c.CornerRadius());
     return 12.0;
 }
 
@@ -729,6 +732,32 @@ static void PublishLiquidPills() {
                 static_cast<float>(std::round(b.Height * scale)),
                 static_cast<float>(ElementCornerRadius(fe) * scale)});
         } catch (...) {
+        }
+    }
+    // Vertical seamless merge stacks RootGrid (top-rounded) directly onto SystemTray (bottom-rounded).
+    // Merge touching vertical rects into one capsule so the shader renders a single unbroken glass pill.
+    if (winH > winW && rects.size() >= 2) {
+        GlassConfig cfg = ReadGlassConfig();
+        if ((cfg.trayLayout & TRAY_MERGED) != 0 && (cfg.trayLayout & TRAY_SPLIT) == 0) {
+            float maxGap = 4.0f * static_cast<float>(scale);
+            for (size_t i = 0; i < rects.size(); ++i) {
+                for (size_t j = i + 1; j < rects.size();) {
+                    auto const& a = rects[i];
+                    auto const& b = rects[j];
+                    float vGap = (std::max)(a.y, b.y) - (std::min)(a.y + a.h, b.y + b.h);
+                    float hOverlap = (std::min)(a.x + a.w, b.x + b.w) - (std::max)(a.x, b.x);
+                    if (vGap <= maxGap && hOverlap > 0.0f) {
+                        float left = (std::min)(a.x, b.x);
+                        float top = (std::min)(a.y, b.y);
+                        float right = (std::max)(a.x + a.w, b.x + b.w);
+                        float bottom = (std::max)(a.y + a.h, b.y + b.h);
+                        rects[i] = LiquidPillRect{left, top, right - left, bottom - top, (std::max)(a.r, b.r)};
+                        rects.erase(rects.begin() + j);
+                    } else {
+                        ++j;
+                    }
+                }
+            }
         }
     }
     {
@@ -953,13 +982,9 @@ static double TrayReservedHeight() {
     return scale > 0.0 ? static_cast<double>(rc.bottom - rc.top) / scale : 0.0;
 }
 
-// One curve and length for every dock movement (layout Offset and merged-dock render shift), so they stay in step.
-// Balanced ease-in-out (~300ms) timed to match Windows 11's native app icon slide-up animation.
-static constexpr float kSlideEase1X = 0.35f, kSlideEase1Y = 0.0f, kSlideEase2X = 0.20f, kSlideEase2Y = 1.0f;
-static constexpr std::chrono::milliseconds kSlideDuration{300};
 // Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
 // so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
-static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift) {
+static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift, bool publish = true) {
     try {
         auto tt = el.RenderTransform().try_as<media::TranslateTransform>();
         if (!tt) {
@@ -969,30 +994,7 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
         if (vertical) tt.Y(shift); else tt.X(shift);
     } catch (...) {
     }
-    PublishLiquidPills();
-}
-
-// Smooth GPU implicit animation for horizontal position (Offset only — no Size lag so no empty ghost slot appears).
-static void EnableSmoothShellSlide(xaml::UIElement const& el) {
-    try {
-        auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
-        if (!visual) return;
-        auto compositor = visual.Compositor();
-        if (!compositor) return;
-
-        auto ease = compositor.CreateCubicBezierEasingFunction(
-            num::float2{kSlideEase1X, kSlideEase1Y}, num::float2{kSlideEase2X, kSlideEase2Y});
-
-        auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
-        offsetAnim.Target(L"Offset");
-        offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", ease);
-        offsetAnim.Duration(kSlideDuration);
-
-        auto implicit = compositor.CreateImplicitAnimationCollection();
-        implicit.Insert(L"Offset", offsetAnim);
-        visual.ImplicitAnimations(implicit);
-    } catch (...) {
-    }
+    if (publish) PublishLiquidPills();
 }
 
 // Quick Settings, Notifications/Calendar, Start and Search live in their own UWP host processes, not in Explorer.
@@ -1403,7 +1405,7 @@ private:
                 // When left-aligned, Windows widens LaunchListButton (45px vs 40px); trim left padding to keep both ends visually symmetric.
                 double leftPad = startAligned ? 0.0 : 3.0;
                 setProp(controls::Grid::PaddingProperty(), winrt::box_value(xaml::Thickness{leftPad, 0.0, 3.0, 0.0}));
-                bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
+                bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom || edge == TaskbarEdge::Top);
                 xaml::Thickness rootMargin = reflectMode
                     ? xaml::Thickness{0.0, 0.0, 0.0, 6.0}
                     : (edge == TaskbarEdge::Top ? xaml::Thickness{0.0, 4.0, 0.0, 2.0} : xaml::Thickness{0.0, 2.0, 0.0, 4.0});
@@ -1424,7 +1426,7 @@ private:
             bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
             if (cfg.style == STYLE_CLEAR && !merged) return;
             bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
-            bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
+            bool reflectMode = (cfg.style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom || edge == TaskbarEdge::Top);
             double edgeGap = merged ? 0.0 : 8.0;
             xaml::Thickness margin = vertical
                 ? xaml::Thickness{2.0, 0.0, 2.0, edgeGap}
@@ -1499,7 +1501,7 @@ private:
         if (name == L"ExperienceToggleButtonRootPanel"
             && parentType == L"Taskbar.AugmentedEntryPointButton") {
             if (ReadGlassConfig().style == STYLE_CLEAR) return;
-            bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom);
+            bool reflectMode = (ReadGlassConfig().style == STYLE_ICON_REFLECT) && (edge == TaskbarEdge::Bottom || edge == TaskbarEdge::Top);
             xaml::Thickness margin = vertical
                 ? (edge == TaskbarEdge::Right ? xaml::Thickness{2.0, 8.0, 4.0, 0.0} : xaml::Thickness{4.0, 8.0, 2.0, 0.0})
                 : (reflectMode
@@ -1700,7 +1702,8 @@ private:
     }
 
     void AttachStripReflection(xaml::DependencyObject const& stripObj, bool isSystemTray = false) {
-        if (GetTaskbarEdge() != TaskbarEdge::Bottom) return;
+        TaskbarEdge edge = GetTaskbarEdge();
+        if (edge != TaskbarEdge::Bottom && edge != TaskbarEdge::Top) return;
         try {
             auto stripFe = stripObj.try_as<xaml::FrameworkElement>();
             auto stripEl = stripObj.try_as<xaml::UIElement>();
@@ -1860,7 +1863,7 @@ private:
             if (!split && !vertical) {
                 // Horizontal seamless single-pill merge: expand RootGrid's right padding to host SystemTrayFrame
                 // on top so there is strictly one background, one blur, one border, and one ThemeShadow.
-                if (auto tf = taskFrame.try_as<xaml::UIElement>()) SetRenderShift(tf, false, 0.0);
+                if (auto tf = taskFrame.try_as<xaml::UIElement>()) SetRenderShift(tf, false, 0.0, false);
                 double wantLeft = startAligned ? 0.0 : 3.0;
                 double wantRight = 3.0 + trayW;
                 auto curPad = winrt::unbox_value_or<xaml::Thickness>(
@@ -1878,8 +1881,9 @@ private:
                 double targetTrayLeft = rootLeft + totalW - trayW;
                 double baseTrayLeft = winW - trayW;
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SetRenderShift(tr, false, targetTrayLeft - baseTrayLeft);
+                    SetRenderShift(tr, false, targetTrayLeft - baseTrayLeft, false);
                 }
+                PublishLiquidPills();
                 return;
             }
 
@@ -1894,10 +1898,10 @@ private:
                 double baseTrayLeft = winW - trayW;
 
                 if (auto tf = taskFrame.try_as<xaml::UIElement>()) {
-                    SetRenderShift(tf, false, targetAppsLeft - baseAppsLeft);
+                    SetRenderShift(tf, false, targetAppsLeft - baseAppsLeft, false);
                 }
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SetRenderShift(tr, false, (targetAppsLeft + appsW + joinGap) - baseTrayLeft);
+                    SetRenderShift(tr, false, (targetAppsLeft + appsW + joinGap) - baseTrayLeft, false);
                 }
             } else {
                 // Vertical merge: keep RootGrid padding untouched so Explorer never squeezes apps into "...".
@@ -1910,11 +1914,12 @@ private:
                 double baseAppsTop = startAligned ? 4.0 : (winH - appsH) * 0.5;
                 double baseTrayTop = winH - trayH;
 
-                SetRenderShift(rootGrid, true, targetAppsTop - baseAppsTop);
+                SetRenderShift(rootGrid, true, targetAppsTop - baseAppsTop, false);
                 if (auto tr = trayFrame.try_as<xaml::UIElement>()) {
-                    SetRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop);
+                    SetRenderShift(tr, true, (targetAppsTop + appsH + vGap) - baseTrayTop, false);
                 }
             }
+            PublishLiquidPills();
         } catch (...) {
         }
     }
@@ -1933,15 +1938,6 @@ private:
                 m_taskbarFrame = winrt::make_weak(obj);
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
-            // Merged: the dock and tray are placed by render shifts, and an Offset slide on top of them makes the
-            // tray's chevron and icons ride over the last app icons, so no implicit slide there.
-            if ((ReadGlassConfig().trayLayout & TRAY_MERGED) == 0) {
-                if (auto el = obj.try_as<xaml::UIElement>()) {
-                    SlideOrDefer(el);
-                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_implicitTargets.push_back(winrt::make_weak(el));
-                }
-            }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 try { fe.UpdateLayout(); } catch (...) {}
             }
@@ -2603,7 +2599,6 @@ private:
             }
             ApplyLayoutProps(obj, type, name, parentType, true);
             if (auto el = obj.try_as<xaml::UIElement>()) {
-                SlideOrDefer(el);
                 float shadowZ = TaskbarPillShadowZ(style);
                 if (shadowZ > 0.0f) {
                     try {
@@ -2642,16 +2637,6 @@ private:
         } catch (...) {
         }
         return stack && control && notification;
-    }
-
-    // While a style reload re-applies everything, layout jumps from native back to styled positions; animating those
-    // would make the dock tumble on every slider tick. So the slide animation is switched on only after layout settles.
-    void SlideOrDefer(xaml::UIElement const& el) {
-        if (m_deferSlide) {
-            m_deferredSlides.push_back(winrt::make_weak(el));
-        } else {
-            EnableSmoothShellSlide(el);
-        }
     }
 
     template <typename Fn>
@@ -3139,7 +3124,6 @@ private:
             }
             m_tracked = alive;
         }
-        m_deferSlide = true;
         for (auto& t : alive) {
             try {
                 if (auto obj = t.target.get()) {
@@ -3155,17 +3139,20 @@ private:
             } catch (...) {
             }
         }
-        m_deferSlide = false;
-        std::vector<winrt::weak_ref<xaml::UIElement>> deferred;
-        deferred.swap(m_deferredSlides);
-        for (auto& w : deferred) {
-            try {
-                if (auto el = w.get()) {
-                    el.UpdateLayout();
-                    EnableSmoothShellSlide(el);
-                }
-            } catch (...) {
+        xaml::DependencyObject anchor{nullptr};
+        for (auto& t : alive) {
+            if (auto o = t.target.get()) {
+                anchor = o;
+                break;
             }
+        }
+        if (anchor) {
+            AddRef();
+            RunOnObjectThread(anchor, [this]() {
+                UpdateMergedDockLayout();
+                PublishLiquidPills();
+                Release();
+            });
         }
     }
 
@@ -3659,12 +3646,10 @@ private:
     winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
-    bool m_deferSlide = false;
     bool m_splitNeedsRebuild = false;  // split tray was styled before its groups were ready
     int m_splitRetries = 0;
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
-    std::vector<winrt::weak_ref<xaml::UIElement>> m_deferredSlides;
     std::atomic<bool> m_orientationSwitched{false};
     std::atomic<bool> m_forceFullReload{false}; // taskbar edge changed: layout must be rebuilt, not just brushes
     std::thread m_watcher;
