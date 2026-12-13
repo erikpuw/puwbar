@@ -69,6 +69,14 @@ public:
         }
     }
 
+    xaml::UIElement UnderlayElement() const {
+        try {
+            return m_underlay.get();
+        } catch (...) {
+            return nullptr;
+        }
+    }
+
     void Hide() {
         std::lock_guard<std::mutex> lock(m_gpuMutex);
         m_rects.clear();

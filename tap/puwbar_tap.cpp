@@ -607,6 +607,7 @@ static bool g_liquidDdaExcluded = false;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static InProcLiquid g_inProcLiquid;
+static bool g_liquidBatching = false;
 
 static void SetTaskbarDdaExcluded(bool on) {
     if (on == g_liquidDdaExcluded) return;
@@ -634,6 +635,7 @@ static double ElementCornerRadius(xaml::FrameworkElement const& fe) {
 
 // Measures every live pill on the main taskbar and hands the set to puwbar.exe when it moved. UI thread only.
 static void PublishLiquidPills() {
+    if (g_liquidBatching) return;
     std::vector<winrt::weak_ref<xaml::FrameworkElement>> pills;
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
@@ -650,6 +652,7 @@ static void PublishLiquidPills() {
 
     std::vector<LiquidPillRect> rects;
     xaml::FrameworkElement sampleFe{nullptr};
+    auto refEl = g_inProcLiquid.UnderlayElement();
     for (auto const& w : pills) {
         if (rects.size() >= kLiquidMaxPills) break;
         try {
@@ -663,7 +666,7 @@ static void PublishLiquidPills() {
                 if (std::abs(size.Width - winW) > 2.0 || std::abs(size.Height - winH) > 2.0) continue;
             }
             if (!sampleFe) sampleFe = fe;
-            auto b = fe.TransformToVisual(nullptr).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
+            auto b = fe.TransformToVisual(refEl).TransformBounds(winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
             rects.push_back(LiquidPillRect{
                 static_cast<float>(std::round(b.X * scale)),
                 static_cast<float>(std::round(b.Y * scale)),
@@ -3061,6 +3064,14 @@ private:
             PublishLiquidPills();
             return;
         }
+        struct BatchGuard {
+            bool active = true;
+            ~BatchGuard() {
+                if (active) g_liquidBatching = false;
+            }
+        } batchGuard;
+        g_liquidBatching = true;
+
         RestoreAllOnUiThread(false);
         m_restoring.store(false);
         std::vector<TrackedElement> alive;
@@ -3096,15 +3107,34 @@ private:
         }
         if (anchor) {
             AddRef();
-            RunOnObjectThread(anchor, [this]() {
+            RunOnObjectThread(anchor, [this, anchor]() {
                 UpdateMergedDockLayout();
-                PublishLiquidPills();
+                try {
+                    if (auto rootFe = anchor.try_as<xaml::FrameworkElement>()) {
+                        if (auto root = rootFe.XamlRoot()) {
+                            if (auto contentFe = root.Content().try_as<xaml::FrameworkElement>()) {
+                                contentFe.UpdateLayout();
+                            }
+                        }
+                    }
+                } catch (...) {
+                }
+                g_liquidBatching = false;
                 if (ReadGlassConfig().style != STYLE_LIQUID_GLASS) {
                     ClearLiquidPills(true);
+                } else {
+                    {
+                        std::lock_guard<std::mutex> lock(g_liquidMutex);
+                        g_liquidPublishedParams = false;
+                    }
+                    PublishLiquidPills();
                 }
                 Release();
             });
+        } else {
+            g_liquidBatching = false;
         }
+        batchGuard.active = false;
     }
 
     void DispatchReload() {
