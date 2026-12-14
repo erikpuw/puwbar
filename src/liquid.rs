@@ -1164,12 +1164,43 @@ unsafe fn run(bridge: Bridge) {
                 if let Some(&[bx, by, bw, bh]) = buttons.iter().find(|b| {
                     cx >= b[0] - 1.0 && cx <= b[0] + b[2] + 1.0 && cy >= b[1] - 1.0 && cy <= b[1] + b[3] + 1.0
                 }) {
-                    let target_rect = [
-                        bx + bw * 0.5,
-                        by + bh * 0.5,
-                        (bw * 0.5 - 2.0 * scale).max(12.0),
-                        (bh * 0.5 - 4.0 * scale).max(12.0),
-                    ];
+                    let bcx = bx + bw * 0.5;
+                    let bcy = by + bh * 0.5;
+                    let inset = 3.5 * scale;
+                    let mut hcx = bcx;
+                    let mut hcy = bcy;
+                    let mut hhw = (bw * 0.5 - 2.0 * scale).max(10.0);
+                    let mut hhh = (bh * 0.5 - inset).max(10.0);
+                    if let Some(&PillRect { x: px, y: py, w: pw, h: ph, .. }) = pills.iter().find(|p| {
+                        bcx >= p.x - 2.0 && bcx <= p.x + p.w + 2.0 && bcy >= p.y - 2.0 && bcy <= p.y + p.h + 2.0
+                    }) {
+                        if pw >= ph {
+                            // Horizontal pill: match top & bottom inset evenly so bottom rim + shadow never clip
+                            hcy = py + ph * 0.5;
+                            hhh = (ph * 0.5 - inset).min(hhh).max(10.0);
+                            let min_x = px + inset;
+                            let max_x = px + pw - inset;
+                            let l = (hcx - hhw).max(min_x);
+                            let r = (hcx + hhw).min(max_x);
+                            if r > l + 4.0 {
+                                hcx = (l + r) * 0.5;
+                                hhw = (r - l) * 0.5;
+                            }
+                        } else {
+                            // Vertical pill: match left & right inset evenly
+                            hcx = px + pw * 0.5;
+                            hhw = (pw * 0.5 - inset).min(hhw).max(10.0);
+                            let min_y = py + inset;
+                            let max_y = py + ph - inset;
+                            let t = (hcy - hhh).max(min_y);
+                            let b = (hcy + hhh).min(max_y);
+                            if b > t + 4.0 {
+                                hcy = (t + b) * 0.5;
+                                hhh = (b - t) * 0.5;
+                            }
+                        }
+                    }
+                    let target_rect = [hcx, hcy, hhw, hhh];
                     target_ha = 1.0;
                     if hover_alpha < 0.02 {
                         smooth_hover = target_rect;
