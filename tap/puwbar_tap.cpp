@@ -1198,7 +1198,7 @@ static void PublishLiquidPills() {
                 }
                 std::function<void(xaml::DependencyObject const&, int)> collectTrayButtons =
                     [&](xaml::DependencyObject const& node, int depth) {
-                        if (!node || depth > 8 || buttons.size() >= kLiquidMaxButtons) return;
+                        if (!node || depth > 10 || buttons.size() >= kLiquidMaxButtons) return;
                         try {
                             if (auto fe = node.try_as<xaml::FrameworkElement>()) {
                                 if (fe.Visibility() != xaml::Visibility::Visible) return;
@@ -1207,7 +1207,9 @@ static void PublishLiquidPills() {
                                 std::wstring ctype(winrt::get_class_name(node));
                                 if (ctype == L"SystemTray.NotifyIconView"
                                     || ctype == L"SystemTray.ChevronIconView"
-                                    || ctype == L"SystemTray.OmniButton") {
+                                    || ctype == L"SystemTray.OmniButton"
+                                    || ctype == L"SystemTray.IconView"
+                                    || cname == L"ContainerGrid") {
                                     double cw = fe.ActualWidth(), chH = fe.ActualHeight();
                                     if (cw >= 14.0 && chH >= 14.0) {
                                         auto cb = fe.TransformToVisual(nullptr).TransformBounds(

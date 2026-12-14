@@ -291,16 +291,6 @@ float4 glass_px(VSOut inp) {
             float h_sdf = sdRoundBox(p, hover_rect.xy, h_half, h_rad);
             float h_mask = saturate(0.5 - h_sdf) * hover_alpha;
 
-            // Subtle contact drop shadow underneath so the glass tile lifts off the bar (skip on Flat Frosted)
-            if (st != 3 && h_sdf > -0.5 && h_sdf < 5.5 * scale) {
-                float sh_d = sdRoundBox(p - float2(0.0, 1.5 * scale), hover_rect.xy, h_half, h_rad);
-                if (sh_d > 0.0) {
-                    float sh_str = (st == 6) ? 0.20 : ((st == 0) ? 0.18 : 0.16);
-                    float sh = exp(-sh_d / (2.0 * scale)) * sh_str * hover_alpha * (1.0 - h_mask);
-                    col *= (1.0 - sh);
-                }
-            }
-
             if (h_mask > 0.001) {
                 float2 h_grad = float2(
                     sdRoundBox(p + float2(eps, 0.0), hover_rect.xy, h_half, h_rad)
@@ -312,7 +302,7 @@ float4 glass_px(VSOut inp) {
                 float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
                 float h_top = smoothstep(0.2, -0.85, h_nrm.y);
                 float h_rim_w = lerp(0.16, lerp(0.42, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
-                float h_fres = smoothstep(-1.6 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                float h_fres = smoothstep(-1.05 * scale, -0.30 * scale, h_sdf) * (1.0 - smoothstep(-0.08 * scale, 0.42 * scale, h_sdf));
                 float3 lens_col = col;
 
                 if (st == 6) {
@@ -336,7 +326,7 @@ float4 glass_px(VSOut inp) {
                     float3 h_rsrc = frostAt(p + h_nrm * 2.5 * scale);
                     float h_rlum = dot(h_rsrc, float3(0.2126, 0.7152, 0.0722));
                     float3 h_rcol = lerp(float3(1.0, 1.0, 1.0), saturateColor(h_rsrc, 1.65), 0.35);
-                    float h_halo = smoothstep(-4.0 * scale, -0.4 * scale, h_sdf);
+                    float h_halo = smoothstep(-2.5 * scale, -0.35 * scale, h_sdf);
                     lens_col = lerp(lens_col, h_rcol, h_halo * h_halo * (1.0 - h_fres) * (0.025 + 0.02 * h_top + 0.14 * h_rlum) * h_rim_w);
                     lens_col = lerp(lens_col, h_rcol, h_fres * (0.14 + 0.06 * h_top + 0.44 * h_rlum) * h_rim_w);
                 } else if (st == 1) {
@@ -352,7 +342,7 @@ float4 glass_px(VSOut inp) {
                     lens_col = frostAt(p);
                     lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.88);
                     lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), is_dark > 0.5 ? 0.045 : 0.06);
-                    float h_thin = smoothstep(-1.1 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                    float h_thin = smoothstep(-0.90 * scale, -0.28 * scale, h_sdf) * (1.0 - smoothstep(-0.08 * scale, 0.40 * scale, h_sdf));
                     lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * (is_dark > 0.5 ? 0.24 : 0.36) * h_rim_w);
                 } else {
                     // Frosted Glass (0): raised frosted tile + gentle top sheen + crisp top-biased rim
