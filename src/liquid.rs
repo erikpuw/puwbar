@@ -274,12 +274,19 @@ float4 glass_px(VSOut inp) {
     }
 
     if (interactive_on > 0.5) {
-        // 1. Soft sliding hover glow under cursor (focused on 1 icon ~44px)
+        // 1. Sleek rounded-pill sliding glass hover highlight under cursor
         if (cursor_alpha > 0.005) {
-            float2 d_cur = (p - cursor_pos) / float2(14.0 * scale, 14.0 * scale);
-            float hover_glow = exp(-dot(d_cur, d_cur) * 1.65) * cursor_alpha;
-            float glow_a = (is_dark > 0.5 ? 0.11 : 0.15) * hover_glow;
-            col = lerp(col, float3(1.0, 1.0, 1.0), glow_a);
+            float2 h_center = vertical
+                ? float2(canvas_size.x * 0.5, cursor_pos.y)
+                : float2(cursor_pos.x, canvas_size.y * 0.5);
+            float2 h_half = float2(18.0, 17.0) * scale;
+            float h_rad = 7.5 * scale;
+            float2 h_q = abs(p - h_center) - h_half + h_rad;
+            float h_sdf = length(max(h_q, 0.0)) + min(max(h_q.x, h_q.y), 0.0) - h_rad;
+            float h_fill = saturate(0.5 - h_sdf);
+            float h_edge = smoothstep(-1.4 * scale, -0.2 * scale, h_sdf) * (1.0 - smoothstep(0.0, 0.7 * scale, h_sdf));
+            col = lerp(col, float3(1.0, 1.0, 1.0), h_fill * cursor_alpha * (is_dark > 0.5 ? 0.11 : 0.16));
+            col = lerp(col, float3(1.0, 1.0, 1.0), h_edge * cursor_alpha * (is_dark > 0.5 ? 0.16 : 0.24));
 
             // 2. Cursor-reactive specular rim (crisp thin rim, slightly brighter within 1-icon width)
             float2 d_rim = (p - cursor_pos) / (26.0 * scale);

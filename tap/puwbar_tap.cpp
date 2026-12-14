@@ -89,6 +89,7 @@ struct GlassConfig {
     int taskbarBlur = 6;  // 0..30 px
     int popupBlur = 12;   // 0..30 px
     int trayLayout = TRAY_SEPARATE;
+    bool interactive = true;
     bool stop = false;
 
     uint64_t packed() const {
@@ -100,7 +101,8 @@ struct GlassConfig {
             | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
             | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
             | (static_cast<uint64_t>(trayLayout & 0x3) << 48)
-            | (static_cast<uint64_t>(popupTheme & 0x3) << 52);
+            | (static_cast<uint64_t>(popupTheme & 0x3) << 52)
+            | (static_cast<uint64_t>(interactive ? 1 : 0) << 54);
     }
 };
 
@@ -198,6 +200,9 @@ static GlassConfig ReadGlassConfig() {
     if (*p == ':' && p[1] != '\0') {
         int parsedPopupTheme = static_cast<int>(strtol(p + 1, &p, 10));
         cfg.popupTheme = (parsedPopupTheme == THEME_LIGHT || parsedPopupTheme == THEME_DARK) ? parsedPopupTheme : THEME_SYSTEM;
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.interactive = (strtol(p + 1, &p, 10) != 0);
     }
     return cfg;
 }
@@ -1551,6 +1556,7 @@ public:
 
             std::wstring parentType;
             bool inMainTaskbarBackground = false;
+            bool inTaskbarButton = false;
             bool hasDispatcher = false;
             IXamlDiagnostics* diag = nullptr;
             {
@@ -1561,8 +1567,15 @@ public:
                     parentType = it->second.type;
                 }
                 inMainTaskbarBackground = HasAncestorNameLocked(relation.Parent, L"BackgroundControl");
+                if (!inMainTaskbarBackground && (meta.name == L"BackgroundElement" || meta.name == L"BackgroundStroke")) {
+                    inTaskbarButton = (HasAncestorNameLocked(relation.Parent, L"IconPanel")
+                        || HasAncestorNameLocked(relation.Parent, L"ExperienceToggleButtonRootPanel"))
+                        && !HasAncestorNameLocked(relation.Parent, L"OverflowFlyoutList");
+                }
                 hasDispatcher = (m_dispatcher != nullptr);
-                std::wstring effectiveParentPreview = inMainTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
+                std::wstring effectiveParentPreview = inMainTaskbarBackground
+                    ? L"Taskbar.BackgroundControl"
+                    : (inTaskbarButton ? L"Taskbar.ButtonHover" : parentType);
                 if (!IsInteresting(meta.type, meta.name, effectiveParentPreview) && hasDispatcher) {
                     return S_OK;
                 }
@@ -1580,7 +1593,9 @@ public:
             winrt::Windows::Foundation::IInspectable insp{raw, winrt::take_ownership_from_abi};
             if (auto depObj = insp.try_as<xaml::DependencyObject>()) {
                 CaptureDispatcher(depObj);
-                std::wstring effectiveParent = inMainTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
+                std::wstring effectiveParent = inMainTaskbarBackground
+                    ? L"Taskbar.BackgroundControl"
+                    : (inTaskbarButton ? L"Taskbar.ButtonHover" : parentType);
                 if (IsInteresting(meta.type, meta.name, effectiveParent)) {
                     {
                         std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -1654,6 +1669,8 @@ private:
             || (type == L"Taskbar.TaskbarBackground" && name == L"BackgroundControl")
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
+            || ((name == L"BackgroundElement" || name == L"BackgroundStroke")
+                && parentType == L"Taskbar.ButtonHover")
             || name == L"ScreenEdgeStroke"
             || name == L"HoverFlyoutBackgroundControl"
             || name == L"HoverFlyoutBackground"
@@ -2206,6 +2223,8 @@ private:
         if ((type == L"Taskbar.TaskbarBackground" && name == L"BackgroundControl")
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
+            || ((name == L"BackgroundElement" || name == L"BackgroundStroke")
+                && parentType == L"Taskbar.ButtonHover")
             || name == L"ScreenEdgeStroke") {
             if (name == L"BackgroundFill") {
                 if (auto sh = obj.try_as<shapes::Shape>()) {
@@ -2214,6 +2233,34 @@ private:
                 }
             }
             SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+            return;
+        }
+
+        // 3a. Hide Windows' native grey hover box on taskbar buttons when InteractiveGlass is ON.
+        if ((name == L"BackgroundElement" || name == L"BackgroundStroke")
+            && parentType == L"Taskbar.ButtonHover") {
+            GlassConfig cfg = ReadGlassConfig();
+            if (cfg.interactive && UsesOverlayPills(cfg.style)) {
+                SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+                try {
+                    auto token = obj.RegisterPropertyChangedCallback(
+                        xaml::UIElement::VisibilityProperty(),
+                        [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
+                            try {
+                                GlassConfig c = ReadGlassConfig();
+                                if (!c.interactive || !UsesOverlayPills(c.style)) return;
+                                auto cur = winrt::unbox_value_or<xaml::Visibility>(sender.GetValue(dp), xaml::Visibility::Collapsed);
+                                if (cur != xaml::Visibility::Collapsed) {
+                                    sender.SetValue(dp, winrt::box_value(xaml::Visibility::Collapsed));
+                                }
+                            } catch (...) {
+                            }
+                        });
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_propCallbacks.push_back({winrt::make_weak(obj), xaml::UIElement::VisibilityProperty(), token});
+                } catch (...) {
+                }
+            }
             return;
         }
 
@@ -2872,7 +2919,8 @@ private:
         bool forced = m_forceFullReload.exchange(false);
         bool eligible = m_hasLastCfg && !forced && !cfg.stop && cfg.style != STYLE_WIN11
             && cfg.style == m_lastCfg.style && cfg.surfaces == m_lastCfg.surfaces
-            && cfg.trayLayout == m_lastCfg.trayLayout && m_lastCfg.style != STYLE_WIN11;
+            && cfg.trayLayout == m_lastCfg.trayLayout && cfg.interactive == m_lastCfg.interactive
+            && m_lastCfg.style != STYLE_WIN11;
         m_lastCfg = cfg;
         m_hasLastCfg = true;
         if (!eligible) return false;
