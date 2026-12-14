@@ -1156,20 +1156,20 @@ unsafe fn run(bridge: Bridge) {
                 }) {
                     let bcx = bx + bw * 0.5;
                     let bcy = by + bh * 0.5;
-                    let inset = 3.5 * scale;
+                    let edge_pad = 2.5 * scale;
                     let mut hcx = bcx;
                     let mut hcy = bcy;
                     let mut hhw = (bw * 0.5 - 2.0 * scale).max(10.0);
-                    let mut hhh = (bh * 0.5 - inset).max(10.0);
+                    let mut hhh = (bh * 0.5 - edge_pad).max(10.0);
                     if let Some(&PillRect { x: px, y: py, w: pw, h: ph, .. }) = pills.iter().find(|p| {
                         bcx >= p.x - 2.0 && bcx <= p.x + p.w + 2.0 && bcy >= p.y - 2.0 && bcy <= p.y + p.h + 2.0
                     }) {
                         if pw >= ph {
-                            // Horizontal pill: match top & bottom inset evenly so bottom rim + shadow never clip
-                            hcy = py + ph * 0.5;
-                            hhh = (ph * 0.5 - inset).min(hhh).max(10.0);
-                            let min_x = px + inset;
-                            let max_x = px + pw - inset;
+                            // Horizontal pill: stay centered on the icon (bcy) and bound half-height symmetrically inside pill
+                            let max_h = (bcy - (py + edge_pad)).min((py + ph - edge_pad) - bcy);
+                            hhh = hhh.min(max_h).max(10.0);
+                            let min_x = px + edge_pad;
+                            let max_x = px + pw - edge_pad;
                             let l = (hcx - hhw).max(min_x);
                             let r = (hcx + hhw).min(max_x);
                             if r > l + 4.0 {
@@ -1177,11 +1177,11 @@ unsafe fn run(bridge: Bridge) {
                                 hhw = (r - l) * 0.5;
                             }
                         } else {
-                            // Vertical pill: match left & right inset evenly
-                            hcx = px + pw * 0.5;
-                            hhw = (pw * 0.5 - inset).min(hhw).max(10.0);
-                            let min_y = py + inset;
-                            let max_y = py + ph - inset;
+                            // Vertical pill: stay centered on the icon (bcx) and bound half-width symmetrically inside pill
+                            let max_w = (bcx - (px + edge_pad)).min((px + pw - edge_pad) - bcx);
+                            hhw = hhw.min(max_w).max(10.0);
+                            let min_y = py + edge_pad;
+                            let max_y = py + ph - edge_pad;
                             let t = (hcy - hhh).max(min_y);
                             let b = (hcy + hhh).min(max_y);
                             if b > t + 4.0 {
