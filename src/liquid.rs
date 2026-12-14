@@ -1165,9 +1165,11 @@ unsafe fn run(bridge: Bridge) {
                         bcx >= p.x - 2.0 && bcx <= p.x + p.w + 2.0 && bcy >= p.y - 2.0 && bcy <= p.y + p.h + 2.0
                     }) {
                         if pw >= ph {
-                            // Horizontal pill: stay centered on the icon (bcy) and bound half-height symmetrically inside pill
+                            // Horizontal pill: stay centered on the icon and trim 2px off the bottom edge to match visual icon center
                             let max_h = (bcy - (py + edge_pad)).min((py + ph - edge_pad) - bcy);
                             hhh = hhh.min(max_h).max(10.0);
+                            hcy -= 1.0 * scale;
+                            hhh = (hhh - 1.0 * scale).max(10.0);
                             let min_x = px + edge_pad;
                             let max_x = px + pw - edge_pad;
                             let l = (hcx - hhw).max(min_x);
