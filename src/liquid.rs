@@ -281,10 +281,13 @@ float4 glass_px(VSOut inp) {
             float glow_a = (is_dark > 0.5 ? 0.11 : 0.15) * hover_glow;
             col = lerp(col, float3(1.0, 1.0, 1.0), glow_a);
 
-            // 2. Cursor-reactive specular rim (tightened to 1-icon width)
-            float2 d_rim = (p - cursor_pos) / (24.0 * scale);
-            float rim_spot = exp(-dot(d_rim, d_rim) * 1.55) * cursor_alpha;
-            col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * rim_spot * (is_dark > 0.5 ? 0.62 : 0.75));
+            // 2. Cursor-reactive specular rim (tightened to 1-icon width, ~1.5px thicker & slightly brighter)
+            float2 d_rim = (p - cursor_pos) / (26.0 * scale);
+            float rim_spot = exp(-dot(d_rim, d_rim) * 1.50) * cursor_alpha;
+            float cursor_rim = smoothstep(-3.6 * scale, -0.4 * scale, sdf) * (1.0 - smoothstep(0.0, 0.55 * scale, sdf));
+            float rim_bloom = smoothstep(-5.5 * scale, -0.5 * scale, sdf) * (1.0 - cursor_rim);
+            col = lerp(col, float3(1.0, 1.0, 1.0), rim_bloom * rim_spot * 0.14);
+            col = lerp(col, float3(1.0, 1.0, 1.0), cursor_rim * rim_spot * (is_dark > 0.5 ? 0.78 : 0.88));
         }
 
         // 3. Click press pulse (tight 1-icon light wave over 240ms)
