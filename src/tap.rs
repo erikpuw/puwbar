@@ -50,6 +50,7 @@ const TASKBAR_BLUR_VALUE: &str = "TaskbarBlur";
 const POPUP_BLUR_VALUE: &str = "PopupBlur";
 const TRAY_LAYOUT_VALUE: &str = "TrayLayout";
 const MERGE_TRAY_VALUE: &str = "MergeTray";
+const INTERACTIVE_GLASS_VALUE: &str = "InteractiveGlass";
 const DEFAULT_TASKBAR_TINT: u32 = 20;
 const DEFAULT_POPUP_TINT: u32 = 35;
 const DEFAULT_TASKBAR_BLUR: u32 = 6;
@@ -369,6 +370,14 @@ unsafe fn save_popup_blur(px: u32) {
     sync_current_glass_cfg();
 }
 
+unsafe fn read_interactive_glass() -> bool {
+    read_reg_dword(INTERACTIVE_GLASS_VALUE, 1) != 0
+}
+
+unsafe fn save_interactive_glass(on: bool) {
+    save_reg_dword(INTERACTIVE_GLASS_VALUE, u32::from(on));
+}
+
 unsafe fn save_tray_layout(layout: u32) {
     save_reg_dword(TRAY_LAYOUT_VALUE, layout.min(3));
     sync_current_glass_cfg();
@@ -385,6 +394,7 @@ pub(crate) struct Prefs {
     pub taskbar_blur: u32,
     pub popup_blur: u32,
     pub tray_layout: u32,
+    pub interactive_glass: bool,
     pub autostart: bool,
     pub english: bool,
 }
@@ -412,6 +422,7 @@ pub(crate) fn prefs() -> Prefs {
             taskbar_blur: read_taskbar_blur(),
             popup_blur: read_popup_blur(),
             tray_layout: read_tray_layout(),
+            interactive_glass: read_interactive_glass(),
             autostart: is_autostart_enabled(),
             english: read_lang() == Lang::En,
         }
@@ -479,6 +490,13 @@ pub(crate) fn apply_tray_layout(layout: u32) {
         save_tray_layout(layout);
         signal_reload();
     }
+}
+
+pub(crate) fn apply_interactive_glass(on: bool) {
+    unsafe {
+        save_interactive_glass(on);
+    }
+    crate::liquid::set_interactive(on);
 }
 
 pub(crate) fn toggle_surface(bit: u32) {
@@ -1206,6 +1224,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         // Sync persisted enabled surfaces, taskbar style, theme & tint for Explorer and AppContainer hosts.
         sync_current_glass_cfg();
         // Liquid Glass shader: idle until the tap publishes pills, so it is started whatever the style.
+        crate::liquid::set_interactive(read_interactive_glass());
         crate::liquid::spawn();
 
         // Boost priority during initial attach so PuwBar styles Explorer as soon as XAML initializes.

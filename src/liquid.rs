@@ -7,11 +7,11 @@
 //! near the rim, a slight RGB prism, the sharp backdrop showing through at the rim, a saturation lift, a rim line lit
 //! by the backdrop's own colour and a thin shadow clinging to the side walls.
 
-use std::sync::atomic::{fence, AtomicI32, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, Result, PCSTR};
-use windows::Win32::Foundation::{LocalFree, E_FAIL, HANDLE, HLOCAL, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, E_FAIL, HANDLE, HLOCAL, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::{
@@ -36,7 +36,7 @@ use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToS
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetForegroundWindow, GetWindow, GetWindowRect,
@@ -59,6 +59,18 @@ const UNDER_BAR_REFRESH: Duration = Duration::from_millis(500);
 /// Idle wait for a new desktop frame; bounds how late a pill move is noticed while nothing on screen changes.
 const IDLE_WAIT_MS: u32 = 16;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
+
+static INTERACTIVE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_interactive(on: bool) {
+    INTERACTIVE.store(on, Ordering::Relaxed);
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, CHANGED_NAME) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -97,7 +109,12 @@ cbuffer Params : register(b0) {
     float count;
     float style_id;
     float is_dark;
-    float _pad0;
+    float interactive_on;
+    float2 cursor_pos;
+    float cursor_alpha;
+    float pulse_age;
+    float2 pulse_pos;
+    float2 _pad1;
     float4 pills[16];
     float4 radii[4];
 };
@@ -256,6 +273,32 @@ float4 glass_px(VSOut inp) {
         col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * (is_dark > 0.5 ? 0.24 : 0.38) * rim_on);
     }
 
+    if (interactive_on > 0.5) {
+        // 1. Soft sliding hover glow under cursor (harmonizes with native Windows hover tiles)
+        if (cursor_alpha > 0.005) {
+            float2 d_cur = (p - cursor_pos) / float2(26.0 * scale, 22.0 * scale);
+            float hover_glow = exp(-dot(d_cur, d_cur) * 1.15) * cursor_alpha;
+            float glow_a = (is_dark > 0.5 ? 0.13 : 0.18) * hover_glow;
+            col = lerp(col, float3(1.0, 1.0, 1.0), glow_a);
+
+            // 2. Cursor-reactive specular rim (brightens glass border near cursor)
+            float2 d_rim = (p - cursor_pos) / (68.0 * scale);
+            float rim_spot = exp(-dot(d_rim, d_rim) * 1.35) * cursor_alpha;
+            col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * rim_spot * (is_dark > 0.5 ? 0.62 : 0.75));
+        }
+
+        // 3. Click press pulse (soft expanding light wave over 240ms)
+        if (pulse_age < 0.99) {
+            float dist_p = length(p - pulse_pos);
+            float ring_r = (8.0 + pulse_age * 42.0) * scale;
+            float ring = exp(-pow((dist_p - ring_r) / (8.5 * scale), 2.0));
+            float core = exp(-pow(dist_p / (22.0 * scale), 2.0));
+            float fade = (1.0 - pulse_age) * (1.0 - pulse_age);
+            float pulse_a = (ring * 0.28 + core * 0.16) * fade;
+            col = lerp(col, float3(1.0, 1.0, 1.0), pulse_a);
+        }
+    }
+
     float3 out_rgb = col * mask;
     float out_a = mask + sh_a * (1.0 - mask);
     return float4(out_rgb, out_a);
@@ -278,7 +321,12 @@ struct ShaderParams {
     count: f32,
     style_id: f32,
     is_dark: f32,
-    _pad0: f32,
+    interactive_on: f32,
+    cursor_pos: [f32; 2],
+    cursor_alpha: f32,
+    pulse_age: f32,
+    pulse_pos: [f32; 2],
+    _pad1: [f32; 2],
     pills: [[f32; 4]; MAX_PILLS],
     radii: [[f32; 4]; MAX_PILLS / 4],
 }
@@ -772,7 +820,20 @@ impl Overlay {
         Ok(())
     }
 
-    unsafe fn render(&mut self, pills: &[PillRect], scale: f32, tint: f32, blur: f32, style: u32, dark: u32) -> Result<()> {
+    unsafe fn render(
+        &mut self,
+        pills: &[PillRect],
+        scale: f32,
+        tint: f32,
+        blur: f32,
+        style: u32,
+        dark: u32,
+        interactive_on: bool,
+        cursor_pos: [f32; 2],
+        cursor_alpha: f32,
+        pulse_pos: [f32; 2],
+        pulse_age: f32,
+    ) -> Result<()> {
         let (Some(backdrop), Some(ba), Some(bb)) = (&self.backdrop, &self.blur_a, &self.blur_b) else {
             return Ok(());
         };
@@ -791,6 +852,11 @@ impl Overlay {
             count: pills.len().min(MAX_PILLS) as f32,
             style_id: style as f32,
             is_dark: dark as f32,
+            interactive_on: if interactive_on { 1.0 } else { 0.0 },
+            cursor_pos,
+            cursor_alpha,
+            pulse_age,
+            pulse_pos,
             ..Default::default()
         };
         for (i, p) in pills.iter().take(MAX_PILLS).enumerate() {
@@ -904,10 +970,22 @@ unsafe fn run(bridge: Bridge) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let mut overlay: Option<Overlay> = None;
     let mut broken_until: Option<Instant> = None;
-    let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32, u32, u32)> = None;
+    let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32, u32, u32, bool)> = None;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
+    let mut last_tick = Instant::now();
+    let mut smooth_cursor = [0.0f32, 0.0f32];
+    let mut cursor_alpha = 0.0f32;
+    let mut prev_lbutton = false;
+    let mut pulse_pos = [0.0f32, 0.0f32];
+    let mut pulse_start: Option<Instant> = None;
+    let mut smooth_tint = 0.0f32;
+    let mut smooth_blur = 6.0f32;
+    let mut has_smooth = false;
     loop {
+        let now = Instant::now();
+        let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
+        last_tick = now;
         pump();
         if let Some(s) = bridge.read() {
             last_shared = Some(s);
@@ -948,13 +1026,75 @@ unsafe fn run(bridge: Bridge) {
 
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
-        let moving = o.revealing();
+        let interactive_on = INTERACTIVE.load(Ordering::Relaxed);
+        let target_tint = shared.tint.clamp(0.0, 1.0);
+        let target_blur = shared.blur.clamp(0.0, 30.0);
+        if !has_smooth || !interactive_on {
+            smooth_tint = target_tint;
+            smooth_blur = target_blur;
+            has_smooth = true;
+        } else {
+            let fade_k = 1.0 - (-dt * 14.0).exp();
+            smooth_tint += (target_tint - smooth_tint) * fade_k;
+            smooth_blur += (target_blur - smooth_blur) * fade_k;
+            if (target_tint - smooth_tint).abs() < 0.002 { smooth_tint = target_tint; }
+            if (target_blur - smooth_blur).abs() < 0.05 { smooth_blur = target_blur; }
+        }
+
+        let mut pulse_age = 1.0f32;
+        if interactive_on {
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
+            let in_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
+            let target_ca = if in_bar { 1.0f32 } else { 0.0f32 };
+            if in_bar {
+                let cx = (pt.x - rc.left) as f32;
+                let cy = (pt.y - rc.top) as f32;
+                if cursor_alpha < 0.02 {
+                    smooth_cursor = [cx, cy];
+                } else {
+                    let ck = 1.0 - (-dt * 24.0).exp();
+                    smooth_cursor[0] += (cx - smooth_cursor[0]) * ck;
+                    smooth_cursor[1] += (cy - smooth_cursor[1]) * ck;
+                }
+                let ldown = (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON as i32,
+                ) as u16 & 0x8000) != 0;
+                if ldown && !prev_lbutton {
+                    pulse_pos = [cx, cy];
+                    pulse_start = Some(now);
+                }
+                prev_lbutton = ldown;
+            } else {
+                prev_lbutton = false;
+            }
+            let ak = 1.0 - (-dt * 14.0).exp();
+            cursor_alpha += (target_ca - cursor_alpha) * ak;
+            if (target_ca - cursor_alpha).abs() < 0.005 { cursor_alpha = target_ca; }
+            if let Some(p0) = pulse_start {
+                let age = now.duration_since(p0).as_secs_f32() / 0.24;
+                if age >= 1.0 {
+                    pulse_start = None;
+                } else {
+                    pulse_age = age;
+                }
+            }
+        } else {
+            cursor_alpha = 0.0;
+            prev_lbutton = false;
+            pulse_start = None;
+        }
+
+        let style_fading = (target_tint - smooth_tint).abs() >= 0.002 || (target_blur - smooth_blur).abs() >= 0.05;
+        let moving = o.revealing()
+            || style_fading
+            || (interactive_on && (cursor_alpha > 0.005 || pulse_start.is_some()));
 
         if o.place(tray, rc).is_err() {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         }
-        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark);
+        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
         let captured = o.capture(rc, 0);
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 100);
@@ -962,13 +1102,24 @@ unsafe fn run(bridge: Bridge) {
         }
         if moving || captured == Capture::Updated || drawn.as_ref() != Some(&state) {
             let scale = GetDpiForWindow(tray) as f32 / 96.0;
-            let blur = shared.blur.clamp(0.0, 30.0);
-            if o.render(pills, scale.max(1.0), shared.tint.clamp(0.0, 1.0), blur, shared.style, shared.dark).is_ok() {
+            if o.render(
+                pills,
+                scale.max(1.0),
+                smooth_tint,
+                smooth_blur,
+                shared.style,
+                shared.dark,
+                interactive_on,
+                smooth_cursor,
+                cursor_alpha,
+                pulse_pos,
+                pulse_age,
+            ).is_ok() {
                 drawn = Some(state);
             }
         }
         // Wake immediately when the tap signals a pill change, else poll for desktop updates every IDLE_WAIT_MS.
-        let _ = WaitForSingleObject(bridge.changed, if moving { 0 } else { IDLE_WAIT_MS });
+        let _ = WaitForSingleObject(bridge.changed, if moving { 8 } else { IDLE_WAIT_MS });
     }
 }
 
@@ -989,6 +1140,6 @@ mod tests {
         assert_eq!(size_of::<PillRect>(), 20);
         assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
-        assert_eq!(size_of::<ShaderParams>(), 48 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
+        assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
     }
 }
