@@ -287,9 +287,10 @@ float4 glass_px(VSOut inp) {
         // 1. Raised glass lens locked onto the hovered icon (glides smoothly between icons)
         if (hover_alpha > 0.005 && hover_rect.z > 2.0 && hover_rect.w > 2.0) {
             float2 h_half = hover_rect.zw;
-            float h_rad = min((st == 6 ? 12.0 : 9.0) * scale, min(h_half.x, h_half.y));
+            float h_rad = min(8.0 * scale, min(h_half.x, h_half.y));
             float h_sdf = sdRoundBox(p, hover_rect.xy, h_half, h_rad);
-            float h_mask = saturate(0.5 - h_sdf) * hover_alpha;
+            float h_aa = max(fwidth(h_sdf), 0.75);
+            float h_mask = smoothstep(h_aa, -h_aa, h_sdf) * hover_alpha;
 
             if (h_mask > 0.001) {
                 float2 h_grad = float2(
@@ -302,7 +303,7 @@ float4 glass_px(VSOut inp) {
                 float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
                 float h_top = smoothstep(0.2, -0.85, h_nrm.y);
                 float h_rim_w = lerp(0.28, lerp(0.50, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
-                float h_fres = smoothstep(-1.05 * scale, -0.30 * scale, h_sdf) * (1.0 - smoothstep(-0.08 * scale, 0.42 * scale, h_sdf));
+                float h_fres = smoothstep(-1.15 * scale - h_aa * 0.5, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.15 * scale, h_aa * 0.75, h_sdf));
                 float h_bg_lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                 float dark_boost = saturate(1.0 - h_bg_lum * 2.5);
                 float3 lens_col = col;
@@ -341,7 +342,7 @@ float4 glass_px(VSOut inp) {
                     // Flat Frosted: pure frosted backdrop + crisp ultra-thin rim (zero white fill)
                     lens_col = frostAt(p);
                     lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-                    float h_thin = smoothstep(-0.90 * scale, -0.28 * scale, h_sdf) * (1.0 - smoothstep(-0.08 * scale, 0.40 * scale, h_sdf));
+                    float h_thin = smoothstep(-0.95 * scale - h_aa * 0.5, -0.30 * scale, h_sdf) * (1.0 - smoothstep(-0.12 * scale, h_aa * 0.75, h_sdf));
                     lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * ((is_dark > 0.5 ? 0.30 : 0.38) + 0.16 * dark_boost) * h_rim_w);
                 } else {
                     // Frosted Glass (0): pure frosted backdrop + crisp 1px top-biased rim (zero white fill)
