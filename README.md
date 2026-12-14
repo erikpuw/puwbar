@@ -20,6 +20,7 @@
 | Tính năng | Làm gì |
 |---|---|
 | **Kính mờ thật** | Làm mờ nền phía sau theo thời gian thực, viền kính bắt sáng, bóng đổ nhẹ và bo góc. Có bảy kiểu giao diện để chọn, chỉnh trực tiếp độ tối kính, độ mờ kính và chế độ màu (Hệ thống, Sáng, Tối). |
+| **Tương tác kính** | Khung hover kính trượt mượt theo từng icon trên taskbar và System Tray, bắt sáng viền theo con trỏ và gợn sáng khi bấm trên 4 kiểu kính (bật/tắt trong Cài đặt). |
 | **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền một khối với taskbar ở giữa màn hình hoặc chia System Tray thành từng ô riêng (có thể bật riêng hoặc kết hợp cả hai). |
 | **Giữ nguyên bản gốc** | Không ẩn hay thay thế Explorer. Giữ đủ animation tray (RunCat 365, UniKey), menu chuột phải gốc, lưới icon overflow, Start menu và xem trước cửa sổ. |
 | **Đủ 4 cạnh & Left/Center** | Tự xoay bố cục theo thời gian thực khi đổi vị trí taskbar (**Bottom / Top / Left / Right**) hoặc căn lề (**Left / Center**) trong Windows Settings. |

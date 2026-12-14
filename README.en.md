@@ -20,6 +20,7 @@
 | Feature | What it does |
 |---|---|
 | **Real frosted glass** | Real-time blur of whatever is behind the bar, a glass rim that catches the light, soft shadows, and rounded corners. Seven styles to choose from, with direct sliders for glass darkness, blur, and tone (System, Light, Dark). |
+| **Interactive glass** | Gliding glass hover frame across taskbar and System Tray icons, cursor-lit rim highlight, and click ripple on the four glass styles (toggleable in Settings). |
 | **Merge & split System Tray** | Optionally merge the System Tray into one continuous bar with the taskbar, or split System Tray groups into separate tiles (either toggle works alone or together). |
 | **Native behavior intact** | Never hides or replaces Explorer. Keeps live tray animations (RunCat 365, UniKey), native right-click menus, the overflow icon grid, Start menu, and window previews. |
 | **All 4 edges & Left/Center** | Adapts live when switching taskbar position (**Bottom / Top / Left / Right**) or alignment (**Left / Center**) in Windows Settings. |
