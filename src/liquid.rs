@@ -48,6 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Same limit and layout as `LiquidShared` in the tap.
 const MAX_PILLS: usize = 16;
+const MAX_BUTTONS: usize = 32;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
@@ -92,6 +93,8 @@ struct Shared {
     style: u32,
     dark: u32,
     pills: [PillRect; MAX_PILLS],
+    button_count: u32,
+    buttons: [[f32; 4]; MAX_BUTTONS],
 }
 
 const HLSL_SRC: &str = r#"
@@ -112,9 +115,11 @@ cbuffer Params : register(b0) {
     float interactive_on;
     float2 cursor_pos;
     float cursor_alpha;
-    float pulse_age;
+    float hover_alpha;
+    float4 hover_rect;
     float2 pulse_pos;
-    float2 _pad1;
+    float pulse_age;
+    float _pad1;
     float4 pills[16];
     float4 radii[4];
 };
@@ -274,21 +279,51 @@ float4 glass_px(VSOut inp) {
     }
 
     if (interactive_on > 0.5) {
-        // 1. Sleek rounded-pill sliding glass hover highlight under cursor
-        if (cursor_alpha > 0.005) {
-            float2 h_center = vertical
-                ? float2(canvas_size.x * 0.5, cursor_pos.y)
-                : float2(cursor_pos.x, canvas_size.y * 0.5);
-            float2 h_half = float2(18.0, 17.0) * scale;
-            float h_rad = 7.5 * scale;
-            float2 h_q = abs(p - h_center) - h_half + h_rad;
+        // 1. Raised transparent glass lens locked onto the hovered icon (glides smoothly between icons)
+        if (hover_alpha > 0.005 && hover_rect.z > 2.0 && hover_rect.w > 2.0) {
+            float2 h_half = hover_rect.zw;
+            float h_rad = min(8.5 * scale, min(h_half.x, h_half.y));
+            float2 h_q = abs(p - hover_rect.xy) - h_half + h_rad;
             float h_sdf = length(max(h_q, 0.0)) + min(max(h_q.x, h_q.y), 0.0) - h_rad;
-            float h_fill = saturate(0.5 - h_sdf);
-            float h_edge = smoothstep(-1.4 * scale, -0.2 * scale, h_sdf) * (1.0 - smoothstep(0.0, 0.7 * scale, h_sdf));
-            col = lerp(col, float3(1.0, 1.0, 1.0), h_fill * cursor_alpha * (is_dark > 0.5 ? 0.11 : 0.16));
-            col = lerp(col, float3(1.0, 1.0, 1.0), h_edge * cursor_alpha * (is_dark > 0.5 ? 0.16 : 0.24));
+            float h_mask = saturate(0.5 - h_sdf) * hover_alpha;
 
-            // 2. Cursor-reactive specular rim (crisp thin rim, slightly brighter within 1-icon width)
+            // Subtle contact drop shadow underneath so the glass tile physically lifts off the bar
+            if (h_sdf > -0.5 && h_sdf < 5.5 * scale) {
+                float2 sh_q = abs((p - float2(0.0, 1.5 * scale)) - hover_rect.xy) - h_half + h_rad;
+                float sh_d = length(max(sh_q, 0.0)) + min(max(sh_q.x, sh_q.y), 0.0) - h_rad;
+                if (sh_d > 0.0) {
+                    float sh = exp(-sh_d / (2.0 * scale)) * 0.22 * hover_alpha * (1.0 - h_mask);
+                    col *= (1.0 - sh);
+                }
+            }
+
+            if (h_mask > 0.001) {
+                float2 h_grad = float2(
+                    (length(max(abs(p + float2(eps, 0.0) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
+                        - (length(max(abs(p - float2(eps, 0.0) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad),
+                    (length(max(abs(p + float2(0.0, eps) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
+                        - (length(max(abs(p - float2(0.0, eps) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
+                );
+                float h_glen = length(h_grad);
+                float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
+                float h_edge_t = saturate(1.0 - max(-h_sdf, 0.0) / (9.0 * scale));
+                float h_bend = pow(h_edge_t, 1.8);
+                float3 h_ref = saturateColor(clearAt(p - h_nrm * h_bend * 4.5 * scale), 1.18);
+                float3 lens_col = lerp(col, h_ref, 0.32);
+                // Delicate top-half glass sheen (zero milky paint)
+                float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.045;
+                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
+                // Crisp 1px top-biased specular catch-light rim
+                float h_fres = smoothstep(-1.6 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                float h_top = smoothstep(0.25, -0.85, h_nrm.y);
+                float h_rim_w = lerp(0.18, lerp(0.48, 0.95, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
+                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * h_rim_w * (is_dark > 0.5 ? 0.58 : 0.72));
+                col = lerp(col, lens_col, h_mask);
+            }
+        }
+
+        // 2. Cursor-reactive specular rim (crisp thin rim, slightly brighter within 1-icon width)
+        if (cursor_alpha > 0.005) {
             float2 d_rim = (p - cursor_pos) / (26.0 * scale);
             float rim_spot = exp(-dot(d_rim, d_rim) * 1.50) * cursor_alpha;
             col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * rim_spot * (is_dark > 0.5 ? 0.78 : 0.88));
@@ -331,9 +366,11 @@ struct ShaderParams {
     interactive_on: f32,
     cursor_pos: [f32; 2],
     cursor_alpha: f32,
-    pulse_age: f32,
+    hover_alpha: f32,
+    hover_rect: [f32; 4],
     pulse_pos: [f32; 2],
-    _pad1: [f32; 2],
+    pulse_age: f32,
+    _pad1: f32,
     pills: [[f32; 4]; MAX_PILLS],
     radii: [[f32; 4]; MAX_PILLS / 4],
 }
@@ -838,6 +875,8 @@ impl Overlay {
         interactive_on: bool,
         cursor_pos: [f32; 2],
         cursor_alpha: f32,
+        hover_rect: [f32; 4],
+        hover_alpha: f32,
         pulse_pos: [f32; 2],
         pulse_age: f32,
     ) -> Result<()> {
@@ -862,8 +901,10 @@ impl Overlay {
             interactive_on: if interactive_on { 1.0 } else { 0.0 },
             cursor_pos,
             cursor_alpha,
-            pulse_age,
+            hover_alpha,
+            hover_rect,
             pulse_pos,
+            pulse_age,
             ..Default::default()
         };
         for (i, p) in pills.iter().take(MAX_PILLS).enumerate() {
@@ -983,6 +1024,8 @@ unsafe fn run(bridge: Bridge) {
     let mut last_tick = Instant::now();
     let mut smooth_cursor = [0.0f32, 0.0f32];
     let mut cursor_alpha = 0.0f32;
+    let mut smooth_hover = [0.0f32, 0.0f32, 0.0f32, 0.0f32];
+    let mut hover_alpha = 0.0f32;
     let mut prev_lbutton = false;
     let mut pulse_pos = [0.0f32, 0.0f32];
     let mut pulse_start: Option<Instant> = None;
@@ -1048,12 +1091,18 @@ unsafe fn run(bridge: Bridge) {
             if (target_blur - smooth_blur).abs() < 0.05 { smooth_blur = target_blur; }
         }
 
+        let scale = (GetDpiForWindow(tray) as f32 / 96.0).max(1.0);
+        let btn_count = (shared.button_count as usize).min(MAX_BUTTONS);
+        let buttons = &shared.buttons[..btn_count];
+
         let mut pulse_age = 1.0f32;
+        let mut hover_settling = false;
         if interactive_on {
             let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
             let in_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
             let target_ca = if in_bar { 1.0f32 } else { 0.0f32 };
+            let mut target_ha = 0.0f32;
             if in_bar {
                 let cx = (pt.x - rc.left) as f32;
                 let cy = (pt.y - rc.top) as f32;
@@ -1063,6 +1112,28 @@ unsafe fn run(bridge: Bridge) {
                     let ck = 1.0 - (-dt * 24.0).exp();
                     smooth_cursor[0] += (cx - smooth_cursor[0]) * ck;
                     smooth_cursor[1] += (cy - smooth_cursor[1]) * ck;
+                }
+                if let Some(&[bx, by, bw, bh]) = buttons.iter().find(|b| {
+                    cx >= b[0] - 1.0 && cx <= b[0] + b[2] + 1.0 && cy >= b[1] - 1.0 && cy <= b[1] + b[3] + 1.0
+                }) {
+                    let target_rect = [
+                        bx + bw * 0.5,
+                        by + bh * 0.5,
+                        (bw * 0.5 - 2.0 * scale).max(12.0),
+                        (bh * 0.5 - 4.0 * scale).max(12.0),
+                    ];
+                    target_ha = 1.0;
+                    if hover_alpha < 0.02 {
+                        smooth_hover = target_rect;
+                    } else {
+                        let hk = 1.0 - (-dt * 22.0).exp();
+                        for i in 0..4 {
+                            smooth_hover[i] += (target_rect[i] - smooth_hover[i]) * hk;
+                            if (target_rect[i] - smooth_hover[i]).abs() > 0.25 {
+                                hover_settling = true;
+                            }
+                        }
+                    }
                 }
                 let ldown = (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON as i32,
@@ -1078,6 +1149,8 @@ unsafe fn run(bridge: Bridge) {
             let ak = 1.0 - (-dt * 14.0).exp();
             cursor_alpha += (target_ca - cursor_alpha) * ak;
             if (target_ca - cursor_alpha).abs() < 0.005 { cursor_alpha = target_ca; }
+            hover_alpha += (target_ha - hover_alpha) * ak;
+            if (target_ha - hover_alpha).abs() < 0.005 { hover_alpha = target_ha; }
             if let Some(p0) = pulse_start {
                 let age = now.duration_since(p0).as_secs_f32() / 0.24;
                 if age >= 1.0 {
@@ -1088,6 +1161,7 @@ unsafe fn run(bridge: Bridge) {
             }
         } else {
             cursor_alpha = 0.0;
+            hover_alpha = 0.0;
             prev_lbutton = false;
             pulse_start = None;
         }
@@ -1095,7 +1169,8 @@ unsafe fn run(bridge: Bridge) {
         let style_fading = (target_tint - smooth_tint).abs() >= 0.002 || (target_blur - smooth_blur).abs() >= 0.05;
         let moving = o.revealing()
             || style_fading
-            || (interactive_on && (cursor_alpha > 0.005 || pulse_start.is_some()));
+            || hover_settling
+            || (interactive_on && (cursor_alpha > 0.005 || hover_alpha > 0.005 || pulse_start.is_some()));
 
         if o.place(tray, rc).is_err() {
             let _ = WaitForSingleObject(bridge.changed, 250);
@@ -1108,10 +1183,9 @@ unsafe fn run(bridge: Bridge) {
             continue;
         }
         if moving || captured == Capture::Updated || drawn.as_ref() != Some(&state) {
-            let scale = GetDpiForWindow(tray) as f32 / 96.0;
             if o.render(
                 pills,
-                scale.max(1.0),
+                scale,
                 smooth_tint,
                 smooth_blur,
                 shared.style,
@@ -1119,6 +1193,8 @@ unsafe fn run(bridge: Bridge) {
                 interactive_on,
                 smooth_cursor,
                 cursor_alpha,
+                smooth_hover,
+                hover_alpha,
                 pulse_pos,
                 pulse_age,
             ).is_ok() {
@@ -1145,8 +1221,8 @@ mod tests {
     #[test]
     fn layouts_match_the_tap_and_hlsl() {
         assert_eq!(size_of::<PillRect>(), 20);
-        assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
+        assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS + 4 + 16 * MAX_BUTTONS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
-        assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
+        assert_eq!(size_of::<ShaderParams>(), 96 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
     }
 }

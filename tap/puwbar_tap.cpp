@@ -599,10 +599,17 @@ static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = 
 // relative to the taskbar window) through shared memory, and keeps the taskbar out of Desktop Duplication so the
 // shader samples what lies behind the bar rather than its icons. Layout matches puwbar's `liquid::Shared`.
 static constexpr uint32_t kLiquidMaxPills = 16;
+static constexpr uint32_t kLiquidMaxButtons = 32;
 struct LiquidPillRect {
     float x, y, w, h, r;
     bool operator==(LiquidPillRect const& o) const {
         return x == o.x && y == o.y && w == o.w && h == o.h && r == o.r;
+    }
+};
+struct LiquidButtonRect {
+    float x, y, w, h;
+    bool operator==(LiquidButtonRect const& o) const {
+        return x == o.x && y == o.y && w == o.w && h == o.h;
     }
 };
 struct LiquidShared {
@@ -613,6 +620,8 @@ struct LiquidShared {
     uint32_t style;    // STYLE_*
     uint32_t dark;     // 1 = dark, 0 = light
     LiquidPillRect pills[kLiquidMaxPills];
+    uint32_t buttonCount;
+    LiquidButtonRect buttons[kLiquidMaxButtons];
 };
 
 static bool UsesOverlayPills(int style) {
@@ -628,6 +637,7 @@ struct LiquidPill {
 };
 static std::vector<LiquidPill> g_liquidPills;
 static std::vector<LiquidPillRect> g_liquidLast;
+static std::vector<LiquidButtonRect> g_liquidLastButtons;
 static float g_liquidTint = 0.0f;
 static float g_liquidBlur = 6.0f;
 static uint32_t g_liquidStyle = STYLE_FROSTED_GLASS;
@@ -736,18 +746,22 @@ static void CloseLiquidView() {
 
 static bool IsAuxiliaryHostProcess();
 
-static void WriteLiquidShared(std::vector<LiquidPillRect> const& rects) {
+static void WriteLiquidShared(
+    std::vector<LiquidPillRect> const& rects,
+    std::vector<LiquidButtonRect> const& buttons = {}) {
     if (IsAuxiliaryHostProcess()) return;
     std::lock_guard<std::mutex> lock(g_liquidViewMutex);
     LiquidShared* view = LiquidViewLocked();
     if (!view) return;
     InterlockedIncrement(&view->seq);
-    view->count = static_cast<uint32_t>(rects.size());
+    view->count = static_cast<uint32_t>((std::min)(rects.size(), static_cast<size_t>(kLiquidMaxPills)));
     view->tint = g_liquidTint;
     view->blur = g_liquidBlur;
     view->style = g_liquidStyle;
     view->dark = g_liquidDark;
-    for (size_t i = 0; i < rects.size(); ++i) view->pills[i] = rects[i];
+    for (size_t i = 0; i < view->count; ++i) view->pills[i] = rects[i];
+    view->buttonCount = static_cast<uint32_t>((std::min)(buttons.size(), static_cast<size_t>(kLiquidMaxButtons)));
+    for (size_t i = 0; i < view->buttonCount; ++i) view->buttons[i] = buttons[i];
     InterlockedIncrement(&view->seq);
     if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.LiquidChanged")) {
         SetEvent(ev);
@@ -773,9 +787,11 @@ static bool MeasureAppsBounds(
     double winH,
     winrt::Windows::Foundation::Rect& outApps,
     std::vector<winrt::Windows::Foundation::Rect>& outExtras,
-    xaml::UIElement const& relativeTo = nullptr) {
+    xaml::UIElement const& relativeTo = nullptr,
+    std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr) {
     outApps = winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f};
     outExtras.clear();
+    if (outButtons) outButtons->clear();
     if (!rootGrid) return false;
     xaml::DependencyObject container = rootGrid;
     try {
@@ -819,8 +835,10 @@ static bool MeasureAppsBounds(
             }
             if (cn == L"Taskbar.AugmentedEntryPointButton") {
                 outExtras.push_back(b);
+                if (outButtons) outButtons->push_back(b);
                 continue;
             }
+            if (outButtons) outButtons->push_back(b);
             if (!haveApps) {
                 minX = b.X;
                 minY = b.Y;
@@ -1070,13 +1088,24 @@ static void PublishLiquidPills() {
     };
 
     std::vector<LiquidPillRect> rects;
+    std::vector<LiquidButtonRect> buttons;
+    auto pushBtn = [&](winrt::Windows::Foundation::Rect const& b) {
+        if (buttons.size() >= kLiquidMaxButtons) return;
+        buttons.push_back(LiquidButtonRect{
+            static_cast<float>(std::round(b.X * scale)),
+            static_cast<float>(std::round(b.Y * scale)),
+            static_cast<float>(std::round(b.Width * scale)),
+            static_cast<float>(std::round(b.Height * scale))});
+    };
     bool hasAppsPill = false;
     double appsX0 = 0.0, appsY0 = 0.0, appsX1 = 0.0, appsY1 = 0.0;
     std::vector<winrt::Windows::Foundation::Rect> extraRects;
+    std::vector<winrt::Windows::Foundation::Rect> appBtnRects;
 
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
-        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects)) {
+        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects)) {
+            for (auto const& ab : appBtnRects) pushBtn(ab);
             if (!vertical) {
                 appsX0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
                 appsX1 = (std::min)(winW - 2.0, static_cast<double>(appsRect.X + appsRect.Width) + 4.0);
@@ -1152,13 +1181,31 @@ static void PublishLiquidPills() {
                         } else {
                             splitTrayPills.push_back(makeDipPill(2.0, cb.Y + 1.0, (std::max)(10.0, winW - 2.0), cb.Y + cb.Height - 1.0));
                         }
+                        pushBtn(cb);
                     }
                     if (haveNotify) {
+                        pushBtn(winrt::Windows::Foundation::Rect{
+                            static_cast<float>(nX0), static_cast<float>(nY0),
+                            static_cast<float>(nX1 - nX0), static_cast<float>(nY1 - nY0)});
                         if (!vertical) {
                             splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(nX0 + 1.0, topIn, nX1 - 1.0, (std::max)(topIn + 8.0, winH - botIn)));
                         } else {
                             splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(2.0, nY0 + 1.0, (std::max)(10.0, winW - 2.0), nY1 - 1.0));
                         }
+                    }
+                }
+                if (!split) {
+                    int n = media::VisualTreeHelper::GetChildrenCount(trayGrid);
+                    for (int i = 0; i < n; ++i) {
+                        auto ch = media::VisualTreeHelper::GetChild(trayGrid, i).try_as<xaml::FrameworkElement>();
+                        if (!ch || ch.Visibility() != xaml::Visibility::Visible) continue;
+                        double cw = ch.ActualWidth(), chH = ch.ActualHeight();
+                        if (cw < 14.0 || chH < 14.0) continue;
+                        std::wstring cname(ch.Name());
+                        if (cname == L"ShowDesktopStack") continue;
+                        auto cb = ch.TransformToVisual(nullptr).TransformBounds(
+                            winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(chH)});
+                        pushBtn(cb);
                     }
                 }
             }
@@ -1194,12 +1241,13 @@ static void PublishLiquidPills() {
 
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
-        if (g_liquidPublishedParams && rects == g_liquidLast) return;
+        if (g_liquidPublishedParams && rects == g_liquidLast && buttons == g_liquidLastButtons) return;
         g_liquidLast = rects;
+        g_liquidLastButtons = buttons;
         g_liquidPublishedParams = true;
     }
     SetTaskbarDdaExcluded(!rects.empty());
-    WriteLiquidShared(rects);
+    WriteLiquidShared(rects, buttons);
 }
 
 // Re-reads the veil and blur, so a slider drag reaches the shader without rebuilding the pills.
