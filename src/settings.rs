@@ -1084,21 +1084,26 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
     let tr = (CX, 766.0, CW, 144.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
+    let interactive_enabled = matches!(style, 0 | 1 | 3 | 6);
     let tray_rows = [
-        (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0),
-        (p.t("Chia từng ô System Tray", "Split System Tray into pills"), Act::TrayLayout(2), tray_layout & 2 != 0),
-        (p.t("Hiệu ứng tương tác kính", "Interactive glass effects"), Act::InteractiveGlass, interactive_glass),
+        (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0, true),
+        (p.t("Chia từng ô System Tray", "Split System Tray into pills"), Act::TrayLayout(2), tray_layout & 2 != 0, true),
+        (p.t("Hiệu ứng tương tác kính", "Interactive glass effects"), Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
     ];
-    for (i, (label, act, on)) in tray_rows.into_iter().enumerate() {
+    for (i, (label, act, on, enabled)) in tray_rows.into_iter().enumerate() {
         let ry = tr.1 + i as f32 * 48.0;
         let row = (tr.0, ry, tr.2, 48.0);
         if i > 0 {
             p.line((tr.0 + 16.0, ry), (tr.0 + tr.2 - 16.0, ry), LINE, 1.0);
         }
-        p.fill(row, 8.0, mix(0x00FFFFFF, CARD_HOT, p.hov(act)));
-        p.text((tr.0 + 16.0, ry, tr.2 - 84.0, 48.0), label, 13.5, false, TEXT, 0);
+        if enabled {
+            p.fill(row, 8.0, mix(0x00FFFFFF, CARD_HOT, p.hov(act)));
+        }
+        p.text((tr.0 + 16.0, ry, tr.2 - 84.0, 48.0), label, 13.5, false, if enabled { TEXT } else { MUTED }, 0);
         p.switch(tr.0 + tr.2 - 60.0, ry + 11.0, on, act);
-        p.hit(row, act);
+        if enabled {
+            p.hit(row, act);
+        }
     }
 }
 

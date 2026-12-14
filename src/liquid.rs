@@ -287,12 +287,13 @@ float4 glass_px(VSOut inp) {
             float h_sdf = length(max(h_q, 0.0)) + min(max(h_q.x, h_q.y), 0.0) - h_rad;
             float h_mask = saturate(0.5 - h_sdf) * hover_alpha;
 
-            // Subtle contact drop shadow underneath so the glass tile physically lifts off the bar
-            if (h_sdf > -0.5 && h_sdf < 5.5 * scale) {
+            // Subtle contact drop shadow underneath so the glass tile physically lifts off the bar (skip on Flat Frosted)
+            if (st != 3 && h_sdf > -0.5 && h_sdf < 5.5 * scale) {
                 float2 sh_q = abs((p - float2(0.0, 1.5 * scale)) - hover_rect.xy) - h_half + h_rad;
                 float sh_d = length(max(sh_q, 0.0)) + min(max(sh_q.x, sh_q.y), 0.0) - h_rad;
                 if (sh_d > 0.0) {
-                    float sh = exp(-sh_d / (2.0 * scale)) * 0.22 * hover_alpha * (1.0 - h_mask);
+                    float sh_str = (st == 6) ? 0.22 : ((st == 0) ? 0.20 : 0.18);
+                    float sh = exp(-sh_d / (2.0 * scale)) * sh_str * hover_alpha * (1.0 - h_mask);
                     col *= (1.0 - sh);
                 }
             }
@@ -308,16 +309,50 @@ float4 glass_px(VSOut inp) {
                 float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
                 float h_edge_t = saturate(1.0 - max(-h_sdf, 0.0) / (9.0 * scale));
                 float h_bend = pow(h_edge_t, 1.8);
-                float3 h_ref = saturateColor(clearAt(p - h_nrm * h_bend * 4.5 * scale), 1.18);
-                float3 lens_col = lerp(col, h_ref, 0.32);
-                // Delicate top-half glass sheen (zero milky paint)
-                float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.045;
-                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
-                // Crisp 1px top-biased specular catch-light rim
+                float3 lens_col = col;
+                float h_sheen_k = 0.05;
                 float h_fres = smoothstep(-1.6 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                float h_rim_str = (is_dark > 0.5 ? 0.46 : 0.60);
+
+                if (st == 6) {
+                    // Liquid Glass: curved meniscus refraction + subtle RGB prism
+                    float2 h_q = p - h_nrm * h_bend * 5.5 * scale;
+                    float2 h_prism = h_nrm * 1.0 * scale * smoothstep(-2.0 * scale, 0.0, h_sdf);
+                    float3 h_ref = float3(
+                        clearAt(h_q + h_prism).r,
+                        clearAt(h_q).g,
+                        clearAt(h_q - h_prism).b
+                    );
+                    h_ref = saturateColor(h_ref, 1.24);
+                    lens_col = lerp(col, h_ref, 0.36);
+                    h_sheen_k = 0.045;
+                    h_rim_str = (is_dark > 0.5 ? 0.60 : 0.74);
+                } else if (st == 1) {
+                    // Crystal Clear: sharp clear refraction + glossy top sheen
+                    float3 h_ref = saturateColor(clearAt(p - h_nrm * h_bend * 2.0 * scale), 1.12);
+                    lens_col = lerp(col, h_ref, 0.30);
+                    h_sheen_k = 0.085;
+                    h_rim_str = (is_dark > 0.5 ? 0.54 : 0.70);
+                } else if (st == 3) {
+                    // Flat Frosted: soft frosted lift + ultra-thin rim, no drop shadow
+                    float3 h_ref = saturateColor(frostAt(p), 1.08);
+                    lens_col = lerp(col, h_ref, 0.28);
+                    h_sheen_k = 0.05;
+                    h_fres = smoothstep(-1.1 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                    h_rim_str = (is_dark > 0.5 ? 0.36 : 0.48);
+                } else {
+                    // Frosted Glass (0): soft frosted lift + gentle top sheen
+                    float3 h_ref = saturateColor(frostAt(p - h_nrm * h_bend * 2.0 * scale), 1.10);
+                    lens_col = lerp(col, h_ref, 0.34);
+                    h_sheen_k = 0.06;
+                    h_rim_str = (is_dark > 0.5 ? 0.46 : 0.60);
+                }
+
+                float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * h_sheen_k;
+                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
                 float h_top = smoothstep(0.25, -0.85, h_nrm.y);
                 float h_rim_w = lerp(0.18, lerp(0.48, 0.95, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
-                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * h_rim_w * (is_dark > 0.5 ? 0.58 : 0.72));
+                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * h_rim_w * h_rim_str);
                 col = lerp(col, lens_col, h_mask);
             }
         }
@@ -1076,7 +1111,7 @@ unsafe fn run(bridge: Bridge) {
 
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
-        let interactive_on = INTERACTIVE.load(Ordering::Relaxed);
+        let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && matches!(shared.style, 0 | 1 | 3 | 6);
         let target_tint = shared.tint.clamp(0.0, 1.0);
         let target_blur = shared.blur.clamp(0.0, 30.0);
         if !has_smooth || !interactive_on {

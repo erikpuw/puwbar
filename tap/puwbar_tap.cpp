@@ -630,6 +630,11 @@ static bool UsesOverlayPills(int style) {
         || style == STYLE_LIQUID_GLASS;
 }
 
+static bool AllowsInteractiveGlass(int style) {
+    return style == STYLE_FROSTED_GLASS || style == STYLE_CRYSTAL_CLEAR
+        || style == STYLE_FLAT_FROSTED || style == STYLE_LIQUID_GLASS;
+}
+
 static std::mutex g_liquidMutex;
 struct LiquidPill {
     winrt::weak_ref<xaml::FrameworkElement> el;
@@ -2271,8 +2276,6 @@ private:
         if ((type == L"Taskbar.TaskbarBackground" && name == L"BackgroundControl")
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
-            || ((name == L"BackgroundElement" || name == L"BackgroundStroke")
-                && parentType == L"Taskbar.ButtonHover")
             || name == L"ScreenEdgeStroke") {
             if (name == L"BackgroundFill") {
                 if (auto sh = obj.try_as<shapes::Shape>()) {
@@ -2288,7 +2291,7 @@ private:
         if ((name == L"BackgroundElement" || name == L"BackgroundStroke")
             && parentType == L"Taskbar.ButtonHover") {
             GlassConfig cfg = ReadGlassConfig();
-            if (cfg.interactive && UsesOverlayPills(cfg.style)) {
+            if (cfg.interactive && AllowsInteractiveGlass(cfg.style)) {
                 SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
                 try {
                     auto token = obj.RegisterPropertyChangedCallback(
@@ -2296,7 +2299,7 @@ private:
                         [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
                             try {
                                 GlassConfig c = ReadGlassConfig();
-                                if (!c.interactive || !UsesOverlayPills(c.style)) return;
+                                if (!c.interactive || !AllowsInteractiveGlass(c.style)) return;
                                 auto cur = winrt::unbox_value_or<xaml::Visibility>(sender.GetValue(dp), xaml::Visibility::Collapsed);
                                 if (cur != xaml::Visibility::Collapsed) {
                                     sender.SetValue(dp, winrt::box_value(xaml::Visibility::Collapsed));
