@@ -150,6 +150,11 @@ float4 ps_blur(VSOut inp) : SV_TARGET {
     return float4(acc, 1.0);
 }
 
+float sdRoundBox(float2 p, float2 c, float2 h, float r) {
+    float2 q = abs(p - c) - h + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
 float sdPill(float2 p, int i) {
     float4 b = pills[i];
     float2 half_sz = b.zw * 0.5;
@@ -279,20 +284,18 @@ float4 glass_px(VSOut inp) {
     }
 
     if (interactive_on > 0.5) {
-        // 1. Raised transparent glass lens locked onto the hovered icon (glides smoothly between icons)
+        // 1. Raised glass lens locked onto the hovered icon (glides smoothly between icons)
         if (hover_alpha > 0.005 && hover_rect.z > 2.0 && hover_rect.w > 2.0) {
             float2 h_half = hover_rect.zw;
-            float h_rad = min(8.5 * scale, min(h_half.x, h_half.y));
-            float2 h_q = abs(p - hover_rect.xy) - h_half + h_rad;
-            float h_sdf = length(max(h_q, 0.0)) + min(max(h_q.x, h_q.y), 0.0) - h_rad;
+            float h_rad = min((st == 6 ? 12.0 : 9.0) * scale, min(h_half.x, h_half.y));
+            float h_sdf = sdRoundBox(p, hover_rect.xy, h_half, h_rad);
             float h_mask = saturate(0.5 - h_sdf) * hover_alpha;
 
-            // Subtle contact drop shadow underneath so the glass tile physically lifts off the bar (skip on Flat Frosted)
+            // Subtle contact drop shadow underneath so the glass tile lifts off the bar (skip on Flat Frosted)
             if (st != 3 && h_sdf > -0.5 && h_sdf < 5.5 * scale) {
-                float2 sh_q = abs((p - float2(0.0, 1.5 * scale)) - hover_rect.xy) - h_half + h_rad;
-                float sh_d = length(max(sh_q, 0.0)) + min(max(sh_q.x, sh_q.y), 0.0) - h_rad;
+                float sh_d = sdRoundBox(p - float2(0.0, 1.5 * scale), hover_rect.xy, h_half, h_rad);
                 if (sh_d > 0.0) {
-                    float sh_str = (st == 6) ? 0.22 : ((st == 0) ? 0.20 : 0.18);
+                    float sh_str = (st == 6) ? 0.20 : ((st == 0) ? 0.18 : 0.16);
                     float sh = exp(-sh_d / (2.0 * scale)) * sh_str * hover_alpha * (1.0 - h_mask);
                     col *= (1.0 - sh);
                 }
@@ -300,59 +303,69 @@ float4 glass_px(VSOut inp) {
 
             if (h_mask > 0.001) {
                 float2 h_grad = float2(
-                    (length(max(abs(p + float2(eps, 0.0) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
-                        - (length(max(abs(p - float2(eps, 0.0) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad),
-                    (length(max(abs(p + float2(0.0, eps) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
-                        - (length(max(abs(p - float2(0.0, eps) - hover_rect.xy) - h_half + h_rad, 0.0)) - h_rad)
+                    sdRoundBox(p + float2(eps, 0.0), hover_rect.xy, h_half, h_rad)
+                        - sdRoundBox(p - float2(eps, 0.0), hover_rect.xy, h_half, h_rad),
+                    sdRoundBox(p + float2(0.0, eps), hover_rect.xy, h_half, h_rad)
+                        - sdRoundBox(p - float2(0.0, eps), hover_rect.xy, h_half, h_rad)
                 );
                 float h_glen = length(h_grad);
                 float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
-                float h_edge_t = saturate(1.0 - max(-h_sdf, 0.0) / (9.0 * scale));
-                float h_bend = pow(h_edge_t, 1.8);
-                float3 lens_col = col;
-                float h_sheen_k = 0.05;
+                float h_top = smoothstep(0.2, -0.85, h_nrm.y);
+                float h_rim_w = lerp(0.16, lerp(0.42, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
                 float h_fres = smoothstep(-1.6 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
-                float h_rim_str = (is_dark > 0.5 ? 0.46 : 0.60);
+                float3 lens_col = col;
 
                 if (st == 6) {
-                    // Liquid Glass: curved meniscus refraction + subtle RGB prism
-                    float2 h_q = p - h_nrm * h_bend * 5.5 * scale;
-                    float2 h_prism = h_nrm * 1.0 * scale * smoothstep(-2.0 * scale, 0.0, h_sdf);
-                    float3 h_ref = float3(
-                        clearAt(h_q + h_prism).r,
-                        clearAt(h_q).g,
-                        clearAt(h_q - h_prism).b
+                    // Liquid Glass: true curved meniscus refraction + subtle RGB prism + adaptive backdrop-lit rim
+                    float h_men = saturate(max(-h_sdf, 0.0) / (10.0 * scale));
+                    float h_h = sqrt(max(0.0, 1.0 - (1.0 - h_men) * (1.0 - h_men)));
+                    float h_rim_f = 1.0 - h_h;
+                    float h_bend = pow(h_rim_f, 1.75);
+                    float2 h_q = p - h_nrm * h_bend * 8.0 * scale;
+                    float2 h_prism = h_nrm * 0.9 * scale * smoothstep(-2.0 * scale, 0.0, h_sdf);
+                    float h_sharp = pow(h_rim_f, 0.8);
+                    lens_col = float3(
+                        lerp(frostAt(h_q + h_prism).r, clearAt(h_q + h_prism).r, h_sharp),
+                        lerp(frostAt(h_q).g, clearAt(h_q).g, h_sharp),
+                        lerp(frostAt(h_q - h_prism).b, clearAt(h_q - h_prism).b, h_sharp)
                     );
-                    h_ref = saturateColor(h_ref, 1.24);
-                    lens_col = lerp(col, h_ref, 0.36);
-                    h_sheen_k = 0.045;
-                    h_rim_str = (is_dark > 0.5 ? 0.60 : 0.74);
+                    lens_col = saturateColor(lens_col, 1.35);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.055 * (1.0 - saturate(tint_alpha)));
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.86);
+
+                    float3 h_rsrc = frostAt(p + h_nrm * 2.5 * scale);
+                    float h_rlum = dot(h_rsrc, float3(0.2126, 0.7152, 0.0722));
+                    float3 h_rcol = lerp(float3(1.0, 1.0, 1.0), saturateColor(h_rsrc, 1.65), 0.35);
+                    float h_halo = smoothstep(-4.0 * scale, -0.4 * scale, h_sdf);
+                    lens_col = lerp(lens_col, h_rcol, h_halo * h_halo * (1.0 - h_fres) * (0.025 + 0.02 * h_top + 0.14 * h_rlum) * h_rim_w);
+                    lens_col = lerp(lens_col, h_rcol, h_fres * (0.14 + 0.06 * h_top + 0.44 * h_rlum) * h_rim_w);
                 } else if (st == 1) {
-                    // Crystal Clear: sharp clear refraction + glossy top sheen
-                    float3 h_ref = saturateColor(clearAt(p - h_nrm * h_bend * 2.0 * scale), 1.12);
-                    lens_col = lerp(col, h_ref, 0.30);
-                    h_sheen_k = 0.085;
-                    h_rim_str = (is_dark > 0.5 ? 0.54 : 0.70);
+                    // Crystal Clear: sharp clear backdrop + subtle edge bevel + glossy top sheen + crisp specular rim
+                    float h_edge = saturate(1.0 - max(-h_sdf, 0.0) / (6.0 * scale));
+                    lens_col = saturateColor(clearAt(p - h_nrm * pow(h_edge, 1.8) * 1.5 * scale), 1.10);
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.78);
+                    float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.07;
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * (is_dark > 0.5 ? 0.34 : 0.48) * h_rim_w);
                 } else if (st == 3) {
-                    // Flat Frosted: soft frosted lift + ultra-thin rim, no drop shadow
-                    float3 h_ref = saturateColor(frostAt(p), 1.08);
-                    lens_col = lerp(col, h_ref, 0.28);
-                    h_sheen_k = 0.05;
-                    h_fres = smoothstep(-1.1 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
-                    h_rim_str = (is_dark > 0.5 ? 0.36 : 0.48);
+                    // Flat Frosted: blurred backdrop + subtle lift + ultra-thin rim, no drop shadow
+                    lens_col = frostAt(p);
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.88);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), is_dark > 0.5 ? 0.045 : 0.06);
+                    float h_thin = smoothstep(-1.1 * scale, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.1 * scale, 0.45 * scale, h_sdf));
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * (is_dark > 0.5 ? 0.24 : 0.36) * h_rim_w);
                 } else {
-                    // Frosted Glass (0): soft frosted lift + gentle top sheen
-                    float3 h_ref = saturateColor(frostAt(p - h_nrm * h_bend * 2.0 * scale), 1.10);
-                    lens_col = lerp(col, h_ref, 0.34);
-                    h_sheen_k = 0.06;
-                    h_rim_str = (is_dark > 0.5 ? 0.46 : 0.60);
+                    // Frosted Glass (0): raised frosted tile + gentle top sheen + crisp top-biased rim
+                    lens_col = frostAt(p);
+                    if (is_dark < 0.5) {
+                        lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.05 * (1.0 - saturate(tint_alpha)));
+                    }
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.88);
+                    float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.055;
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * (is_dark > 0.5 ? 0.30 : 0.44) * h_rim_w);
                 }
 
-                float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * h_sheen_k;
-                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
-                float h_top = smoothstep(0.25, -0.85, h_nrm.y);
-                float h_rim_w = lerp(0.18, lerp(0.48, 0.95, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
-                lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * h_rim_w * h_rim_str);
                 col = lerp(col, lens_col, h_mask);
             }
         }
