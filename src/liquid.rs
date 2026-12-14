@@ -308,7 +308,7 @@ float4 glass_px(VSOut inp) {
                 float3 lens_col = col;
 
                 if (st == 6) {
-                    // Liquid Glass: true curved meniscus refraction + subtle RGB prism + adaptive backdrop-lit rim
+                    // Liquid Glass: pure curved meniscus refraction + subtle RGB prism + adaptive backdrop-lit 1px rim (zero white fill)
                     float h_men = saturate(max(-h_sdf, 0.0) / (10.0 * scale));
                     float h_h = sqrt(max(0.0, 1.0 - (1.0 - h_men) * (1.0 - h_men)));
                     float h_rim_f = 1.0 - h_h;
@@ -322,45 +322,35 @@ float4 glass_px(VSOut inp) {
                         lerp(frostAt(h_q - h_prism).b, clearAt(h_q - h_prism).b, h_sharp)
                     );
                     lens_col = saturateColor(lens_col, 1.35);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.055 * (1.0 - saturate(tint_alpha)));
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.86);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.04 + 0.065 * dark_boost);
-                    float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.045;
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.035 * (1.0 - saturate(tint_alpha)));
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
 
                     float3 h_rsrc = frostAt(p + h_nrm * 2.5 * scale);
                     float h_rlum = dot(h_rsrc, float3(0.2126, 0.7152, 0.0722));
                     float3 h_rcol = lerp(float3(1.0, 1.0, 1.0), saturateColor(h_rsrc, 1.65), 0.35);
                     float h_halo = smoothstep(-2.5 * scale, -0.35 * scale, h_sdf);
                     lens_col = lerp(lens_col, h_rcol, h_halo * h_halo * (1.0 - h_fres) * (0.025 + 0.02 * h_top + 0.14 * h_rlum) * h_rim_w);
-                    lens_col = lerp(lens_col, h_rcol, h_fres * (0.24 + 0.14 * dark_boost + 0.08 * h_top + 0.36 * h_rlum) * h_rim_w);
+                    lens_col = lerp(lens_col, h_rcol, h_fres * (0.26 + 0.18 * dark_boost + 0.08 * h_top + 0.36 * h_rlum) * h_rim_w);
                 } else if (st == 1) {
-                    // Crystal Clear: sharp clear backdrop + subtle edge bevel + glossy top sheen + crisp specular rim
+                    // Crystal Clear: pure sharp clear backdrop + subtle edge bevel + crisp 1px specular rim (zero white fill)
                     float h_edge = saturate(1.0 - max(-h_sdf, 0.0) / (6.0 * scale));
-                    lens_col = saturateColor(clearAt(p - h_nrm * pow(h_edge, 1.8) * 1.5 * scale), 1.10);
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.78);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.03 + 0.065 * dark_boost);
-                    float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.075;
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.38 : 0.48) + 0.14 * dark_boost) * h_rim_w);
+                    lens_col = saturateColor(clearAt(p - h_nrm * pow(h_edge, 1.8) * 1.8 * scale), 1.08);
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.38 : 0.48) + 0.18 * dark_boost) * h_rim_w);
                 } else if (st == 3) {
-                    // Flat Frosted: blurred backdrop + subtle lift + ultra-thin rim, no drop shadow
+                    // Flat Frosted: pure frosted backdrop + crisp ultra-thin rim (zero white fill)
                     lens_col = frostAt(p);
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.88);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.055 + 0.065 * dark_boost);
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
                     float h_thin = smoothstep(-0.90 * scale, -0.28 * scale, h_sdf) * (1.0 - smoothstep(-0.08 * scale, 0.40 * scale, h_sdf));
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * ((is_dark > 0.5 ? 0.28 : 0.36) + 0.12 * dark_boost) * h_rim_w);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * ((is_dark > 0.5 ? 0.30 : 0.38) + 0.16 * dark_boost) * h_rim_w);
                 } else {
-                    // Frosted Glass (0): raised frosted tile + gentle top sheen + crisp top-biased rim
+                    // Frosted Glass (0): pure frosted backdrop + crisp 1px top-biased rim (zero white fill)
                     lens_col = frostAt(p);
                     if (is_dark < 0.5) {
-                        lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.05 * (1.0 - saturate(tint_alpha)));
+                        lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
                     }
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.88);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.04 + 0.065 * dark_boost);
-                    float h_sheen = smoothstep(0.35, -0.85, (p.y - hover_rect.y) / max(h_half.y, 1.0)) * 0.055;
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_sheen);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.34 : 0.44) + 0.14 * dark_boost) * h_rim_w);
+                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.36 : 0.44) + 0.18 * dark_boost) * h_rim_w);
                 }
 
                 col = lerp(col, lens_col, h_mask);
