@@ -274,25 +274,25 @@ float4 glass_px(VSOut inp) {
     }
 
     if (interactive_on > 0.5) {
-        // 1. Soft sliding hover glow under cursor (harmonizes with native Windows hover tiles)
+        // 1. Soft sliding hover glow under cursor (focused on 1 icon ~44px)
         if (cursor_alpha > 0.005) {
-            float2 d_cur = (p - cursor_pos) / float2(26.0 * scale, 22.0 * scale);
-            float hover_glow = exp(-dot(d_cur, d_cur) * 1.15) * cursor_alpha;
-            float glow_a = (is_dark > 0.5 ? 0.13 : 0.18) * hover_glow;
+            float2 d_cur = (p - cursor_pos) / float2(14.0 * scale, 14.0 * scale);
+            float hover_glow = exp(-dot(d_cur, d_cur) * 1.65) * cursor_alpha;
+            float glow_a = (is_dark > 0.5 ? 0.11 : 0.15) * hover_glow;
             col = lerp(col, float3(1.0, 1.0, 1.0), glow_a);
 
-            // 2. Cursor-reactive specular rim (brightens glass border near cursor)
-            float2 d_rim = (p - cursor_pos) / (68.0 * scale);
-            float rim_spot = exp(-dot(d_rim, d_rim) * 1.35) * cursor_alpha;
+            // 2. Cursor-reactive specular rim (tightened to 1-icon width)
+            float2 d_rim = (p - cursor_pos) / (24.0 * scale);
+            float rim_spot = exp(-dot(d_rim, d_rim) * 1.55) * cursor_alpha;
             col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * rim_spot * (is_dark > 0.5 ? 0.62 : 0.75));
         }
 
-        // 3. Click press pulse (soft expanding light wave over 240ms)
+        // 3. Click press pulse (tight 1-icon light wave over 240ms)
         if (pulse_age < 0.99) {
             float dist_p = length(p - pulse_pos);
-            float ring_r = (8.0 + pulse_age * 42.0) * scale;
-            float ring = exp(-pow((dist_p - ring_r) / (8.5 * scale), 2.0));
-            float core = exp(-pow(dist_p / (22.0 * scale), 2.0));
+            float ring_r = (5.0 + pulse_age * 22.0) * scale;
+            float ring = exp(-pow((dist_p - ring_r) / (5.5 * scale), 2.0));
+            float core = exp(-pow(dist_p / (12.0 * scale), 2.0));
             float fade = (1.0 - pulse_age) * (1.0 - pulse_age);
             float pulse_a = (ring * 0.28 + core * 0.16) * fade;
             col = lerp(col, float3(1.0, 1.0, 1.0), pulse_a);
