@@ -191,12 +191,18 @@ float3 clearAt(float2 px) {
 float4 glass_px(VSOut inp) {
     float2 p = inp.uv * canvas_size;
     float sdf = sdAll(p);
+    float pill_aa = max(fwidth(sdf), 0.75);
     float mask = saturate(0.5 - sdf);
     int st = (int)(style_id + 0.5);
 
-    // Subtle drop shadow outside pill for Frosted (0), Crystal (1), Win11 (5).
+    // Floating drop shadow outside pill for Floating Frosted (0), Crystal Clear (1), and Win11 (5).
     float sh_a = 0.0;
-    if ((st == 0 || st == 1 || st == 5) && sdf > -1.0 && sdf < 8.0 * scale) {
+    if ((st == 0 || st == 1) && sdf > -1.0 && sdf < 12.0 * scale) {
+        float sh_sdf = sdAll(p - float2(0.0, 2.5 * scale));
+        if (sh_sdf > 0.0) {
+            sh_a = exp(-sh_sdf / (3.6 * scale)) * (is_dark > 0.5 ? 0.34 : 0.24) * (1.0 - mask);
+        }
+    } else if (st == 5 && sdf > -1.0 && sdf < 8.0 * scale) {
         float sh_sdf = sdAll(p - float2(0.0, 1.5 * scale));
         if (sh_sdf > 0.0) {
             sh_a = exp(-sh_sdf / (2.2 * scale)) * (is_dark > 0.5 ? 0.24 : 0.16) * (1.0 - mask);
@@ -218,6 +224,7 @@ float4 glass_px(VSOut inp) {
     float long_axis = vertical ? abs(nrm.x) : abs(nrm.y);
     float top_bias = vertical ? smoothstep(0.2, -0.85, nrm.x) : smoothstep(0.2, -0.85, nrm.y);
     float fresnel = smoothstep(-2.0 * scale, -0.5 * scale, sdf) * (1.0 - smoothstep(-0.15 * scale, 0.5 * scale, sdf));
+    float crisp_rim = smoothstep(-1.15 * scale - pill_aa * 0.5, -0.35 * scale, sdf) * (1.0 - smoothstep(-0.12 * scale, pill_aa * 0.75, sdf));
     float3 col = float3(0.0, 0.0, 0.0);
 
     if (st == 6) {
@@ -258,13 +265,15 @@ float4 glass_px(VSOut inp) {
         float border_a = (is_dark > 0.5) ? 0.09 : 0.07;
         col = lerp(col, border_c, fresnel * border_a);
     } else if (st == 1) {
-        // Crystal Clear: sharp backdrop + subtle glossy sheen + crisp specular rim.
-        col = saturateColor(clearAt(p), 1.08);
+        // Crystal Clear: sharp luminous backdrop + glossy top sheen + subtle bottom slab depth + crisp 1px rim.
+        col = saturateColor(clearAt(p), 1.12);
         col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
-        float sheen = smoothstep(-14.0 * scale, 0.0, sdf) * top_bias * 0.07;
-        col = lerp(col, float3(1.0, 1.0, 1.0), sheen);
-        float rim_on = lerp(0.25, lerp(0.55, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
-        col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * (is_dark > 0.5 ? 0.28 : 0.42) * rim_on);
+        float top_sheen = smoothstep(-18.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.35) * (is_dark > 0.5 ? 0.11 : 0.16);
+        col = lerp(col, float3(1.0, 1.0, 1.0), top_sheen);
+        float bot_lip = smoothstep(-2.8 * scale, -0.6 * scale, sdf) * smoothstep(0.35, 0.90, long_axis) * (1.0 - top_bias);
+        col *= (1.0 - bot_lip * 0.14);
+        float rim_on = lerp(0.18, lerp(0.45, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.36 : 0.54) * rim_on);
     } else if (st == 3) {
         // Flat Frosted: blurred backdrop + dark veil + thin 0.65px catch-light rim, no shadow.
         col = frostAt(p);
@@ -273,14 +282,18 @@ float4 glass_px(VSOut inp) {
         float rim_on = lerp(0.20, lerp(0.50, 0.95, top_bias), smoothstep(0.15, 0.85, long_axis));
         col = lerp(col, float3(1.0, 1.0, 1.0), thin_rim * (is_dark > 0.5 ? 0.22 : 0.34) * rim_on);
     } else {
-        // Frosted Glass (0): blurred backdrop + dark veil + crisp top-biased rim.
-        col = frostAt(p);
+        // Floating Frosted (0): vibrant blurred backdrop + silky top sheen + subtle bottom slab depth + crisp 1px rim.
+        col = saturateColor(frostAt(p), 1.14);
         if (is_dark < 0.5) {
             col = lerp(col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
         }
         col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-        float rim_on = lerp(0.22, lerp(0.55, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
-        col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * (is_dark > 0.5 ? 0.24 : 0.38) * rim_on);
+        float top_sheen = smoothstep(-16.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.40) * (is_dark > 0.5 ? 0.08 : 0.12);
+        col = lerp(col, float3(1.0, 1.0, 1.0), top_sheen);
+        float bot_lip = smoothstep(-2.8 * scale, -0.6 * scale, sdf) * smoothstep(0.35, 0.90, long_axis) * (1.0 - top_bias);
+        col *= (1.0 - bot_lip * 0.12);
+        float rim_on = lerp(0.16, lerp(0.42, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.32 : 0.48) * rim_on);
     }
 
     if (interactive_on > 0.5) {
@@ -362,7 +375,8 @@ float4 glass_px(VSOut inp) {
         if (cursor_alpha > 0.005) {
             float2 d_rim = (p - cursor_pos) / (26.0 * scale);
             float rim_spot = exp(-dot(d_rim, d_rim) * 1.50) * cursor_alpha;
-            col = lerp(col, float3(1.0, 1.0, 1.0), fresnel * rim_spot * (is_dark > 0.5 ? 0.78 : 0.88));
+            float spot_rim = (st == 6) ? fresnel : crisp_rim;
+            col = lerp(col, float3(1.0, 1.0, 1.0), spot_rim * rim_spot * (is_dark > 0.5 ? 0.78 : 0.88));
         }
 
         // 3. Click press pulse (tight 1-icon light wave over 240ms)
