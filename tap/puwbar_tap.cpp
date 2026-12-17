@@ -600,7 +600,7 @@ static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = 
 // relative to the taskbar window) through shared memory, and keeps the taskbar out of Desktop Duplication so the
 // shader samples what lies behind the bar rather than its icons. Layout matches puwbar's `liquid::Shared`.
 static constexpr uint32_t kLiquidMaxPills = 16;
-static constexpr uint32_t kLiquidMaxButtons = 32;
+static constexpr uint32_t kLiquidMaxButtons = 48;
 struct LiquidPillRect {
     float x, y, w, h, r;
     bool operator==(LiquidPillRect const& o) const {
@@ -1198,7 +1198,7 @@ static void PublishLiquidPills() {
                 }
                 std::function<void(xaml::DependencyObject const&, int)> collectTrayButtons =
                     [&](xaml::DependencyObject const& node, int depth) {
-                        if (!node || depth > 10 || buttons.size() >= kLiquidMaxButtons) return;
+                        if (!node || depth > 24 || buttons.size() >= kLiquidMaxButtons) return;
                         try {
                             if (auto fe = node.try_as<xaml::FrameworkElement>()) {
                                 if (fe.Visibility() != xaml::Visibility::Visible) return;
@@ -1209,6 +1209,7 @@ static void PublishLiquidPills() {
                                     || ctype == L"SystemTray.ChevronIconView"
                                     || ctype == L"SystemTray.OmniButton"
                                     || ctype == L"SystemTray.IconView"
+                                    || ctype == L"SystemTray.StackView"
                                     || cname == L"ContainerGrid") {
                                     double cw = fe.ActualWidth(), chH = fe.ActualHeight();
                                     if (cw >= 14.0 && chH >= 14.0) {
@@ -2238,6 +2239,87 @@ private:
         ScheduleLiquidPublish();
     }
 
+    void HideNativeHoverElement(xaml::DependencyObject const& obj) {
+        if (!obj) return;
+        bool isWrapBorder = false;
+        if (auto border = obj.try_as<controls::Border>()) {
+            try {
+                isWrapBorder = (border.Child() != nullptr);
+            } catch (...) {
+            }
+        }
+        if (isWrapBorder) {
+            media::SolidColorBrush clear{winrt::Windows::UI::Color{0, 0, 0, 0}};
+            SaveAndSet(obj, controls::Border::BackgroundProperty(), clear);
+            SaveAndSet(obj, controls::Border::BorderBrushProperty(), clear);
+            auto lockBrushProp = [this, &obj](xaml::DependencyProperty const& prop) {
+                try {
+                    auto token = obj.RegisterPropertyChangedCallback(
+                        prop,
+                        [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
+                            try {
+                                GlassConfig c = ReadGlassConfig();
+                                if (!c.interactive || !AllowsInteractiveGlass(c.style)) return;
+                                if (auto b = sender.GetValue(dp).try_as<media::SolidColorBrush>()) {
+                                    if (b.Color().A == 0) return;
+                                }
+                                sender.SetValue(dp, media::SolidColorBrush{winrt::Windows::UI::Color{0, 0, 0, 0}});
+                            } catch (...) {
+                            }
+                        });
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_propCallbacks.push_back({winrt::make_weak(obj), prop, token});
+                } catch (...) {
+                }
+            };
+            lockBrushProp(controls::Border::BackgroundProperty());
+            lockBrushProp(controls::Border::BorderBrushProperty());
+        } else {
+            SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+            try {
+                auto token = obj.RegisterPropertyChangedCallback(
+                    xaml::UIElement::VisibilityProperty(),
+                    [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
+                        try {
+                            GlassConfig c = ReadGlassConfig();
+                            if (!c.interactive || !AllowsInteractiveGlass(c.style)) return;
+                            auto cur = winrt::unbox_value_or<xaml::Visibility>(sender.GetValue(dp), xaml::Visibility::Collapsed);
+                            if (cur != xaml::Visibility::Collapsed) {
+                                sender.SetValue(dp, winrt::box_value(xaml::Visibility::Collapsed));
+                            }
+                        } catch (...) {
+                        }
+                    });
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                m_propCallbacks.push_back({winrt::make_weak(obj), xaml::UIElement::VisibilityProperty(), token});
+            } catch (...) {
+            }
+        }
+    }
+
+    void HideSystemTrayNativeHovers(xaml::DependencyObject const& root) {
+        if (!root) return;
+        std::function<void(xaml::DependencyObject const&, int)> walk =
+            [&](xaml::DependencyObject const& node, int depth) {
+                if (!node || depth > 24) return;
+                try {
+                    if (auto fe = node.try_as<xaml::FrameworkElement>()) {
+                        std::wstring cname(fe.Name());
+                        if (cname == L"OverflowFlyoutList" || cname == L"OverflowFlyoutBackgroundBorder") return;
+                        if (cname == L"BackgroundBorder" || cname == L"BackgroundElement" || cname == L"BackgroundStroke") {
+                            HideNativeHoverElement(node);
+                        }
+                    }
+                    int cnt = media::VisualTreeHelper::GetChildrenCount(node);
+                    for (int i = 0; i < cnt; ++i) {
+                        walk(media::VisualTreeHelper::GetChild(node, i), depth + 1);
+                    }
+                } catch (...) {
+                }
+            };
+        walk(root, 0);
+    }
+
     void ApplyStyleIfMatch(
         xaml::DependencyObject const& obj,
         std::wstring const& type,
@@ -2285,6 +2367,9 @@ private:
             if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
                 TrackLiquidPill(obj);
             }
+            if (cfg.interactive && AllowsInteractiveGlass(cfg.style)) {
+                HideSystemTrayNativeHovers(obj);
+            }
             UpdateMergedDockLayout();
             if (cfg.style == STYLE_ICON_REFLECT) {
                 AttachStripReflection(obj);
@@ -2312,60 +2397,7 @@ private:
             && parentType == L"Taskbar.ButtonHover") {
             GlassConfig cfg = ReadGlassConfig();
             if (cfg.interactive && AllowsInteractiveGlass(cfg.style)) {
-                bool isWrapBorder = false;
-                if (auto border = obj.try_as<controls::Border>()) {
-                    try {
-                        isWrapBorder = (border.Child() != nullptr);
-                    } catch (...) {
-                    }
-                }
-                if (isWrapBorder) {
-                    media::SolidColorBrush clear{winrt::Windows::UI::Color{0, 0, 0, 0}};
-                    SaveAndSet(obj, controls::Border::BackgroundProperty(), clear);
-                    SaveAndSet(obj, controls::Border::BorderBrushProperty(), clear);
-                    auto lockBrushProp = [this, &obj](xaml::DependencyProperty const& prop) {
-                        try {
-                            auto token = obj.RegisterPropertyChangedCallback(
-                                prop,
-                                [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
-                                    try {
-                                        GlassConfig c = ReadGlassConfig();
-                                        if (!c.interactive || !AllowsInteractiveGlass(c.style)) return;
-                                        if (auto b = sender.GetValue(dp).try_as<media::SolidColorBrush>()) {
-                                            if (b.Color().A == 0) return;
-                                        }
-                                        sender.SetValue(dp, media::SolidColorBrush{winrt::Windows::UI::Color{0, 0, 0, 0}});
-                                    } catch (...) {
-                                    }
-                                });
-                            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                            m_propCallbacks.push_back({winrt::make_weak(obj), prop, token});
-                        } catch (...) {
-                        }
-                    };
-                    lockBrushProp(controls::Border::BackgroundProperty());
-                    lockBrushProp(controls::Border::BorderBrushProperty());
-                } else {
-                    SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
-                    try {
-                        auto token = obj.RegisterPropertyChangedCallback(
-                            xaml::UIElement::VisibilityProperty(),
-                            [](xaml::DependencyObject const& sender, xaml::DependencyProperty const& dp) {
-                                try {
-                                    GlassConfig c = ReadGlassConfig();
-                                    if (!c.interactive || !AllowsInteractiveGlass(c.style)) return;
-                                    auto cur = winrt::unbox_value_or<xaml::Visibility>(sender.GetValue(dp), xaml::Visibility::Collapsed);
-                                    if (cur != xaml::Visibility::Collapsed) {
-                                        sender.SetValue(dp, winrt::box_value(xaml::Visibility::Collapsed));
-                                    }
-                                } catch (...) {
-                                }
-                            });
-                        std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                        m_propCallbacks.push_back({winrt::make_weak(obj), xaml::UIElement::VisibilityProperty(), token});
-                    } catch (...) {
-                    }
-                }
+                HideNativeHoverElement(obj);
             }
             return;
         }
@@ -2412,6 +2444,9 @@ private:
             }
             if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
                 TrackLiquidPill(obj);
+            }
+            if (cfg.interactive && AllowsInteractiveGlass(cfg.style)) {
+                HideSystemTrayNativeHovers(obj);
             }
             UpdateMergedDockLayout();
             if (cfg.style == STYLE_ICON_REFLECT) {

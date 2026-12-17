@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Same limit and layout as `LiquidShared` in the tap.
 const MAX_PILLS: usize = 16;
-const MAX_BUTTONS: usize = 32;
+const MAX_BUTTONS: usize = 48;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
