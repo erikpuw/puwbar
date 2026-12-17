@@ -644,6 +644,9 @@ struct LiquidPill {
 static std::vector<LiquidPill> g_liquidPills;
 static std::vector<LiquidPillRect> g_liquidLast;
 static std::vector<LiquidButtonRect> g_liquidLastButtons;
+static std::atomic<bool> g_chevronValid{false};
+static std::atomic<int> g_chevronScreenX{0};
+static std::atomic<int> g_chevronScreenY{0};
 static float g_liquidTint = 0.0f;
 static float g_liquidBlur = 6.0f;
 static uint32_t g_liquidStyle = STYLE_FROSTED_GLASS;
@@ -1019,6 +1022,43 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
     return false;
 }
 
+static void AlignOverflowPopupToChevron() {
+    GlassConfig cfg = ReadGlassConfig();
+    if (cfg.stop || (cfg.trayLayout & TRAY_MERGED) == 0 || !g_chevronValid.load()) return;
+    HWND ov = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr);
+    if (!ov || !IsWindowVisible(ov)) return;
+    RECT ovRc{};
+    if (!GetWindowRect(ov, &ovRc)) return;
+    int ovW = ovRc.right - ovRc.left;
+    int ovH = ovRc.bottom - ovRc.top;
+    if (ovW <= 8 || ovH <= 8) return;
+
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HMONITOR mon = MonitorFromWindow(tray ? tray : ov, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    RECT work = mi.rcWork;
+
+    TaskbarEdge edge = GetTaskbarEdge();
+    bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+    int chevX = g_chevronScreenX.load();
+    int chevY = g_chevronScreenY.load();
+    int newX = ovRc.left;
+    int newY = ovRc.top;
+    if (!vertical) {
+        int minX = work.left + 8;
+        int maxX = (std::max)(minX, static_cast<int>(work.right) - ovW - 8);
+        newX = std::clamp(chevX - ovW / 2, minX, maxX);
+    } else {
+        int minY = work.top + 8;
+        int maxY = (std::max)(minY, static_cast<int>(work.bottom) - ovH - 8);
+        newY = std::clamp(chevY - ovH / 2, minY, maxY);
+    }
+    if (std::abs(newX - ovRc.left) > 2 || std::abs(newY - ovRc.top) > 2) {
+        SetWindowPos(ov, nullptr, newX, newY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 // Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
 static void PublishLiquidPills() {
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
@@ -1196,6 +1236,10 @@ static void PublishLiquidPills() {
                         }
                     }
                 }
+                bool foundChevron = false;
+                double chevCx = 0.0, chevCy = 0.0;
+                bool haveFirstTrayBtn = false;
+                double firstPrimary = 1e9, firstCx = 0.0, firstCy = 0.0;
                 std::function<void(xaml::DependencyObject const&, int)> collectTrayButtons =
                     [&](xaml::DependencyObject const& node, int depth) {
                         if (!node || depth > 24 || buttons.size() >= kLiquidMaxButtons) return;
@@ -1216,6 +1260,21 @@ static void PublishLiquidPills() {
                                         auto cb = fe.TransformToVisual(nullptr).TransformBounds(
                                             winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(chH)});
                                         pushBtn(cb);
+                                        double bCx = static_cast<double>(cb.X) + static_cast<double>(cb.Width) * 0.5;
+                                        double bCy = static_cast<double>(cb.Y) + static_cast<double>(cb.Height) * 0.5;
+                                        if (!foundChevron && (ctype == L"SystemTray.ChevronIconView"
+                                            || cname == L"Chevron" || cname == L"NotifyIconChevron" || cname == L"ChevronButton")) {
+                                            foundChevron = true;
+                                            chevCx = bCx;
+                                            chevCy = bCy;
+                                        }
+                                        double primary = vertical ? static_cast<double>(cb.Y) : static_cast<double>(cb.X);
+                                        if (!haveFirstTrayBtn || primary < firstPrimary) {
+                                            haveFirstTrayBtn = true;
+                                            firstPrimary = primary;
+                                            firstCx = bCx;
+                                            firstCy = bCy;
+                                        }
                                     }
                                     return;
                                 }
@@ -1228,6 +1287,14 @@ static void PublishLiquidPills() {
                         }
                     };
                 collectTrayButtons(trayGrid, 0);
+                if (foundChevron || haveFirstTrayBtn) {
+                    double cx = foundChevron ? chevCx : firstCx;
+                    double cy = foundChevron ? chevCy : firstCy;
+                    g_chevronScreenX.store(rc.left + static_cast<int>(std::lround(cx * scale)));
+                    g_chevronScreenY.store(rc.top + static_cast<int>(std::lround(cy * scale)));
+                    g_chevronValid.store(true);
+                    AlignOverflowPopupToChevron();
+                }
             }
         } catch (...) {
         }
@@ -2463,6 +2530,21 @@ private:
             SaveAndSet(obj, controls::Border::BorderBrushProperty(), MakePuwBorder());
             SaveAndSet(obj, controls::Border::BorderThicknessProperty(), winrt::box_value(xaml::Thickness{1.0, 1.0, 1.0, 1.0}));
             SoftenFlyoutShadow(obj, 0.0f);
+            AlignOverflowPopupToChevron();
+            if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
+                try {
+                    auto ltok = fe.LayoutUpdated([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
+                        AlignOverflowPopupToChevron();
+                    });
+                    auto stok = fe.SizeChanged([](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                        AlignOverflowPopupToChevron();
+                    });
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    m_layoutCallbacks.push_back({winrt::make_weak(fe), ltok});
+                    m_sizeCallbacks.push_back({winrt::make_weak(fe), stok});
+                } catch (...) {
+                }
+            }
             return;
         }
 
@@ -2818,6 +2900,7 @@ private:
         m_restoring.store(true);
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
+        std::vector<SavedSizeCallback> layoutCallbacks;
         std::vector<SavedChildVisual> childVisuals;
         std::vector<winrt::weak_ref<xaml::UIElement>> implicits;
         std::vector<SavedAcrylic> acrylics;
@@ -2844,6 +2927,7 @@ private:
             underlays.swap(m_underlays);
             callbacks.swap(m_propCallbacks);
             sizeCallbacks.swap(m_sizeCallbacks);
+            layoutCallbacks.swap(m_layoutCallbacks);
             childVisuals.swap(m_childVisualTargets);
             implicits.swap(m_implicitTargets);
             items.swap(m_saved);
@@ -2880,6 +2964,17 @@ private:
                     auto token = sc.token;
                     RunOnObjectThread(fe, [fe, token]() {
                         fe.SizeChanged(token);
+                    });
+                }
+            } catch (...) {
+            }
+        }
+        for (auto& lc : layoutCallbacks) {
+            try {
+                if (auto fe = lc.target.get()) {
+                    auto token = lc.token;
+                    RunOnObjectThread(fe, [fe, token]() {
+                        fe.LayoutUpdated(token);
                     });
                 }
             } catch (...) {
@@ -3642,6 +3737,7 @@ private:
     std::vector<SavedProp> m_saved;
     std::vector<SavedPropCallback> m_propCallbacks;
     std::vector<SavedSizeCallback> m_sizeCallbacks;
+    std::vector<SavedSizeCallback> m_layoutCallbacks;
     std::vector<SavedAcrylic> m_savedAcrylics;
     std::vector<winrt::weak_ref<xaml::UIElement>> m_implicitTargets;
     struct SavedChildVisual {
