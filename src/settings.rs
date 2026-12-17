@@ -798,9 +798,9 @@ unsafe fn icon_pixels() -> Option<(Vec<u8>, u32, u32)> {
 }
 
 const STYLES: [(&str, &str, &str, &str); 7] = [
-    ("Kính mờ", "Frosted glass", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
+    ("Kính mờ nổi", "Floating frosted", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
     ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
-    ("Không viền", "Borderless", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
+    ("Phản chiếu", "Reflection", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
     ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
     ("Trong suốt hoàn toàn", "Fully transparent", "Taskbar gốc Windows, bỏ nền và viền.", "Native Windows taskbar, no fill or border."),
     ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
