@@ -862,7 +862,7 @@ unsafe fn draw(
     p.clip_top = BODY_TOP;
     p.g.rt.SetTransform(&Matrix3x2 { M32: (p.dy + p.slide) * k, ..base });
     match page {
-        0 => page_overview(p, style, surfaces, autostart),
+        0 => page_overview(p, style, surfaces, autostart, interactive_glass),
         1 => page_look(p, style, theme, taskbar_tint, taskbar_blur, tray_layout, interactive_glass),
         2 => page_surfaces(p, surfaces, popup_theme, popup_tint, popup_blur),
         3 => page_system(p, autostart),
@@ -928,7 +928,7 @@ unsafe fn card(p: &mut Pen, r: R, act: Act) {
     p.hit(r, act);
 }
 
-unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool) {
+unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool, interactive_glass: bool) {
     let big_w = (CW - 12.0) * 0.6;
     let big = (CX, 128.0, big_w, 112.0);
     card(p, big, Act::Nav(1));
@@ -953,24 +953,30 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool)
     p.text((c2.0 + 16.0, c2.1 + 23.0, sw - 24.0, 22.0), if p.en { "English" } else { "Tiếng Việt" }, 13.5, true, TEXT, 0);
 
     p.text((CX + 4.0, 258.0, CW, 20.0), p.t("Bật nhanh", "Quick toggles"), 12.0, false, MUTED, 0);
-    let group = (CX, 284.0, CW, 138.0);
+    let group = (CX, 284.0, CW, 184.0);
     p.fill(group, 14.0, CARD);
     p.stroke(group, 14.0, LINE, 1.0);
+    let interactive_enabled = matches!(style, 0 | 1 | 3 | 6);
     let rows = [
-        (p.t("Khởi động cùng Windows", "Start with Windows"), Act::Autostart, autostart),
-        (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0),
-        (p.t("Kính cho Control Center", "Glass for Control Center"), Act::Surface(tap::SURF_CONTROL_CENTER), surfaces & tap::SURF_CONTROL_CENTER != 0),
+        (p.t("Khởi động cùng Windows", "Start with Windows"), Act::Autostart, autostart, true),
+        (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0, true),
+        (p.t("Kính cho Control Center", "Glass for Control Center"), Act::Surface(tap::SURF_CONTROL_CENTER), surfaces & tap::SURF_CONTROL_CENTER != 0, true),
+        (p.t("Hiệu ứng tương tác kính", "Interactive glass effects"), Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
     ];
-    for (i, (label, act, on)) in rows.into_iter().enumerate() {
+    for (i, (label, act, on, enabled)) in rows.into_iter().enumerate() {
         let r = (group.0, group.1 + i as f32 * 46.0, group.2, 46.0);
-        let hov = p.hov(act);
-        if hov > 0.01 {
-            p.fill((r.0 + 4.0, r.1 + 4.0, r.2 - 8.0, r.3 - 8.0), 10.0, mix(0x00FFFFFF, 0x12FFFFFF, hov));
+        if enabled {
+            let hov = p.hov(act);
+            if hov > 0.01 {
+                p.fill((r.0 + 4.0, r.1 + 4.0, r.2 - 8.0, r.3 - 8.0), 10.0, mix(0x00FFFFFF, 0x12FFFFFF, hov));
+            }
         }
-        p.text((r.0 + 18.0, r.1, r.2 - 90.0, r.3), label, 13.5, false, TEXT, 0);
+        p.text((r.0 + 18.0, r.1, r.2 - 90.0, r.3), label, 13.5, false, if enabled { TEXT } else { MUTED }, 0);
         p.switch(r.0 + r.2 - 60.0, r.1 + 12.0, on, act);
-        p.hit(r, act);
-        if i < 2 {
+        if enabled {
+            p.hit(r, act);
+        }
+        if i < 3 {
             p.line((r.0 + 16.0, r.1 + r.3), (r.0 + r.2 - 16.0, r.1 + r.3), LINE, 1.0);
         }
     }
