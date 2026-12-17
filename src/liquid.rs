@@ -254,12 +254,12 @@ float4 glass_px(VSOut inp) {
         // Crystal Clear: sharp luminous backdrop + glossy top sheen + subtle bottom slab depth + crisp 1px rim.
         col = saturateColor(clearAt(p), 1.12);
         col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
-        float top_sheen = smoothstep(-18.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.35) * (is_dark > 0.5 ? 0.11 : 0.16);
+        float top_sheen = smoothstep(-18.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.35) * (is_dark > 0.5 ? 0.045 : 0.07);
         col = lerp(col, float3(1.0, 1.0, 1.0), top_sheen);
         float bot_lip = smoothstep(-2.8 * scale, -0.6 * scale, sdf) * smoothstep(0.35, 0.90, long_axis) * (1.0 - top_bias);
         col *= (1.0 - bot_lip * 0.14);
         float rim_on = lerp(0.18, lerp(0.45, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
-        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.36 : 0.54) * rim_on);
+        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.18 : 0.26) * rim_on);
     } else if (st == 3) {
         // Flat Frosted: blurred backdrop + dark veil + thin 0.65px catch-light rim, no shadow.
         col = frostAt(p);
@@ -274,12 +274,12 @@ float4 glass_px(VSOut inp) {
             col = lerp(col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
         }
         col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-        float top_sheen = smoothstep(-16.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.40) * (is_dark > 0.5 ? 0.08 : 0.12);
+        float top_sheen = smoothstep(-16.0 * scale, -1.0 * scale, sdf) * pow(top_bias, 1.40) * (is_dark > 0.5 ? 0.035 : 0.055);
         col = lerp(col, float3(1.0, 1.0, 1.0), top_sheen);
         float bot_lip = smoothstep(-2.8 * scale, -0.6 * scale, sdf) * smoothstep(0.35, 0.90, long_axis) * (1.0 - top_bias);
         col *= (1.0 - bot_lip * 0.12);
         float rim_on = lerp(0.16, lerp(0.42, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
-        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.32 : 0.48) * rim_on);
+        col = lerp(col, float3(1.0, 1.0, 1.0), crisp_rim * (is_dark > 0.5 ? 0.16 : 0.24) * rim_on);
     }
 
     if (interactive_on > 0.5) {
@@ -301,7 +301,7 @@ float4 glass_px(VSOut inp) {
                 float h_glen = length(h_grad);
                 float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
                 float h_top = smoothstep(0.2, -0.85, h_nrm.y);
-                float h_rim_w = lerp(0.28, lerp(0.50, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
+                float h_rim_w = lerp(0.36, lerp(0.55, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
                 float h_fres = smoothstep(-1.15 * scale - h_aa * 0.5, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.15 * scale, h_aa * 0.75, h_sdf));
                 float h_bg_lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                 float dark_boost = saturate(1.0 - h_bg_lum * 2.5);
@@ -336,7 +336,7 @@ float4 glass_px(VSOut inp) {
                     float h_edge = saturate(1.0 - max(-h_sdf, 0.0) / (6.0 * scale));
                     lens_col = saturateColor(clearAt(p - h_nrm * pow(h_edge, 1.8) * 1.8 * scale), 1.08);
                     lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.38 : 0.48) + 0.18 * dark_boost) * h_rim_w);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.46 : 0.56) + 0.18 * dark_boost) * h_rim_w);
                 } else if (st == 3) {
                     // Flat Frosted: pure frosted backdrop + crisp ultra-thin rim (zero white fill)
                     lens_col = frostAt(p);
@@ -350,7 +350,7 @@ float4 glass_px(VSOut inp) {
                         lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
                     }
                     lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.36 : 0.44) + 0.18 * dark_boost) * h_rim_w);
+                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.44 : 0.52) + 0.18 * dark_boost) * h_rim_w);
                 }
 
                 col = lerp(col, lens_col, h_mask);
@@ -362,7 +362,7 @@ float4 glass_px(VSOut inp) {
             float2 d_rim = (p - cursor_pos) / (26.0 * scale);
             float rim_spot = exp(-dot(d_rim, d_rim) * 1.50) * cursor_alpha;
             float spot_rim = (st == 6) ? fresnel : crisp_rim;
-            col = lerp(col, float3(1.0, 1.0, 1.0), spot_rim * rim_spot * (is_dark > 0.5 ? 0.78 : 0.88));
+            col = lerp(col, float3(1.0, 1.0, 1.0), spot_rim * rim_spot * (is_dark > 0.5 ? 0.88 : 0.95));
         }
 
         // 3. Click press pulse (tight 1-icon light wave over 240ms)
