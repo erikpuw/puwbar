@@ -195,22 +195,8 @@ float4 glass_px(VSOut inp) {
     float mask = saturate(0.5 - sdf);
     int st = (int)(style_id + 0.5);
 
-    // Floating drop shadow outside pill for Floating Frosted (0), Crystal Clear (1), and Win11 (5).
-    float sh_a = 0.0;
-    if ((st == 0 || st == 1) && sdf > -1.0 && sdf < 12.0 * scale) {
-        float sh_sdf = sdAll(p - float2(0.0, 2.5 * scale));
-        if (sh_sdf > 0.0) {
-            sh_a = exp(-sh_sdf / (3.6 * scale)) * (is_dark > 0.5 ? 0.34 : 0.24) * (1.0 - mask);
-        }
-    } else if (st == 5 && sdf > -1.0 && sdf < 8.0 * scale) {
-        float sh_sdf = sdAll(p - float2(0.0, 1.5 * scale));
-        if (sh_sdf > 0.0) {
-            sh_a = exp(-sh_sdf / (2.2 * scale)) * (is_dark > 0.5 ? 0.24 : 0.16) * (1.0 - mask);
-        }
-    }
-
     if (mask <= 0.0001) {
-        return float4(0.0, 0.0, 0.0, sh_a);
+        return float4(0.0, 0.0, 0.0, 0.0);
     }
 
     float eps = max(0.75 * scale, 0.75);
@@ -391,9 +377,7 @@ float4 glass_px(VSOut inp) {
         }
     }
 
-    float3 out_rgb = col * mask;
-    float out_a = mask + sh_a * (1.0 - mask);
-    return float4(out_rgb, out_a);
+    return float4(col * mask, mask);
 }
 
 float4 ps_main(VSOut inp) : SV_TARGET {
