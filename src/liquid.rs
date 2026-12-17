@@ -650,6 +650,14 @@ impl Overlay {
         if !set_composition_attribute(hwnd, WCA_EXCLUDED_FROM_DDA, &mut on) {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
+        // Keep the taskbar glass visible during Aero Peek (thumbnail hover live preview & Show Desktop peek).
+        let peek_exclude = 1i32;
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd.0,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK as u32,
+            &peek_exclude as *const i32 as *const core::ffi::c_void,
+            size_of::<i32>() as u32,
+        );
 
         let make = |driver: D3D_DRIVER_TYPE| -> Result<ID3D11Device> {
             let mut dev = None;
