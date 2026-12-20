@@ -1426,7 +1426,7 @@ static void TrackLiquidPill(xaml::DependencyObject const& obj) {
         }
         if (!g_liquidTimer) {
             g_liquidTimer = xaml::DispatcherTimer{};
-            g_liquidTimer.Interval(std::chrono::milliseconds{60});
+            g_liquidTimer.Interval(std::chrono::milliseconds{250});
             g_liquidTickToken = g_liquidTimer.Tick([](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
                 PublishLiquidPills();
             });

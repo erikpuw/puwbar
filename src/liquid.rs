@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISwapChain1,
+    IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISwapChain1,
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
@@ -275,7 +275,7 @@ struct Frame {
 }
 
 /// What the last successful render drew: pills, tray rect, tint and blur bits, style, dark, interactive.
-type DrawnState = (Vec<PillRect>, RECT, u32, u32, u32, u32, bool);
+type DrawnState = ([PillRect; MAX_PILLS], usize, RECT, u32, u32, u32, u32, bool);
 
 struct OutputDup {
     dup: IDXGIOutputDuplication,
@@ -314,6 +314,8 @@ struct Overlay {
     under_pending: bool,
     last_report: Instant,
     reveal_start: Option<Instant>,
+    changed_buf: Vec<RECT>,
+    moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
 }
 
 impl Overlay {
@@ -453,11 +455,22 @@ impl Overlay {
             under_pending: false,
             last_report: Instant::now(),
             reveal_start: None,
+            changed_buf: Vec::new(),
+            moves_buf: Vec::new(),
         })
+    }
+
+    fn trim(&self) {
+        if let Ok(dxgi3) = self.d3d.cast::<IDXGIDevice3>() {
+            unsafe {
+                dxgi3.Trim();
+            }
+        }
     }
 
     /// Hides the window and stops duplicating the desktop, so an idle Liquid Glass costs nothing.
     unsafe fn hide(&mut self) {
+        let was_shown = self.shown;
         if self.shown {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             self.shown = false;
@@ -466,6 +479,14 @@ impl Overlay {
         self.has_frame = false;
         self.under_pending = false;
         self.reveal_start = None;
+        if was_shown {
+            self.changed_buf.clear();
+            self.changed_buf.shrink_to(0);
+            self.moves_buf.clear();
+            self.moves_buf.shrink_to(0);
+            self.trim();
+            crate::tap::trim_memory();
+        }
     }
 
     /// Covers the taskbar window exactly and sits right under it in the topmost band.
@@ -557,8 +578,6 @@ impl Overlay {
         let mut copied = false;
         let mut lost = None;
         let mut timeout = wait_ms;
-        let mut changed: Vec<RECT> = Vec::new();
-        let mut moves: Vec<DXGI_OUTDUPL_MOVE_RECT> = Vec::new();
         loop {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
@@ -571,7 +590,7 @@ impl Overlay {
             timeout = 0;
             let mut touched = wanted;
             if info.LastPresentTime != 0 {
-                match frame_changed_rects(&out.dup, &info, &mut changed, &mut moves) {
+                match frame_changed_rects(&out.dup, &info, &mut self.changed_buf, &mut self.moves_buf) {
                     Some(rects) => {
                         for r in rects.iter().filter(|r| r.left < ox + w && r.right > ox && r.top < oy + h && r.bottom > oy) {
                             touched = true;
@@ -820,6 +839,8 @@ unsafe fn run(bridge: Bridge) {
     let mut smooth_tint = 0.0f32;
     let mut smooth_blur = 6.0f32;
     let mut has_smooth = false;
+    let mut last_active = Instant::now();
+    let mut trimmed = false;
     loop {
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
@@ -885,10 +906,11 @@ unsafe fn run(bridge: Bridge) {
 
         let mut pulse_age = 1.0f32;
         let mut hover_settling = false;
+        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
+        let near_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
         if interactive_on {
-            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-            let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
-            let in_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
+            let in_bar = near_bar;
             let mut target_ca = 0.0f32;
             let mut target_ha = 0.0f32;
             if in_bar {
@@ -1002,7 +1024,9 @@ unsafe fn run(bridge: Bridge) {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         }
-        let state: DrawnState = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
+        let mut pill_buf = [PillRect::default(); MAX_PILLS];
+        pill_buf[..count].copy_from_slice(pills);
+        let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
         let first_wait = if o.has_frame { 0 } else { 50 };
         let captured = o.capture(rc, first_wait);
         if captured == Capture::Unavailable {
@@ -1023,11 +1047,27 @@ unsafe fn run(bridge: Bridge) {
             pulse_pos,
             pulse_age,
         };
-        if (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(pills, &frame).is_ok() {
+        let rendered = (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(pills, &frame).is_ok();
+        if rendered {
             drawn = Some(state);
         }
-        // Wake immediately when the tap signals a pill change, else poll for desktop updates every IDLE_WAIT_MS.
-        let _ = WaitForSingleObject(bridge.changed, if moving { 8 } else { IDLE_WAIT_MS });
+        if rendered || moving || near_bar {
+            last_active = now;
+            trimmed = false;
+        } else if !trimmed && last_active.elapsed() >= Duration::from_secs(5) {
+            o.trim();
+            crate::tap::trim_memory();
+            trimmed = true;
+        }
+        // Wake immediately when the tap signals a pill change, else adapt polling rate to activity.
+        let wait_ms = if moving {
+            8
+        } else if near_bar || last_active.elapsed() < Duration::from_secs(2) {
+            IDLE_WAIT_MS
+        } else {
+            64
+        };
+        let _ = WaitForSingleObject(bridge.changed, wait_ms);
     }
 }
 

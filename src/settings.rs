@@ -398,6 +398,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_DESTROY => {
             STATE.with(|s| *s.borrow_mut() = None);
             GFX.with(|g| *g.borrow_mut() = None);
+            tap::trim_memory();
         }
         _ => {}
     }

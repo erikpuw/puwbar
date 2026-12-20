@@ -605,8 +605,41 @@ unsafe fn find_process_pids(target_exe: &str) -> Vec<u32> {
     found
 }
 
-unsafe fn find_process_pid(target_exe: &str) -> Option<u32> {
-    find_process_pids(target_exe).into_iter().next()
+pub(crate) fn trim_memory() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+unsafe fn find_auxiliary_host_pids() -> [u32; AUXILIARY_HOSTS.len()] {
+    let mut found = [0u32; AUXILIARY_HOSTS.len()];
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        return found;
+    }
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    if Process32FirstW(snap, &mut entry) != 0 {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            for (slot, &exe) in found.iter_mut().zip(AUXILIARY_HOSTS.iter()) {
+                if *slot == 0 && name.eq_ignore_ascii_case(exe) {
+                    *slot = entry.th32ProcessID;
+                    break;
+                }
+            }
+            if Process32NextW(snap, &mut entry) == 0 {
+                break;
+            }
+        }
+    }
+    CloseHandle(snap);
+    found
 }
 
 unsafe fn explorer_pid() -> Result<u32, String> {
@@ -684,8 +717,9 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::
         let stop = stop_raw as HANDLE;
         let mut attached = [0u32; AUXILIARY_HOSTS.len()];
         loop {
-            for (i, &exe) in AUXILIARY_HOSTS.iter().enumerate() {
-                if let Some(pid) = find_process_pid(exe) {
+            let pids = find_auxiliary_host_pids();
+            for (i, pid) in pids.into_iter().enumerate() {
+                if pid != 0 {
                     if pid != attached[i] && attach_tap_pid(pid, &dll_path, None).is_ok() {
                         attached[i] = pid;
                     }
@@ -694,7 +728,7 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::
                 }
             }
             // Anything but a timeout (signaled, abandoned or failed) means shutdown: never keep attaching.
-            if WaitForSingleObject(stop, 250) != WAIT_TIMEOUT {
+            if WaitForSingleObject(stop, 2000) != WAIT_TIMEOUT {
                 break;
             }
         }
