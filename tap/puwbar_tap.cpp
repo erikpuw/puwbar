@@ -3682,11 +3682,14 @@ private:
             implicits.swap(m_implicitTargets);
             items.swap(m_saved);
         }
+        // A reload that keeps the dock merged (another glass, split switched) leaves the frames where they are: the
+        // re-apply moves them only if their place changed. Unmerging slides them back; leaving puts them back at once.
+        GlassConfig reloadCfg = ReadGlassConfig();
+        bool keepDock = !forExit && !reloadCfg.stop && (reloadCfg.trayLayout & TRAY_MERGED) != 0;
         for (auto const& frameObj : {taskFrameToClear, trayFrameToClear}) {
-            if (!frameObj) continue;
+            if (!frameObj || keepDock) continue;
             try {
                 RunOnObjectThread(frameObj, [frameObj, forExit]() {
-                    // A reload (merge or split switched) slides the frames back; leaving puts them back at once.
                     TaskbarEdge e = GetTaskbarEdge();
                     if (!forExit && e != TaskbarEdge::Left && e != TaskbarEdge::Right) {
                         ApplyShiftIfChanged(frameObj.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
