@@ -835,6 +835,9 @@ unsafe fn run(bridge: Bridge) {
     let mut smooth_tint = 0.0f32;
     let mut smooth_blur = 6.0f32;
     let mut has_smooth = false;
+    let mut smooth_pills = [PillRect::default(); MAX_PILLS];
+    let mut smooth_pill_count = 0usize;
+    let mut smooth_pill_rc = RECT::default();
     let mut last_active = Instant::now();
     let mut trimmed = false;
     loop {
@@ -868,6 +871,7 @@ unsafe fn run(bridge: Bridge) {
                 crate::tap::trim_memory();
             }
             drawn = None;
+            smooth_pill_count = 0;
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         };
@@ -885,6 +889,32 @@ unsafe fn run(bridge: Bridge) {
 
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
+        let mut pills_settling = false;
+        if smooth_pill_count != count || smooth_pill_rc != rc {
+            smooth_pills[..count].copy_from_slice(pills);
+            smooth_pill_count = count;
+            smooth_pill_rc = rc;
+        } else {
+            let pk = 1.0 - (-dt * 16.0).exp();
+            for (cur, dst) in smooth_pills[..count].iter_mut().zip(pills.iter()) {
+                for (c, t) in [
+                    (&mut cur.x, dst.x),
+                    (&mut cur.y, dst.y),
+                    (&mut cur.w, dst.w),
+                    (&mut cur.h, dst.h),
+                    (&mut cur.r, dst.r),
+                ] {
+                    let diff = t - *c;
+                    if diff.abs() <= 0.35 {
+                        *c = t;
+                    } else {
+                        *c += diff * pk;
+                        pills_settling = true;
+                    }
+                }
+            }
+        }
+        let render_pills = &smooth_pills[..count];
         let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && shared.style == 6;
         let target_tint = shared.tint.clamp(0.0, 1.0);
         let target_blur = shared.blur.clamp(0.0, 30.0);
@@ -917,7 +947,7 @@ unsafe fn run(bridge: Bridge) {
                 let cx = (pt.x - rc.left) as f32;
                 let cy = (pt.y - rc.top) as f32;
                 // The rim light and hover follow the cursor only over the glass itself, not the bar's edges or gaps.
-                let over_glass = pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h);
+                let over_glass = render_pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h);
                 if over_glass {
                     target_ca = 1.0;
                 }
@@ -938,7 +968,7 @@ unsafe fn run(bridge: Bridge) {
                     let mut hcy = bcy;
                     let mut hhw = (bw * 0.5 - 2.0 * scale).max(10.0);
                     let mut hhh = (bh * 0.5 - edge_pad).max(10.0);
-                    if let Some(&PillRect { x: px, y: py, w: pw, h: ph, .. }) = pills.iter().find(|p| {
+                    if let Some(&PillRect { x: px, y: py, w: pw, h: ph, .. }) = render_pills.iter().find(|p| {
                         bcx >= p.x - 2.0 && bcx <= p.x + p.w + 2.0 && bcy >= p.y - 2.0 && bcy <= p.y + p.h + 2.0
                     }) {
                         if pw >= ph {
@@ -1016,6 +1046,7 @@ unsafe fn run(bridge: Bridge) {
 
         let style_fading = (target_tint - smooth_tint).abs() >= 0.002 || (target_blur - smooth_blur).abs() >= 0.05;
         let moving = o.revealing()
+            || pills_settling
             || style_fading
             || hover_settling
             || (interactive_on && (cursor_alpha > 0.005 || hover_alpha > 0.005 || pulse_start.is_some()));
@@ -1025,7 +1056,7 @@ unsafe fn run(bridge: Bridge) {
             continue;
         }
         let mut pill_buf = [PillRect::default(); MAX_PILLS];
-        pill_buf[..count].copy_from_slice(pills);
+        pill_buf[..count].copy_from_slice(render_pills);
         let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
         let first_wait = if o.has_frame { 0 } else { 50 };
         let captured = o.capture(rc, first_wait);
@@ -1047,7 +1078,7 @@ unsafe fn run(bridge: Bridge) {
             pulse_pos,
             pulse_age,
         };
-        let rendered = (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(pills, &frame).is_ok();
+        let rendered = (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(render_pills, &frame).is_ok();
         if rendered {
             drawn = Some(state);
         }

@@ -742,7 +742,41 @@ static controls::Canvas g_nativePillCanvas{nullptr};
 static std::vector<controls::Border> g_nativePillBorders;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
+static bool g_nativePillPlaced = false;
+static uint32_t g_nativePillTrayLayout = 0xFFFFu;
 static bool g_liquidD3dActive = false;
+
+static void AttachPillImplicitAnimation(controls::Border const& b, bool enable) {
+    try {
+        auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b);
+        if (!visual) return;
+        if (!enable) {
+            if (visual.ImplicitAnimations()) visual.ImplicitAnimations(nullptr);
+            return;
+        }
+        if (visual.ImplicitAnimations()) return;
+        auto compositor = visual.Compositor();
+        if (!compositor) return;
+        auto easing = compositor.CreateCubicBezierEasingFunction(num::float2{0.1f, 0.9f}, num::float2{0.2f, 1.0f});
+        auto dur = std::chrono::milliseconds{220};
+
+        auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
+        offsetAnim.Target(L"Offset");
+        offsetAnim.Duration(dur);
+        offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", easing);
+
+        auto sizeAnim = compositor.CreateVector2KeyFrameAnimation();
+        sizeAnim.Target(L"Size");
+        sizeAnim.Duration(dur);
+        sizeAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", easing);
+
+        auto implicits = compositor.CreateImplicitAnimationCollection();
+        implicits.Insert(L"Offset", offsetAnim);
+        implicits.Insert(L"Size", sizeAnim);
+        visual.ImplicitAnimations(implicits);
+    } catch (...) {
+    }
+}
 
 static void ClearNativePillOverlay() {
     try {
@@ -760,6 +794,8 @@ static void ClearNativePillOverlay() {
     g_nativePillCanvas = nullptr;
     g_nativePillHost = {};
     g_nativePillStyle = -1;
+    g_nativePillPlaced = false;
+    g_nativePillTrayLayout = 0xFFFFu;
 }
 
 static controls::Panel EnsureNativePillHost(double winW, double winH) {
@@ -829,7 +865,8 @@ static void SyncNativePillOverlay(
     double scale,
     double winW,
     double winH,
-    GlassConfig const& cfg) {
+    GlassConfig const& cfg,
+    bool snapInstant = false) {
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas) return;
     try {
@@ -840,6 +877,7 @@ static void SyncNativePillOverlay(
             baseRect = LiveBoundsToRoot(host, baseRect);
         } catch (...) {
         }
+        bool snap = snapInstant || !g_nativePillPlaced || g_nativePillTrayLayout != cfg.trayLayout;
         bool dark = IsEffectiveDark(cfg, true);
         bool restyle = (g_nativePillStyle != cfg.style || g_nativePillDark != dark);
         while (g_nativePillBorders.size() < rects.size()) {
@@ -862,6 +900,8 @@ static void SyncNativePillOverlay(
             if (i < rects.size()) {
                 auto const& r = rects[i];
                 double rad = r.r / scale;
+                bool newlyVisible = (b.Visibility() != xaml::Visibility::Visible);
+                AttachPillImplicitAnimation(b, !(snap || newlyVisible));
                 b.Visibility(xaml::Visibility::Visible);
                 controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
                 controls::Canvas::SetTop(b, r.y / scale - baseRect.Y);
@@ -869,9 +909,12 @@ static void SyncNativePillOverlay(
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
             } else {
+                AttachPillImplicitAnimation(b, false);
                 b.Visibility(xaml::Visibility::Collapsed);
             }
         }
+        g_nativePillPlaced = true;
+        g_nativePillTrayLayout = cfg.trayLayout;
     } catch (...) {
     }
 }
@@ -1378,7 +1421,8 @@ static void AlignOverflowPopupToChevron() {
 static void PublishLiquidPills() {
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
     GlassConfig cfg = ReadGlassConfig();
-    if (!cfg.stop && SyncMergedDockShift(cfg)) {
+    bool shiftChanged = (!cfg.stop && SyncMergedDockShift(cfg));
+    if (shiftChanged) {
         {
             std::lock_guard<std::mutex> lock(g_liquidMutex);
             g_liquidPublishedParams = false;
@@ -1659,7 +1703,7 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        SyncNativePillOverlay(rects, scale, winW, winH, cfg);
+        SyncNativePillOverlay(rects, scale, winW, winH, cfg, shiftChanged);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();
