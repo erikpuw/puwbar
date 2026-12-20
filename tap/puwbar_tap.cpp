@@ -802,6 +802,56 @@ static bool IsDescendantOf(xaml::DependencyObject child, xaml::DependencyObject 
     return false;
 }
 
+// The merged-dock frame that is `el` or its nearest ancestor, or null.
+static xaml::UIElement MergedDockFrameOf(xaml::UIElement const& el) {
+    xaml::UIElement frames[4]{nullptr, nullptr, nullptr, nullptr};
+    try {
+        if (auto g = g_overlayRootGrid.get()) frames[0] = media::VisualTreeHelper::GetParent(g).try_as<xaml::UIElement>();
+        if (auto g = g_overlayTrayGrid.get()) frames[1] = media::VisualTreeHelper::GetParent(g).try_as<xaml::UIElement>();
+        if (auto f = g_overlayTaskFrame.get()) frames[2] = f.try_as<xaml::UIElement>();
+        if (auto f = g_overlayTrayFrame.get()) frames[3] = f.try_as<xaml::UIElement>();
+        xaml::DependencyObject cur = el;
+        for (int depth = 0; cur && depth < 24; ++depth) {
+            for (auto const& f : frames) {
+                if (f && cur == f) return f;
+            }
+            cur = media::VisualTreeHelper::GetParent(cur);
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+// Bounds of `local` (in el's space) on the taskbar root. TransformToVisual keeps a merged-dock frame's old
+// RenderTransform for several frames after SyncMergedDockShift moves it, so the glass trailed the icons;
+// the frames' live translate is added here instead.
+static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& el, winrt::Windows::Foundation::Rect r) {
+    xaml::UIElement cur = el;
+    for (int hop = 0; cur && hop < 4; ++hop) {
+        auto frame = MergedDockFrameOf(cur);
+        if (!frame) break;
+        if (frame != cur) r = cur.TransformToVisual(frame).TransformBounds(r);
+        auto off = frame.ActualOffset();
+        r.X += off.x;
+        r.Y += off.y;
+        if (auto tt = frame.RenderTransform().try_as<media::TranslateTransform>()) {
+            r.X += static_cast<float>(tt.X());
+            r.Y += static_cast<float>(tt.Y());
+        }
+        cur = media::VisualTreeHelper::GetParent(frame).try_as<xaml::UIElement>();
+        if (!cur) return r;
+    }
+    return cur.TransformToVisual(nullptr).TransformBounds(r);
+}
+
+// A System Tray child that gets its own pill when the tray is split.
+static bool IsSplitTrayPillChild(xaml::FrameworkElement const& ch, bool vertical) {
+    if (!ch || ch.Visibility() != xaml::Visibility::Visible) return false;
+    double cw = ch.ActualWidth(), chH = ch.ActualHeight();
+    if (cw < 8.0 || chH < 8.0) return false;
+    return !(ch.Name() == L"ShowDesktopStack" && (vertical ? chH : cw) < 16.0);
+}
+
 static bool MeasureAppsBounds(
     xaml::FrameworkElement const& rootGrid,
     double winW,
@@ -848,8 +898,8 @@ static bool MeasureAppsBounds(
             double ew = fe.ActualWidth();
             double eh = fe.ActualHeight();
             if (ew < 2.0 || eh < 2.0) continue;
-            auto b = fe.TransformToVisual(relativeTo).TransformBounds(
-                winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)});
+            winrt::Windows::Foundation::Rect local{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)};
+            auto b = relativeTo ? fe.TransformToVisual(relativeTo).TransformBounds(local) : LiveBoundsToRoot(fe, local);
             if (b.Width < 2.0f || b.Height < 2.0f) continue;
             if (b.X < -40.0f || b.Y < -40.0f || b.X > static_cast<float>(winW + 40.0) || b.Y > static_cast<float>(winH + 40.0)) {
                 continue;
@@ -1002,15 +1052,34 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         }
 
         double joinGap = split ? 4.0 : 8.0;
+        // Glass drawn past the tray's own extent along the bar: the single pill pads 4 DIP, split pills end 1 DIP
+        // inside their last child and leave out a thin Show desktop strip, so the glass is centred, not the grid.
+        double trayGlassEnd = (vertical ? trayH : trayW) + 4.0;
+        if (split) {
+            double lastEnd = -1.0;
+            try {
+                int n = media::VisualTreeHelper::GetChildrenCount(trayGrid);
+                for (int i = 0; i < n; ++i) {
+                    auto ch = media::VisualTreeHelper::GetChild(trayGrid, i).try_as<xaml::FrameworkElement>();
+                    if (!IsSplitTrayPillChild(ch, vertical)) continue;
+                    auto b = ch.TransformToVisual(trayGrid).TransformBounds(winrt::Windows::Foundation::Rect{
+                        0.0f, 0.0f, static_cast<float>(ch.ActualWidth()), static_cast<float>(ch.ActualHeight())});
+                    lastEnd = (std::max)(lastEnd, static_cast<double>(vertical ? b.Y + b.Height : b.X + b.Width));
+                }
+            } catch (...) {
+            }
+            if (lastEnd > 0.0) trayGlassEnd = lastEnd - 1.0;
+        }
         bool changed = false;
         if (!vertical) {
             double appsW = static_cast<double>(appsRect.Width);
             double baseAppsX = static_cast<double>(appsRect.X);
             double totalW = appsW + joinGap + trayW;
+            double glassW = 4.0 + appsW + joinGap + trayGlassEnd;
             double maxLeft = (winW - totalW - 8.0) > 8.0 ? (winW - totalW - 8.0) : 8.0;
             double targetAppsLeft = startAligned
                 ? 8.0
-                : std::clamp((winW - totalW) * 0.5, 8.0, maxLeft);
+                : std::clamp((winW - glassW) * 0.5 + 4.0, 8.0, maxLeft);
             double wantTaskX = targetAppsLeft - baseAppsX;
             double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
             changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX);
@@ -1019,10 +1088,11 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
             double appsH = static_cast<double>(appsRect.Height);
             double baseAppsY = static_cast<double>(appsRect.Y);
             double totalH = appsH + joinGap + trayH;
+            double glassH = 4.0 + appsH + joinGap + trayGlassEnd;
             double maxTop = (winH - totalH - 4.0) > 4.0 ? (winH - totalH - 4.0) : 4.0;
             double targetAppsTop = startAligned
                 ? 4.0
-                : std::floor(std::clamp((winH - totalH) * 0.5, 4.0, maxTop));
+                : std::floor(std::clamp((winH - glassH) * 0.5 + 4.0, 4.0, maxTop));
             double wantTaskY = targetAppsTop - baseAppsY;
             double wantTrayY = (targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0));
             changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY);
@@ -1193,7 +1263,7 @@ static void PublishLiquidPills() {
             double th = trayGrid.ActualHeight();
             if (tw > 2.0 && th > 2.0) {
                 if (!split) {
-                    auto tb = trayGrid.TransformToVisual(nullptr).TransformBounds(
+                    auto tb = LiveBoundsToRoot(trayGrid,
                         winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th)});
                     if (!vertical) {
                         trayX0 = (std::max)(2.0, static_cast<double>(tb.X) - 4.0);
@@ -1215,12 +1285,10 @@ static void PublishLiquidPills() {
                     double nX0 = 0.0, nY0 = 0.0, nX1 = 0.0, nY1 = 0.0;
                     for (int i = 0; i < n; ++i) {
                         auto ch = media::VisualTreeHelper::GetChild(trayGrid, i).try_as<xaml::FrameworkElement>();
-                        if (!ch || ch.Visibility() != xaml::Visibility::Visible) continue;
+                        if (!IsSplitTrayPillChild(ch, vertical)) continue;
                         double cw = ch.ActualWidth(), chH = ch.ActualHeight();
-                        if (cw < 8.0 || chH < 8.0) continue;
                         std::wstring cname(ch.Name());
-                        if (cname == L"ShowDesktopStack" && (vertical ? chH : cw) < 16.0) continue;
-                        auto cb = ch.TransformToVisual(nullptr).TransformBounds(
+                        auto cb = LiveBoundsToRoot(ch,
                             winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(chH)});
                         if (cname == L"NotifyIconStack" || cname == L"NotificationAreaIcons") {
                             if (!haveNotify) {
@@ -1269,7 +1337,7 @@ static void PublishLiquidPills() {
                                     || cname == L"ContainerGrid") {
                                     double cw = fe.ActualWidth(), chH = fe.ActualHeight();
                                     if (cw >= 14.0 && chH >= 14.0) {
-                                        auto cb = fe.TransformToVisual(nullptr).TransformBounds(
+                                        auto cb = LiveBoundsToRoot(fe,
                                             winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(chH)});
                                         pushBtn(cb);
                                         double bCx = static_cast<double>(cb.X) + static_cast<double>(cb.Width) * 0.5;
