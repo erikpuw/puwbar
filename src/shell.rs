@@ -505,10 +505,12 @@ pub fn activate(hwnd: HWND) {
 pub fn fullscreen(monitor: &RECT) -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
+        // XamlExplorerHostIslandWindow is Explorer's transparent, monitor-sized host for taskbar flyouts (the
+        // overflow "..." list): it takes the foreground while open but is not a game or video.
         if hwnd.is_null()
             || matches!(
                 class_name(hwnd).as_str(),
-                "Progman" | "WorkerW" | "PuwBar.Window"
+                "Progman" | "WorkerW" | "PuwBar.Window" | "XamlExplorerHostIslandWindow"
             )
         {
             return false;
