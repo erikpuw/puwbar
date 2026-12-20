@@ -575,6 +575,26 @@ enum Capture {
     Unavailable,
 }
 
+/// Per-frame shader inputs handed to `Overlay::render`.
+#[derive(Clone, Copy)]
+struct Frame {
+    scale: f32,
+    tint: f32,
+    blur: f32,
+    style: u32,
+    dark: u32,
+    interactive_on: bool,
+    cursor_pos: [f32; 2],
+    cursor_alpha: f32,
+    hover_rect: [f32; 4],
+    hover_alpha: f32,
+    pulse_pos: [f32; 2],
+    pulse_age: f32,
+}
+
+/// What the last successful render drew: pills, tray rect, tint and blur bits, style, dark, interactive.
+type DrawnState = (Vec<PillRect>, RECT, u32, u32, u32, u32, bool);
+
 struct OutputDup {
     dup: IDXGIOutputDuplication,
     rect: (i32, i32, i32, i32),
@@ -918,22 +938,21 @@ impl Overlay {
         Ok(())
     }
 
-    unsafe fn render(
-        &mut self,
-        pills: &[PillRect],
-        scale: f32,
-        tint: f32,
-        blur: f32,
-        style: u32,
-        dark: u32,
-        interactive_on: bool,
-        cursor_pos: [f32; 2],
-        cursor_alpha: f32,
-        hover_rect: [f32; 4],
-        hover_alpha: f32,
-        pulse_pos: [f32; 2],
-        pulse_age: f32,
-    ) -> Result<()> {
+    unsafe fn render(&mut self, pills: &[PillRect], frame: &Frame) -> Result<()> {
+        let Frame {
+            scale,
+            tint,
+            blur,
+            style,
+            dark,
+            interactive_on,
+            cursor_pos,
+            cursor_alpha,
+            hover_rect,
+            hover_alpha,
+            pulse_pos,
+            pulse_age,
+        } = *frame;
         let (Some(backdrop), Some(ba), Some(bb)) = (&self.backdrop, &self.blur_a, &self.blur_b) else {
             return Ok(());
         };
@@ -1072,7 +1091,7 @@ unsafe fn run(bridge: Bridge) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let mut overlay: Option<Overlay> = None;
     let mut broken_until: Option<Instant> = None;
-    let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32, u32, u32, bool)> = None;
+    let mut drawn: Option<DrawnState> = None;
     let mut ready_sent = false;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
@@ -1264,34 +1283,32 @@ unsafe fn run(bridge: Bridge) {
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
         }
-        let state = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
+        let state: DrawnState = (pills.to_vec(), rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
         let captured = o.capture(rc, 0);
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 100);
             continue;
         }
-        if moving || captured == Capture::Updated || drawn.as_ref() != Some(&state) {
-            if o.render(
-                pills,
-                scale,
-                smooth_tint,
-                smooth_blur,
-                shared.style,
-                shared.dark,
-                interactive_on,
-                smooth_cursor,
-                cursor_alpha,
-                smooth_hover,
-                hover_alpha,
-                pulse_pos,
-                pulse_age,
-            ).is_ok() {
-                drawn = Some(state);
-                if !ready_sent {
-                    // The glass is on screen under the taskbar: the tap may now hide the native background.
-                    let _ = SetEvent(bridge.ready);
-                    ready_sent = true;
-                }
+        let frame = Frame {
+            scale,
+            tint: smooth_tint,
+            blur: smooth_blur,
+            style: shared.style,
+            dark: shared.dark,
+            interactive_on,
+            cursor_pos: smooth_cursor,
+            cursor_alpha,
+            hover_rect: smooth_hover,
+            hover_alpha,
+            pulse_pos,
+            pulse_age,
+        };
+        if (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(pills, &frame).is_ok() {
+            drawn = Some(state);
+            if !ready_sent {
+                // The glass is on screen under the taskbar: the tap may now hide the native background.
+                let _ = SetEvent(bridge.ready);
+                ready_sent = true;
             }
         }
         // Wake immediately when the tap signals a pill change, else poll for desktop updates every IDLE_WAIT_MS.
