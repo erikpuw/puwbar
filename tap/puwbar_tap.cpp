@@ -1221,6 +1221,15 @@ static bool IsSplitTrayPillChild(xaml::FrameworkElement const& ch, bool vertical
     return !(ch.Name() == L"ShowDesktopStack" && (vertical ? chH : cw) < 16.0);
 }
 
+// The thin Show desktop strip at the end of the tray: too small for a pill of its own, so the last split pill
+// stretches over it.
+static bool IsThinShowDesktop(xaml::FrameworkElement const& ch, bool vertical) {
+    if (!ch || ch.Visibility() != xaml::Visibility::Visible || ch.Name() != L"ShowDesktopStack") return false;
+    double along = vertical ? ch.ActualHeight() : ch.ActualWidth();
+    double across = vertical ? ch.ActualWidth() : ch.ActualHeight();
+    return along >= 1.0 && along < 16.0 && across >= 8.0;
+}
+
 // Windows slides taskbar icons with implicit Offset animations (333 ms) that may wait first: on app close the icons
 // after the closed one wait ~167 ms and the Start side ~343 ms. The visual Offset already holds the final position;
 // TransformToVisual follows the slide while it runs but reports the final position while it waits (and for a frame
@@ -1693,7 +1702,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
 
         double joinGap = split ? 4.0 : 8.0;
         // Glass drawn past the tray's own extent along the bar: the single pill pads 4 DIP, split pills end 1 DIP
-        // inside their last child and leave out a thin Show desktop strip, so the glass is centred, not the grid.
+        // inside their last child (the thin Show desktop strip included), so the glass is centred, not the grid.
         double trayGlassEnd = (vertical ? trayH : trayW) + 4.0;
         if (split) {
             double lastEnd = -1.0;
@@ -1701,7 +1710,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 int n = media::VisualTreeHelper::GetChildrenCount(trayGrid);
                 for (int i = 0; i < n; ++i) {
                     auto ch = media::VisualTreeHelper::GetChild(trayGrid, i).try_as<xaml::FrameworkElement>();
-                    if (!IsSplitTrayPillChild(ch, vertical)) continue;
+                    if (!IsSplitTrayPillChild(ch, vertical) && !IsThinShowDesktop(ch, vertical)) continue;
                     auto b = ch.TransformToVisual(trayGrid).TransformBounds(winrt::Windows::Foundation::Rect{
                         0.0f, 0.0f, static_cast<float>(ch.ActualWidth()), static_cast<float>(ch.ActualHeight())});
                     lastEnd = (std::max)(lastEnd, static_cast<double>(vertical ? b.Y + b.Height : b.X + b.Width));
@@ -1947,8 +1956,15 @@ static void PublishLiquidPills() {
                     int n = media::VisualTreeHelper::GetChildrenCount(trayGrid);
                     bool haveNotify = false;
                     double nX0 = 0.0, nY0 = 0.0, nX1 = 0.0, nY1 = 0.0;
+                    double showDesktopEnd = -1.0; // DIP, along the bar
                     for (int i = 0; i < n; ++i) {
                         auto ch = media::VisualTreeHelper::GetChild(trayGrid, i).try_as<xaml::FrameworkElement>();
+                        if (IsThinShowDesktop(ch, vertical)) {
+                            auto sb = LiveBoundsToRoot(ch, winrt::Windows::Foundation::Rect{0.0f, 0.0f,
+                                static_cast<float>(ch.ActualWidth()), static_cast<float>(ch.ActualHeight())});
+                            showDesktopEnd = vertical ? sb.Y + sb.Height : sb.X + sb.Width;
+                            continue;
+                        }
                         if (!IsSplitTrayPillChild(ch, vertical)) continue;
                         double cw = ch.ActualWidth(), chH = ch.ActualHeight();
                         std::wstring cname(ch.Name());
@@ -1977,6 +1993,18 @@ static void PublishLiquidPills() {
                             splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(nX0 + 1.0, topIn, nX1 - 1.0, (std::max)(topIn + 8.0, winH - botIn)));
                         } else {
                             splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(2.0, nY0 + 1.0, (std::max)(10.0, winW - 2.0), nY1 - 1.0));
+                        }
+                    }
+                    if (showDesktopEnd > 0.0 && !splitTrayPills.empty()) {
+                        // Stretch the pill that ends last over the Show desktop strip.
+                        auto endOf = [vertical](LiquidPillRect const& r) { return vertical ? r.y + r.h : r.x + r.w; };
+                        auto last = std::max_element(splitTrayPills.begin(), splitTrayPills.end(),
+                            [&](LiquidPillRect const& a, LiquidPillRect const& b) { return endOf(a) < endOf(b); });
+                        float endPx = static_cast<float>(std::round((showDesktopEnd - 1.0) * scale));
+                        if (!vertical) {
+                            last->w = (std::max)(last->w, endPx - last->x);
+                        } else {
+                            last->h = (std::max)(last->h, endPx - last->y);
                         }
                     }
                 }
