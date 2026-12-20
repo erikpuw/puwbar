@@ -743,36 +743,78 @@ static std::vector<controls::Border> g_nativePillBorders;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
 static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
+static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredLast;
+static winrt::Windows::UI::Composition::CompositionPropertySet g_nativeEdgeBase{nullptr};
 static bool g_liquidD3dActive = false;
 
-static void ClearPillStartDelta(controls::Border const& b) {
+static void ClearPillEdgeBinding(controls::Border const& b) {
     try {
         if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b)) {
             visual.StopAnimation(L"Translation.X");
+            visual.StopAnimation(L"Scale.X");
+            visual.Scale(num::float3{1.0f, 1.0f, 1.0f});
         }
         b.Translation(num::float3{0.0f, 0.0f, 0.0f});
     } catch (...) {
     }
     g_nativeAnchoredStart = {};
+    g_nativeAnchoredLast = {};
+    g_nativeEdgeBase = nullptr;
 }
 
-static void BindPillStartDelta(controls::Border const& b, xaml::UIElement const& startEl) {
-    if (!startEl) return;
-    if (auto cur = g_nativeAnchoredStart.get(); cur && cur == startEl) {
-        return;
-    }
+// Final layout X of an icon inside its parent. Windows sets the icon's visual Offset only when its slide starts,
+// ~100 ms after layout, so the final position has to come from layout.
+static bool LayoutXInParent(xaml::UIElement const& el, float& x) {
+    auto parent = media::VisualTreeHelper::GetParent(el).try_as<xaml::UIElement>();
+    if (!parent) return false;
+    x = el.TransformToVisual(parent).TransformPoint({0.0f, 0.0f}).X;
+    return true;
+}
+
+// The pill is placed at the apps' final layout bounds, while Windows slides every icon there through an animation of
+// its visual Offset, and not by the same amount (on close the icons after the closed app gather first). Each edge
+// carries only the distance its end icon still has to travel (animated Offset minus final layout X, re-read on each
+// sync): Translation.X moves the Start side, Scale.X (anchored at the left) stretches the far side, and both rest at
+// identity once the slide ends.
+static void BindPillEdges(controls::Border const& b, xaml::UIElement const& startEl, xaml::UIElement const& lastEl, float width) {
+    if (!startEl || !lastEl || width < 1.0f) return;
     try {
-        xaml::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(b, true);
+        float startX = 0.0f, lastX = 0.0f;
+        if (!LayoutXInParent(startEl, startX) || !LayoutXInParent(lastEl, lastX)) return;
+        auto cs = g_nativeAnchoredStart.get();
+        auto cl = g_nativeAnchoredLast.get();
+        if (g_nativeEdgeBase && cs && cs == startEl && cl && cl == lastEl) {
+            g_nativeEdgeBase.InsertScalar(L"startX", startX);
+            g_nativeEdgeBase.InsertScalar(L"lastX", lastX);
+            g_nativeEdgeBase.InsertScalar(L"w", width);
+            return;
+        }
         auto startVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(startEl);
+        auto lastVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(lastEl);
+        xaml::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(b, true);
         auto borderVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b);
-        if (!startVisual || !borderVisual) return;
+        if (!startVisual || !lastVisual || !borderVisual) return;
         auto compositor = borderVisual.Compositor();
         if (!compositor) return;
         borderVisual.StopAnimation(L"Translation.X");
-        auto expr = compositor.CreateExpressionAnimation(L"start.Offset.X");
-        expr.SetReferenceParameter(L"start", startVisual);
-        borderVisual.StartAnimation(L"Translation.X", expr);
+        borderVisual.StopAnimation(L"Scale.X");
+        borderVisual.CenterPoint(num::float3{0.0f, 0.0f, 0.0f});
+        g_nativeEdgeBase = compositor.CreatePropertySet();
+        g_nativeEdgeBase.InsertScalar(L"startX", startX);
+        g_nativeEdgeBase.InsertScalar(L"lastX", lastX);
+        g_nativeEdgeBase.InsertScalar(L"w", width);
+        auto move = compositor.CreateExpressionAnimation(L"start.Offset.X - base.startX");
+        move.SetReferenceParameter(L"start", startVisual);
+        move.SetReferenceParameter(L"base", g_nativeEdgeBase);
+        auto stretch = compositor.CreateExpressionAnimation(
+            L"Max(0.01, (base.w + (last.Offset.X - base.lastX) - (start.Offset.X - base.startX)) / base.w)");
+        stretch.SetReferenceParameter(L"start", startVisual);
+        stretch.SetReferenceParameter(L"last", lastVisual);
+        stretch.SetReferenceParameter(L"base", g_nativeEdgeBase);
+        borderVisual.StartAnimation(L"Translation.X", move);
+        borderVisual.StartAnimation(L"Scale.X", stretch);
         g_nativeAnchoredStart = winrt::make_weak(startEl);
+        g_nativeAnchoredLast = winrt::make_weak(lastEl);
     } catch (...) {
     }
 }
@@ -794,6 +836,8 @@ static void ClearNativePillOverlay() {
     g_nativePillHost = {};
     g_nativePillStyle = -1;
     g_nativeAnchoredStart = {};
+    g_nativeAnchoredLast = {};
+    g_nativeEdgeBase = nullptr;
 }
 
 static controls::Panel EnsureNativePillHost(double winW, double winH) {
@@ -865,6 +909,7 @@ static void SyncNativePillOverlay(
     double winH,
     GlassConfig const& cfg,
     xaml::UIElement const& firstAppEl = nullptr,
+    xaml::UIElement const& lastAppEl = nullptr,
     bool vertical = false) {
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas) return;
@@ -905,14 +950,14 @@ static void SyncNativePillOverlay(
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
                 if (i == 0) {
-                    if (!vertical && firstAppEl) {
-                        BindPillStartDelta(b, firstAppEl);
+                    if (!vertical && firstAppEl && lastAppEl) {
+                        BindPillEdges(b, firstAppEl, lastAppEl, static_cast<float>(r.w / scale));
                     } else {
-                        ClearPillStartDelta(b);
+                        ClearPillEdgeBinding(b);
                     }
                 }
             } else {
-                if (i == 0) ClearPillStartDelta(b);
+                if (i == 0) ClearPillEdgeBinding(b);
                 b.Visibility(xaml::Visibility::Collapsed);
             }
         }
@@ -1129,6 +1174,75 @@ static bool IsSplitTrayPillChild(xaml::FrameworkElement const& ch, bool vertical
     return !(ch.Name() == L"ShowDesktopStack" && (vertical ? chH : cw) < 16.0);
 }
 
+// Windows slides taskbar icons with implicit Offset animations (333 ms) that may wait first: on app close the icons
+// after the closed one wait ~167 ms and the Start side ~343 ms. During that wait layout (and TransformToVisual) already
+// reports the final position while the icon still sits at the old one, so the Liquid Glass pill would run ahead and
+// shrink before the icons move. SlideHold keeps each icon's old position until its slide actually starts. Once it
+// runs, TransformToVisual follows the animated position, so publishing every frame until it ends tracks the icons.
+struct SlideHold {
+    winrt::weak_ref<xaml::UIElement> el;
+    float off = 0.0f;
+    float heldDelta = 0.0f;
+    ULONGLONG heldUntil = 0;
+    ULONGLONG animEnd = 0;
+    ULONGLONG pendingSince = 0;
+};
+static std::vector<SlideHold> g_slideHolds;
+static ULONGLONG g_slideActiveUntil = 0;
+
+// Returns how far the element's slide still has to wait-hold it back along the bar's axis (0 when it is not waiting).
+static float SlideHoldDelta(xaml::UIElement const& el, bool horizontal, ULONGLONG now) {
+    try {
+        auto v = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
+        if (!v) return 0.0f;
+        float off = horizontal ? v.Offset().x : v.Offset().y;
+        SlideHold* h = nullptr;
+        for (auto& e : g_slideHolds) {
+            if (auto cur = e.el.get(); cur && cur == el) {
+                h = &e;
+                break;
+            }
+        }
+        if (!h) {
+            g_slideHolds.push_back(SlideHold{winrt::make_weak(el), off, 0.0f, 0, 0, 0});
+            return 0.0f;
+        }
+        if (off != h->off) {
+            ULONGLONG delay = 0, dur = 0;
+            if (auto ia = v.ImplicitAnimations(); ia && ia.HasKey(L"Offset")) {
+                if (auto kf = ia.Lookup(L"Offset").try_as<winrt::Windows::UI::Composition::KeyFrameAnimation>()) {
+                    delay = static_cast<ULONGLONG>((std::max)(0LL, static_cast<long long>(kf.DelayTime().count() / 10000)));
+                    dur = static_cast<ULONGLONG>((std::max)(0LL, static_cast<long long>(kf.Duration().count() / 10000)));
+                }
+            }
+            float from = (now < h->heldUntil) ? h->off + h->heldDelta : h->off;
+            h->heldDelta = from - off;
+            h->heldUntil = (delay > 0 && dur > 0) ? now + delay : 0;
+            h->off = off;
+            h->animEnd = now + delay + dur;
+            h->pendingSince = 0;
+            if (dur > 0) g_slideActiveUntil = (std::max)(g_slideActiveUntil, h->animEnd);
+        }
+        if (now < h->heldUntil) return h->heldDelta;
+        // Layout can run a frame before Windows moves the visual: until then the icon still sits at its Offset.
+        if (now >= h->animEnd && horizontal) {
+            float layoutX = 0.0f;
+            if (LayoutXInParent(el, layoutX) && std::fabs(layoutX - off) > 0.5f) {
+                if (!h->pendingSince) h->pendingSince = now;
+                if (now - h->pendingSince < 400) { // a lasting mismatch is not a pending slide
+                    g_slideActiveUntil = (std::max)(g_slideActiveUntil, now + 50);
+                    return off - layoutX;
+                }
+                return 0.0f;
+            }
+        }
+        h->pendingSince = 0;
+        return 0.0f;
+    } catch (...) {
+        return 0.0f;
+    }
+}
+
 static bool MeasureAppsBounds(
     xaml::FrameworkElement const& rootGrid,
     double winW,
@@ -1137,11 +1251,14 @@ static bool MeasureAppsBounds(
     std::vector<winrt::Windows::Foundation::Rect>& outExtras,
     xaml::UIElement const& relativeTo = nullptr,
     std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr,
-    xaml::UIElement* outFirstApp = nullptr) {
+    xaml::UIElement* outFirstApp = nullptr,
+    xaml::UIElement* outLastApp = nullptr,
+    bool holdWaitingSlides = false) {
     outApps = winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f};
     outExtras.clear();
     if (outButtons) outButtons->clear();
     if (outFirstApp) *outFirstApp = nullptr;
+    if (outLastApp) *outLastApp = nullptr;
     if (!rootGrid) return false;
     xaml::DependencyObject container = rootGrid;
     try {
@@ -1159,6 +1276,12 @@ static bool MeasureAppsBounds(
     }
     bool haveApps = false;
     float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+    ULONGLONG now = GetTickCount64();
+    if (holdWaitingSlides) {
+        g_slideHolds.erase(std::remove_if(g_slideHolds.begin(), g_slideHolds.end(),
+                                          [](SlideHold const& h) { return !h.el.get(); }),
+                           g_slideHolds.end());
+    }
     try {
         int n = media::VisualTreeHelper::GetChildrenCount(container);
         for (int i = 0; i < n; ++i) {
@@ -1180,6 +1303,10 @@ static bool MeasureAppsBounds(
             winrt::Windows::Foundation::Rect local{0.0f, 0.0f, static_cast<float>(ew), static_cast<float>(eh)};
             auto b = relativeTo ? fe.TransformToVisual(relativeTo).TransformBounds(local) : LiveBoundsToRoot(fe, local);
             if (b.Width < 2.0f || b.Height < 2.0f) continue;
+            if (holdWaitingSlides) {
+                float held = SlideHoldDelta(fe, winW >= winH, now);
+                if (winW >= winH) b.X += held; else b.Y += held;
+            }
             if (b.X < -40.0f || b.Y < -40.0f || b.X > static_cast<float>(winW + 40.0) || b.Y > static_cast<float>(winH + 40.0)) {
                 continue;
             }
@@ -1195,10 +1322,14 @@ static bool MeasureAppsBounds(
                 maxX = b.X + b.Width;
                 maxY = b.Y + b.Height;
                 if (outFirstApp) *outFirstApp = fe;
+                if (outLastApp) *outLastApp = fe;
                 haveApps = true;
             } else {
                 if (outFirstApp) {
                     if (winW >= winH ? (b.X < minX) : (b.Y < minY)) *outFirstApp = fe;
+                }
+                if (outLastApp) {
+                    if (winW >= winH ? (b.X + b.Width > maxX) : (b.Y + b.Height > maxY)) *outLastApp = fe;
                 }
                 minX = (std::min)(minX, b.X);
                 minY = (std::min)(minY, b.Y);
@@ -1522,9 +1653,10 @@ static void PublishLiquidPills() {
     std::vector<winrt::Windows::Foundation::Rect> appBtnRects;
 
     xaml::UIElement firstAppEl{nullptr};
+    xaml::UIElement lastAppEl{nullptr};
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
-        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects, &firstAppEl)) {
+        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects, &firstAppEl, &lastAppEl, UsesD3dOverlay(cfg.style))) {
             for (auto const& ab : appBtnRects) pushBtn(ab);
             if (!vertical) {
                 appsX0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
@@ -1672,6 +1804,14 @@ static void PublishLiquidPills() {
         }
     }
 
+    if (UsesD3dOverlay(cfg.style)) {
+        // Keep publishing every frame while a Windows icon slide is waiting or running (see SlideHold).
+        ULONGLONG nowMs = GetTickCount64();
+        if (nowMs < g_slideActiveUntil) {
+            ScheduleLiquidPublish(static_cast<int>((g_slideActiveUntil - nowMs) / 16) + 2);
+        }
+    }
+
     double mergedGap = vertical
         ? ((std::max)(appsY0, trayY0) - (std::min)(appsY1, trayY1))
         : ((std::max)(appsX0, trayX0) - (std::min)(appsX1, trayX1));
@@ -1711,7 +1851,7 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        SyncNativePillOverlay(rects, scale, winW, winH, cfg, hasAppsPill ? firstAppEl : nullptr, vertical);
+        SyncNativePillOverlay(rects, scale, winW, winH, cfg, hasAppsPill ? firstAppEl : nullptr, hasAppsPill ? lastAppEl : nullptr, vertical);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();
