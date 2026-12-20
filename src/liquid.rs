@@ -28,7 +28,7 @@ use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCo
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIFactory2, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISwapChain1,
-    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
@@ -626,7 +626,11 @@ struct Overlay {
     dup: Option<OutputDup>,
     retry_after: Option<Instant>,
     has_frame: bool,
-    last_copy: Instant,
+    /// A new duplication was opened: copy its first frame whatever the dirty rects say.
+    need_full: bool,
+    /// The backdrop holds a change from behind the bar that has not been rendered yet.
+    under_pending: bool,
+    last_report: Instant,
     reveal_start: Option<Instant>,
     /// The first reveal after start shows the glass at once, so the tap can swap the native background for it.
     revealed_once: bool,
@@ -768,7 +772,9 @@ impl Overlay {
             dup: None,
             retry_after: None,
             has_frame: false,
-            last_copy: Instant::now(),
+            need_full: false,
+            under_pending: false,
+            last_report: Instant::now(),
             reveal_start: None,
             revealed_once: false,
         })
@@ -782,6 +788,7 @@ impl Overlay {
         }
         self.dup = None;
         self.has_frame = false;
+        self.under_pending = false;
         self.reveal_start = None;
     }
 
@@ -845,6 +852,7 @@ impl Overlay {
             Ok(d) => {
                 self.dup = Some(d);
                 self.retry_after = None;
+                self.need_full = true;
                 true
             }
             Err(_) => {
@@ -854,8 +862,9 @@ impl Overlay {
         }
     }
 
-    /// Takes the taskbar rectangle out of new desktop frames, waiting up to `wait_ms` for the first one. Changes
-    /// entirely behind the bar (our own redraws among them) refresh it at most every `UNDER_BAR_REFRESH`.
+    /// Takes the taskbar rectangle out of new desktop frames, waiting up to `wait_ms` for the first one. Every change
+    /// under the bar is copied; changes entirely behind it (our own redraws among them) are reported for rendering at
+    /// most every `UNDER_BAR_REFRESH`, and a held-back change is reported once that time has passed.
     fn capture(&mut self, rc: RECT, wait_ms: u32) -> Capture {
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if w <= 0 || h <= 0 || self.ensure_textures(w as u32, h as u32).is_err() {
@@ -868,12 +877,12 @@ impl Overlay {
             return Capture::Unavailable;
         };
         let (ox, oy) = (rc.left - out.rect.0, rc.top - out.rect.1);
-        let mut wanted = !self.has_frame;
-        let mut under_bar = false;
+        let mut wanted = !self.has_frame || self.need_full;
         let mut copied = false;
         let mut lost = None;
         let mut timeout = wait_ms;
-        let mut dirty: Vec<RECT> = Vec::new();
+        let mut changed: Vec<RECT> = Vec::new();
+        let mut moves: Vec<DXGI_OUTDUPL_MOVE_RECT> = Vec::new();
         loop {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
@@ -884,21 +893,24 @@ impl Overlay {
                 break;
             }
             timeout = 0;
+            let mut touched = wanted;
             if info.LastPresentTime != 0 {
-                match frame_dirty_rects(&out.dup, &info, &mut dirty) {
+                match frame_changed_rects(&out.dup, &info, &mut changed, &mut moves) {
                     Some(rects) => {
                         for r in rects.iter().filter(|r| r.left < ox + w && r.right > ox && r.top < oy + h && r.bottom > oy) {
-                            if r.left >= ox && r.top >= oy && r.right <= ox + w && r.bottom <= oy + h {
-                                under_bar = true;
-                            } else {
+                            touched = true;
+                            if r.left < ox || r.top < oy || r.right > ox + w || r.bottom > oy + h {
                                 wanted = true;
                             }
                         }
                     }
-                    None => wanted = true,
+                    None => {
+                        touched = true;
+                        wanted = true;
+                    }
                 }
             }
-            if wanted || (under_bar && self.last_copy.elapsed() >= UNDER_BAR_REFRESH) {
+            if touched {
                 if let Some(r) = &res {
                     copied |= copy_region(&self.ctx, r, &backdrop.tex, ox, oy, w, h);
                 }
@@ -911,10 +923,16 @@ impl Overlay {
             self.dup = None;
             self.retry_after = Some(Instant::now() + Duration::from_millis(if code == DXGI_ERROR_ACCESS_LOST { 500 } else { 1500 }));
         }
-        if !copied {
+        if copied {
+            self.need_full = false;
+        }
+        let report = (copied && wanted) || ((copied || self.under_pending) && self.last_report.elapsed() >= UNDER_BAR_REFRESH);
+        if !report {
+            self.under_pending |= copied;
             return if self.has_frame { Capture::Reused } else { Capture::Unavailable };
         }
-        self.last_copy = Instant::now();
+        self.under_pending = false;
+        self.last_report = Instant::now();
         if !self.has_frame {
             // The first glass after start appears at once; later reveals fade in.
             self.reveal_start = if self.revealed_once { Some(Instant::now()) } else { None };
@@ -1039,17 +1057,35 @@ impl Overlay {
     }
 }
 
-fn frame_dirty_rects<'a>(dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, buf: &'a mut Vec<RECT>) -> Option<&'a [RECT]> {
+/// The rectangles a desktop frame changed: where moved blocks landed, then the dirty rects. None when unknown.
+fn frame_changed_rects<'a>(
+    dup: &IDXGIOutputDuplication,
+    info: &DXGI_OUTDUPL_FRAME_INFO,
+    buf: &'a mut Vec<RECT>,
+    moves: &mut Vec<DXGI_OUTDUPL_MOVE_RECT>,
+) -> Option<&'a [RECT]> {
     if info.TotalMetadataBufferSize == 0 {
         return None;
     }
-    let max_rects = (info.TotalMetadataBufferSize as usize / size_of::<RECT>()).max(1);
+    let size = info.TotalMetadataBufferSize as usize;
+    let max_moves = (size / size_of::<DXGI_OUTDUPL_MOVE_RECT>()).max(1);
+    if moves.len() < max_moves {
+        moves.resize(max_moves, DXGI_OUTDUPL_MOVE_RECT::default());
+    }
+    let mut bytes = 0u32;
+    unsafe { dup.GetFrameMoveRects((moves.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32, moves.as_mut_ptr(), &mut bytes) }.ok()?;
+    let move_count = bytes as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>();
+    let max_rects = (size / size_of::<RECT>()).max(1) + move_count;
     if buf.len() < max_rects {
         buf.resize(max_rects, RECT::default());
     }
+    for (slot, m) in buf.iter_mut().zip(&moves[..move_count]) {
+        *slot = m.DestinationRect;
+    }
+    let free = &mut buf[move_count..];
     let mut bytes = 0u32;
-    unsafe { dup.GetFrameDirtyRects((buf.len() * size_of::<RECT>()) as u32, buf.as_mut_ptr(), &mut bytes) }.ok()?;
-    Some(&buf[..bytes as usize / size_of::<RECT>()])
+    unsafe { dup.GetFrameDirtyRects(size_of_val(free) as u32, free.as_mut_ptr(), &mut bytes) }.ok()?;
+    Some(&buf[..move_count + bytes as usize / size_of::<RECT>()])
 }
 
 /// Copies the taskbar rectangle out of a duplicated desktop frame (`ox`, `oy` relative to the output).
