@@ -742,7 +742,40 @@ static controls::Canvas g_nativePillCanvas{nullptr};
 static std::vector<controls::Border> g_nativePillBorders;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
+static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
 static bool g_liquidD3dActive = false;
+
+static void ClearPillStartDelta(controls::Border const& b) {
+    try {
+        if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b)) {
+            visual.StopAnimation(L"Translation.X");
+        }
+        b.Translation(num::float3{0.0f, 0.0f, 0.0f});
+    } catch (...) {
+    }
+    g_nativeAnchoredStart = {};
+}
+
+static void BindPillStartDelta(controls::Border const& b, xaml::UIElement const& startEl) {
+    if (!startEl) return;
+    if (auto cur = g_nativeAnchoredStart.get(); cur && cur == startEl) {
+        return;
+    }
+    try {
+        xaml::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(b, true);
+        auto startVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(startEl);
+        auto borderVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b);
+        if (!startVisual || !borderVisual) return;
+        auto compositor = borderVisual.Compositor();
+        if (!compositor) return;
+        borderVisual.StopAnimation(L"Translation.X");
+        auto expr = compositor.CreateExpressionAnimation(L"start.Offset.X");
+        expr.SetReferenceParameter(L"start", startVisual);
+        borderVisual.StartAnimation(L"Translation.X", expr);
+        g_nativeAnchoredStart = winrt::make_weak(startEl);
+    } catch (...) {
+    }
+}
 
 static void ClearNativePillOverlay() {
     try {
@@ -760,6 +793,7 @@ static void ClearNativePillOverlay() {
     g_nativePillCanvas = nullptr;
     g_nativePillHost = {};
     g_nativePillStyle = -1;
+    g_nativeAnchoredStart = {};
 }
 
 static controls::Panel EnsureNativePillHost(double winW, double winH) {
@@ -829,7 +863,9 @@ static void SyncNativePillOverlay(
     double scale,
     double winW,
     double winH,
-    GlassConfig const& cfg) {
+    GlassConfig const& cfg,
+    xaml::UIElement const& firstAppEl = nullptr,
+    bool vertical = false) {
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas) return;
     try {
@@ -868,7 +904,15 @@ static void SyncNativePillOverlay(
                 b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
+                if (i == 0) {
+                    if (!vertical && firstAppEl) {
+                        BindPillStartDelta(b, firstAppEl);
+                    } else {
+                        ClearPillStartDelta(b);
+                    }
+                }
             } else {
+                if (i == 0) ClearPillStartDelta(b);
                 b.Visibility(xaml::Visibility::Collapsed);
             }
         }
@@ -1092,10 +1136,12 @@ static bool MeasureAppsBounds(
     winrt::Windows::Foundation::Rect& outApps,
     std::vector<winrt::Windows::Foundation::Rect>& outExtras,
     xaml::UIElement const& relativeTo = nullptr,
-    std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr) {
+    std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr,
+    xaml::UIElement* outFirstApp = nullptr) {
     outApps = winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f};
     outExtras.clear();
     if (outButtons) outButtons->clear();
+    if (outFirstApp) *outFirstApp = nullptr;
     if (!rootGrid) return false;
     xaml::DependencyObject container = rootGrid;
     try {
@@ -1148,8 +1194,12 @@ static bool MeasureAppsBounds(
                 minY = b.Y;
                 maxX = b.X + b.Width;
                 maxY = b.Y + b.Height;
+                if (outFirstApp) *outFirstApp = fe;
                 haveApps = true;
             } else {
+                if (outFirstApp) {
+                    if (winW >= winH ? (b.X < minX) : (b.Y < minY)) *outFirstApp = fe;
+                }
                 minX = (std::min)(minX, b.X);
                 minY = (std::min)(minY, b.Y);
                 maxX = (std::max)(maxX, b.X + b.Width);
@@ -1471,9 +1521,10 @@ static void PublishLiquidPills() {
     std::vector<winrt::Windows::Foundation::Rect> extraRects;
     std::vector<winrt::Windows::Foundation::Rect> appBtnRects;
 
+    xaml::UIElement firstAppEl{nullptr};
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
-        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects)) {
+        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects, &firstAppEl)) {
             for (auto const& ab : appBtnRects) pushBtn(ab);
             if (!vertical) {
                 appsX0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
@@ -1660,7 +1711,7 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        SyncNativePillOverlay(rects, scale, winW, winH, cfg);
+        SyncNativePillOverlay(rects, scale, winW, winH, cfg, hasAppsPill ? firstAppEl : nullptr, vertical);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();

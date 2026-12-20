@@ -895,7 +895,7 @@ unsafe fn run(bridge: Bridge) {
             smooth_pill_count = count;
             smooth_pill_rc = rc;
         } else {
-            let pk = 1.0 - (-dt * 22.0).exp();
+            let pk = 1.0 - (-dt * 14.0).exp();
             for (cur, dst) in smooth_pills[..count].iter_mut().zip(pills.iter()) {
                 for (c, t) in [
                     (&mut cur.x, dst.x),
