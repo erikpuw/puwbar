@@ -48,7 +48,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 972.0, 761.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -82,6 +82,7 @@ enum Act {
     TaskbarBlur,
     PopupBlur,
     TrayLayout(u32),
+    TaskbarEdge(u32),
     InteractiveGlass,
     Autostart,
     Lang(bool),
@@ -450,6 +451,10 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 with_state(|st| st.prefs.tray_layout = next);
             }
         }
+        Act::TaskbarEdge(edge) => {
+            tap::apply_taskbar_edge(edge);
+            with_state(|st| st.prefs.taskbar_edge = edge);
+        }
         Act::InteractiveGlass => {
             let mut next = None;
             with_state(|st| next = Some(!st.prefs.interactive_glass));
@@ -718,6 +723,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.taskbar_blur,
             st.prefs.popup_blur,
             st.prefs.tray_layout,
+            st.prefs.taskbar_edge,
             st.prefs.interactive_glass,
             st.prefs.autostart,
             st.prefs.english,
@@ -726,7 +732,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, english, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, taskbar_edge, interactive_glass, autostart, english, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -740,7 +746,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
         let mut p = Pen { g, k, hits: Vec::new(), hover, en: english, dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
-        draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart);
+        draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, taskbar_edge, interactive_glass, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
         let _ = g.rt.EndDraw(None, None);
@@ -832,6 +838,7 @@ unsafe fn draw(
     taskbar_blur: u32,
     popup_blur: u32,
     tray_layout: u32,
+    taskbar_edge: u32,
     interactive_glass: bool,
     autostart: bool,
 ) {
@@ -864,7 +871,7 @@ unsafe fn draw(
     p.g.rt.SetTransform(&Matrix3x2 { M32: (p.dy + p.slide) * k, ..base });
     match page {
         0 => page_overview(p, style, surfaces, autostart, interactive_glass),
-        1 => page_look(p, style, theme, taskbar_tint, taskbar_blur, tray_layout, interactive_glass),
+        1 => page_look(p, style, theme, taskbar_tint, taskbar_blur, tray_layout, taskbar_edge, interactive_glass),
         2 => page_surfaces(p, surfaces, popup_theme, popup_tint, popup_blur),
         3 => page_system(p, autostart),
         _ => page_about(p),
@@ -1050,7 +1057,17 @@ unsafe fn glass_effects_section(
     p.slider((card.0 + 10.0, card.1 + 138.0, CW - 20.0, 24.0), blur, 30, blur_act, blur_enabled);
 }
 
-unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32, interactive_glass: bool) {
+#[allow(clippy::too_many_arguments)]
+unsafe fn page_look(
+    p: &mut Pen,
+    style: u32,
+    theme: u32,
+    taskbar_tint: u32,
+    taskbar_blur: u32,
+    tray_layout: u32,
+    taskbar_edge: u32,
+    interactive_glass: bool,
+) {
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 88.0, 12.0);
     for (i, (vi, en, dvi, den)) in STYLES.iter().enumerate() {
         let (col, row) = ((i % 2) as f32, (i / 2) as f32);
@@ -1088,9 +1105,32 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
     );
 
     p.text((CX + 4.0, 742.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
-    let tr = (CX, 766.0, CW, 144.0);
+    let tr = (CX, 766.0, CW, 192.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
+
+    // Row 1: taskbar position, the same choices as Settings > Taskbar.
+    p.text((tr.0 + 16.0, tr.1, 150.0, 48.0), p.t("Vị trí taskbar", "Taskbar position"), 13.5, false, TEXT, 0);
+    let edges = [
+        (p.t("Dưới", "Bottom"), 3u32),
+        (p.t("Trên", "Top"), 1u32),
+        (p.t("Trái", "Left"), 0u32),
+        (p.t("Phải", "Right"), 2u32),
+    ];
+    for (i, (label, val)) in edges.into_iter().enumerate() {
+        let r = (tr.0 + tr.2 - 356.0 + i as f32 * 86.0, tr.1 + 9.0, 80.0, 30.0);
+        let act = Act::TaskbarEdge(val);
+        let on = taskbar_edge == val;
+        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
+        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, p.hov(act)), ACCENT_SOFT, sel));
+        if sel > 0.01 {
+            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
+        }
+        p.text(r, label, 12.5, on, if on { TEXT } else { MUTED }, 1);
+        p.hit(r, act);
+    }
+    let tr = (tr.0, tr.1 + 48.0, tr.2, 144.0);
+    p.line((tr.0 + 16.0, tr.1), (tr.0 + tr.2 - 16.0, tr.1), LINE, 1.0);
     let interactive_enabled = style == 6;
     let tray_rows = [
         (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0, true),
