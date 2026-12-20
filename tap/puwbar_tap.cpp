@@ -757,8 +757,7 @@ static bool g_liquidD3dActive = false;
 static void ClearPillEdgeBinding(controls::Border const& b) {
     try {
         if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b)) {
-            visual.StopAnimation(L"Translation.X");
-            visual.StopAnimation(L"Scale.X");
+            for (auto prop : {L"Translation.X", L"Translation.Y", L"Scale.X", L"Scale.Y"}) visual.StopAnimation(prop);
             visual.Scale(num::float3{1.0f, 1.0f, 1.0f});
         }
         b.Translation(num::float3{0.0f, 0.0f, 0.0f});
@@ -769,28 +768,32 @@ static void ClearPillEdgeBinding(controls::Border const& b) {
     g_nativeEdgeBase = nullptr;
 }
 
-// Final layout X of an icon inside its parent. Windows sets the icon's visual Offset only when its slide starts,
-// ~100 ms after layout, so the final position has to come from layout.
-static bool LayoutXInParent(xaml::UIElement const& el, float& x) {
+// The bar's axis the icons slide along: Y on a vertical taskbar.
+static bool g_slideVertical = false;
+
+// Final layout position of an icon along the bar inside its parent. Windows sets the icon's visual Offset only when its
+// slide starts, ~100 ms after layout, so the final position has to come from layout.
+static bool LayoutPosInParent(xaml::UIElement const& el, float& x) {
     auto parent = media::VisualTreeHelper::GetParent(el).try_as<xaml::UIElement>();
     if (!parent) return false;
-    x = el.TransformToVisual(parent).TransformPoint({0.0f, 0.0f}).X;
+    auto pt = el.TransformToVisual(parent).TransformPoint({0.0f, 0.0f});
+    x = g_slideVertical ? pt.Y : pt.X;
     return true;
 }
 
-static bool FinalXInParent(xaml::UIElement const& el, float& x);
+static bool FinalPosInParent(xaml::UIElement const& el, float& x);
 
 // The pill is placed at the apps' final bounds, while Windows slides every icon there through an animation of its
 // visual Offset, and not by the same amount (on close the icons after the closed app gather first). Each edge carries
-// the distance its end icon still has to travel (animated Offset minus final X, re-read on each sync): Translation.X
-// moves the Start side, Scale.X (anchored at the left) stretches the far side. Edges never come in past their final
+// the distance its end icon still has to travel (animated Offset minus final position, re-read on each sync): Translation
+// moves the Start side, Scale (anchored at the Start side) stretches the far side, along X or, on a vertical bar, Y. Edges never come in past their final
 // place (maxLeft, minRight), so the pill does not shrink and grow back while Windows gathers and recentres the icons.
 static void BindPillEdges(controls::Border const& b, xaml::UIElement const& startEl, xaml::UIElement const& lastEl,
                           float width, float maxLeft, float cut) {
     if (!startEl || !lastEl || width < 1.0f) return;
     try {
         float startX = 0.0f, lastX = 0.0f;
-        if (!FinalXInParent(startEl, startX) || !FinalXInParent(lastEl, lastX)) return;
+        if (!FinalPosInParent(startEl, startX) || !FinalPosInParent(lastEl, lastX)) return;
         auto cs = g_nativeAnchoredStart.get();
         auto cl = g_nativeAnchoredLast.get();
         bool same = g_nativeEdgeBase && cs && cs == startEl && cl && cl == lastEl;
@@ -802,8 +805,7 @@ static void BindPillEdges(controls::Border const& b, xaml::UIElement const& star
             if (!startVisual || !lastVisual || !borderVisual) return;
             auto compositor = borderVisual.Compositor();
             if (!compositor) return;
-            borderVisual.StopAnimation(L"Translation.X");
-            borderVisual.StopAnimation(L"Scale.X");
+            for (auto prop : {L"Translation.X", L"Translation.Y", L"Scale.X", L"Scale.Y"}) borderVisual.StopAnimation(prop);
             borderVisual.CenterPoint(num::float3{0.0f, 0.0f, 0.0f});
             g_nativeEdgeBase = compositor.CreatePropertySet();
             g_nativeEdgeBase.InsertScalar(L"startX", startX);
@@ -811,18 +813,20 @@ static void BindPillEdges(controls::Border const& b, xaml::UIElement const& star
             g_nativeEdgeBase.InsertScalar(L"w", width);
             g_nativeEdgeBase.InsertScalar(L"maxLeft", maxLeft);
             g_nativeEdgeBase.InsertScalar(L"minRight", width - cut);
-            auto move = compositor.CreateExpressionAnimation(L"Min(start.Offset.X - base.startX, base.maxLeft)");
+            std::wstring ax = g_slideVertical ? L"Y" : L"X";
+            std::wstring startD = L"Min(start.Offset." + ax + L" - base.startX, base.maxLeft)";
+            auto move = compositor.CreateExpressionAnimation(startD);
             move.SetReferenceParameter(L"start", startVisual);
             move.SetReferenceParameter(L"base", g_nativeEdgeBase);
             auto stretch = compositor.CreateExpressionAnimation(
                 // A new icon waits parked off-screen before it appears: ignore its distance until then.
-                L"Max(0.01, (Max(base.w + (Abs(last.Offset.X - base.lastX) > 1000 ? 0 : last.Offset.X - base.lastX),"
-                L" base.minRight) - Min(start.Offset.X - base.startX, base.maxLeft)) / base.w)");
+                L"Max(0.01, (Max(base.w + (Abs(last.Offset." + ax + L" - base.lastX) > 1000 ? 0 : last.Offset." + ax +
+                L" - base.lastX), base.minRight) - " + startD + L") / base.w)");
             stretch.SetReferenceParameter(L"start", startVisual);
             stretch.SetReferenceParameter(L"last", lastVisual);
             stretch.SetReferenceParameter(L"base", g_nativeEdgeBase);
-            borderVisual.StartAnimation(L"Translation.X", move);
-            borderVisual.StartAnimation(L"Scale.X", stretch);
+            borderVisual.StartAnimation(L"Translation." + ax, move);
+            borderVisual.StartAnimation(L"Scale." + ax, stretch);
             g_nativeAnchoredStart = winrt::make_weak(startEl);
             g_nativeAnchoredLast = winrt::make_weak(lastEl);
             return;
@@ -1000,8 +1004,9 @@ static void SyncNativePillOverlay(
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
                 if (i == 0) {
-                    if (!vertical && firstAppEl && lastAppEl) {
-                        BindPillEdges(b, firstAppEl, lastAppEl, static_cast<float>(r.w / scale), edgeMaxLeft, edgeCut);
+                    if (firstAppEl && lastAppEl) {
+                        BindPillEdges(b, firstAppEl, lastAppEl, static_cast<float>((vertical ? r.h : r.w) / scale),
+                                      edgeMaxLeft, edgeCut);
                     } else {
                         ClearPillEdgeBinding(b);
                     }
@@ -1065,6 +1070,8 @@ struct ShiftSlide {
     media::Animation::Storyboard sb{nullptr};
     double target = 0.0;
     ULONGLONG until = 0;
+    double from = 0.0; // where the slide starts, along its axis
+    bool vertical = false;
 };
 static std::vector<ShiftSlide> g_shiftSlides;
 static ULONGLONG g_shiftSlideUntil = 0;
@@ -1240,8 +1247,13 @@ static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& 
         r.X += off.x;
         r.Y += off.y;
         if (auto tt = frame.RenderTransform().try_as<media::TranslateTransform>()) {
-            r.X += static_cast<float>(tt.X());
-            r.Y += static_cast<float>(tt.Y());
+            double sx = tt.X(), sy = tt.Y();
+            // A slide begun this frame has not ticked yet, so the transform still reads its end value: use its start.
+            if (auto sl = FindShiftSlide(frame); sl && sl->sb && sl->sb.GetCurrentTime().count() == 0) {
+                (sl->vertical ? sy : sx) = sl->from;
+            }
+            r.X += static_cast<float>(sx);
+            r.Y += static_cast<float>(sy);
         }
         cur = media::VisualTreeHelper::GetParent(frame).try_as<xaml::UIElement>();
         if (!cur) return r;
@@ -1307,9 +1319,9 @@ static SlideHold* FindSlideHold(xaml::UIElement const& el) {
     return nullptr;
 }
 
-// Final X of the icon inside its parent: its Offset once Windows has set it, or layout while Windows has yet to.
-static bool FinalXInParent(xaml::UIElement const& el, float& x) {
-    if (!LayoutXInParent(el, x)) return false;
+// Final position of the icon inside its parent: its Offset once Windows has set it, or layout while Windows has yet to.
+static bool FinalPosInParent(xaml::UIElement const& el, float& x) {
+    if (!LayoutPosInParent(el, x)) return false;
     try {
         if (auto h = FindSlideHold(el); h && GetTickCount64() < h->animEnd) x = h->off;
     } catch (...) {
@@ -1324,8 +1336,8 @@ static float SlideHoldDelta(xaml::UIElement const& el, ULONGLONG now, float& toF
     try {
         auto v = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el);
         float layoutX = 0.0f;
-        if (!v || !LayoutXInParent(el, layoutX)) return 0.0f;
-        float off = v.Offset().x;
+        if (!v || !LayoutPosInParent(el, layoutX)) return 0.0f;
+        float off = g_slideVertical ? v.Offset().y : v.Offset().x;
         SlideHold* h = FindSlideHold(el);
         if (!h) {
             g_slideHolds.push_back(SlideHold{winrt::make_weak(el), off, 0.0f, 0, 0, 0});
@@ -1371,7 +1383,7 @@ static float SlideHoldDelta(xaml::UIElement const& el, ULONGLONG now, float& toF
     }
 }
 
-// Apps extents along a horizontal bar while icons slide: where they end up, and where they were before the slide.
+// Apps extents along the bar while icons slide: where they end up, and where they were before the slide.
 struct SlideExtents {
     bool valid = false;
     bool active = false;
@@ -1383,6 +1395,9 @@ struct SlideExtents {
 };
 static bool g_slideRestValid = false;
 static float g_slideRestMin = 0.0f, g_slideRestMax = 0.0f;
+// How far each edge has already gone towards its final place during the running slide.
+static bool g_slideReachValid = false;
+static float g_slideReachMin = 0.0f, g_slideReachMax = 0.0f;
 
 static bool MeasureAppsBounds(
     xaml::FrameworkElement const& rootGrid,
@@ -1419,9 +1434,16 @@ static bool MeasureAppsBounds(
     bool haveApps = false;
     float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
     ULONGLONG now = GetTickCount64();
-    bool trackSlides = slide && winW >= winH;
+    bool vert = winW < winH;
+    bool trackSlides = slide != nullptr;
     std::vector<std::pair<float, float>> finalSpans;
     if (slide) *slide = SlideExtents{};
+    if (trackSlides && vert != g_slideVertical) {
+        // Positions held for the other axis mean nothing now.
+        g_slideVertical = vert;
+        g_slideHolds.clear();
+        g_slideRestValid = false;
+    }
     if (trackSlides) {
         g_slideHolds.erase(std::remove_if(g_slideHolds.begin(), g_slideHolds.end(),
                                           [](SlideHold const& h) { return !h.el.get(); }),
@@ -1452,10 +1474,12 @@ static bool MeasureAppsBounds(
             bool isExtra = (cn == L"Taskbar.AugmentedEntryPointButton");
             if (trackSlides && !isExtra) {
                 held = SlideHoldDelta(fe, now, toFinal);
-                float fx = b.X + toFinal;
+                float& pos = vert ? b.Y : b.X;
+                float fx = pos + toFinal;
+                float len = vert ? b.Height : b.Width;
                 // A recycled icon parked off-screen is not part of where the apps end up.
-                if (fx >= -40.0f && fx <= static_cast<float>(winW + 40.0)) finalSpans.push_back({fx, fx + b.Width});
-                if (holdWaitingSlides) b.X += held;
+                if (fx >= -40.0f && fx <= static_cast<float>((vert ? winH : winW) + 40.0)) finalSpans.push_back({fx, fx + len});
+                if (holdWaitingSlides) pos += held;
             }
             if (b.X < -40.0f || b.Y < -40.0f || b.X > static_cast<float>(winW + 40.0) || b.Y > static_cast<float>(winH + 40.0)) {
                 continue;
@@ -1476,10 +1500,10 @@ static bool MeasureAppsBounds(
                 haveApps = true;
             } else {
                 if (outFirstApp) {
-                    if (winW >= winH ? (b.X < minX) : (b.Y < minY)) *outFirstApp = fe;
+                    if (!vert ? (b.X < minX) : (b.Y < minY)) *outFirstApp = fe;
                 }
                 if (outLastApp) {
-                    if (winW >= winH ? (b.X + b.Width > maxX) : (b.Y + b.Height > maxY)) *outLastApp = fe;
+                    if (!vert ? (b.X + b.Width > maxX) : (b.Y + b.Height > maxY)) *outLastApp = fe;
                 }
                 minX = (std::min)(minX, b.X);
                 minY = (std::min)(minY, b.Y);
@@ -1490,6 +1514,8 @@ static bool MeasureAppsBounds(
     } catch (...) {
     }
     if (trackSlides && haveApps && !finalSpans.empty()) {
+        float& lo = vert ? minY : minX;
+        float& hi = vert ? maxY : maxX;
         float finalMin = finalSpans[0].first, finalMax = finalSpans[0].second;
         for (auto const& e : finalSpans) {
             finalMin = (std::min)(finalMin, e.first);
@@ -1521,15 +1547,32 @@ static bool MeasureAppsBounds(
         if (relativeTo) {
             // Rest extents are kept in root coordinates only.
         } else if (!slide->active || !g_slideRestValid) {
-            g_slideRestMin = slide->active ? finalMin : minX;
-            g_slideRestMax = slide->active ? finalMax : maxX;
+            g_slideRestMin = slide->active ? finalMin : lo;
+            g_slideRestMax = slide->active ? finalMax : hi;
             g_slideRestValid = true;
         }
         slide->restMin = g_slideRestMin;
         slide->restMax = g_slideRestMax;
         if (holdWaitingSlides && slide->active && !relativeTo) {
-            minX = (std::min)(minX, (std::max)(g_slideRestMin, finalMin));
-            maxX = (std::max)(maxX, (std::min)(g_slideRestMax, finalMax));
+            lo = (std::min)(lo, (std::max)(g_slideRestMin, finalMin));
+            hi = (std::max)(hi, (std::min)(g_slideRestMax, finalMax));
+            // An edge growing out does not come back in before it gets there: the last icon slides in before a new
+            // one appears past it.
+            if (!g_slideReachValid) {
+                g_slideReachMin = lo;
+                g_slideReachMax = hi;
+                g_slideReachValid = true;
+            }
+            if (finalMin < g_slideRestMin) {
+                g_slideReachMin = (std::min)(g_slideReachMin, (std::max)(lo, finalMin));
+                lo = (std::min)(lo, g_slideReachMin);
+            }
+            if (finalMax > g_slideRestMax) {
+                g_slideReachMax = (std::max)(g_slideReachMax, (std::min)(hi, finalMax));
+                hi = (std::max)(hi, g_slideReachMax);
+            }
+        } else if (!relativeTo) {
+            g_slideReachValid = false;
         }
     }
     if (haveApps && (maxX - minX) > 2.0f && (maxY - minY) > 2.0f) {
@@ -1615,7 +1658,7 @@ static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double wa
     }
     sb.Begin();
     ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(delayMs + durMs);
-    g_shiftSlides.push_back(ShiftSlide{winrt::make_weak(el), sb, want, until});
+    g_shiftSlides.push_back(ShiftSlide{winrt::make_weak(el), sb, want, until, from, vertical});
     g_shiftSlideUntil = (std::max)(g_shiftSlideUntil, until);
     ScheduleLiquidPublish();
 }
@@ -1667,6 +1710,12 @@ static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
 // Windows' wait and slide time for the apps' current slide, from the first app (else the last) that is moving.
 // False while Windows has laid the icons out but not yet started their slides, so the timing is not known yet.
 static constexpr double kDockSlideMs = 333.0; // Windows' icon slide
+
+// Sets the apps' extent along the bar.
+static void SetAppsSpan(winrt::Windows::Foundation::Rect& r, bool vertical, float lo, float hi) {
+    (vertical ? r.Y : r.X) = lo;
+    (vertical ? r.Height : r.Width) = hi - lo;
+}
 
 static bool AppsSlideTiming(xaml::UIElement const& first, xaml::UIElement const& last, double& delayMs, double& durMs) {
     ULONGLONG now = GetTickCount64();
@@ -1738,8 +1787,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         }
         if (slide.valid) {
             // Centre the dock on where the apps end up: their slides would otherwise drag it around frame by frame.
-            appsRect.X = slide.slotMin;
-            appsRect.Width = slide.slotMax - slide.slotMin;
+            SetAppsSpan(appsRect, vertical, slide.slotMin, slide.slotMax);
         }
         double trayW = trayGrid.ActualWidth();
         double trayH = trayGrid.ActualHeight();
@@ -1782,6 +1830,15 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         bool changed = false;
         // Shifts land on whole device pixels: a fractional one draws the icons and text between pixels, blurred.
         auto snap = [scale](double v) { return std::round(v * scale) / scale; };
+        // The frames slide to their new places: with the apps' own slide while Windows slides the icons (and wait
+        // until it starts them), else over kDockSlideMs (merging, splitting, a tray that changed size).
+        auto slideFrames = [&](bool vert, double wantTask, double wantTray) {
+            double delayMs = 0.0, durMs = kDockSlideMs;
+            if (slide.valid && slide.active && !AppsSlideTiming(firstApp, lastApp, delayMs, durMs)) return false;
+            bool moved = ApplyShiftIfChanged(tfUi, vert, wantTask, delayMs, durMs);
+            moved |= ApplyShiftIfChanged(trUi, vert, wantTray, delayMs, durMs);
+            return moved;
+        };
         if (!vertical) {
             double appsW = static_cast<double>(appsRect.Width);
             double baseAppsX = static_cast<double>(appsRect.X);
@@ -1793,15 +1850,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 : std::clamp((winW - glassW) * 0.5 + 4.0, 8.0, maxLeft);
             double wantTaskX = snap(targetAppsLeft - baseAppsX);
             double wantTrayX = snap((targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0)));
-            // The frames slide to their new places: with the apps' own slide while Windows slides the icons (and wait
-            // until it starts them), else over kDockSlideMs (merging, splitting, a tray that changed width).
-            double delayMs = 0.0, durMs = kDockSlideMs;
-            bool timed = true;
-            if (slide.valid && slide.active) timed = AppsSlideTiming(firstApp, lastApp, delayMs, durMs);
-            if (timed) {
-                changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX, delayMs, durMs);
-                changed |= ApplyShiftIfChanged(trUi, false, wantTrayX, delayMs, durMs);
-            }
+            changed |= slideFrames(false, wantTaskX, wantTrayX);
         } else {
             double appsH = static_cast<double>(appsRect.Height);
             double baseAppsY = static_cast<double>(appsRect.Y);
@@ -1813,8 +1862,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 : std::floor(std::clamp((winH - glassH) * 0.5 + 4.0, 4.0, maxTop));
             double wantTaskY = snap(targetAppsTop - baseAppsY);
             double wantTrayY = snap((targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0)));
-            changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY, 0.0, kDockSlideMs);
-            changed |= ApplyShiftIfChanged(trUi, true, wantTrayY, 0.0, kDockSlideMs);
+            changed |= slideFrames(true, wantTaskY, wantTrayY);
         }
         return changed;
     } catch (...) {
@@ -1966,8 +2014,7 @@ static void PublishLiquidPills() {
             for (auto const& ab : appBtnRects) pushBtn(ab);
             if (!d3d && slide.valid) {
                 // Native pills sit at the final position; their composition binding draws the slide (BindPillEdges).
-                appsRect.X = slide.finalMin;
-                appsRect.Width = slide.finalMax - slide.finalMin;
+                SetAppsSpan(appsRect, vertical, slide.finalMin, slide.finalMax);
             }
             if (!vertical) {
                 appsX0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
