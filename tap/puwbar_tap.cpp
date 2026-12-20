@@ -741,6 +741,12 @@ static winrt::weak_ref<xaml::FrameworkElement> g_overlayTrayGrid;
 static winrt::weak_ref<controls::Panel> g_nativePillHost;
 static controls::Canvas g_nativePillCanvas{nullptr};
 static std::vector<controls::Border> g_nativePillBorders;
+// The canvas sits in RootGrid, inside the apps frame, so it already moves with the merged dock's apps shift. The tray
+// pills sit in g_nativeTrayLayer, whose transform repeats the tray frame's shift (set and slid together with it),
+// so they stay on the tray through every slide.
+static controls::Canvas g_nativeTrayLayer{nullptr};
+static media::TranslateTransform g_nativeTrayFollow{nullptr};
+static std::vector<bool> g_nativePillInTray;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
 static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
@@ -843,7 +849,10 @@ static void ClearNativePillOverlay() {
     } catch (...) {
     }
     g_nativePillBorders.clear();
+    g_nativePillInTray.clear();
     g_nativePillCanvas = nullptr;
+    g_nativeTrayLayer = nullptr;
+    g_nativeTrayFollow = nullptr;
     g_nativePillHost = {};
     g_nativePillStyle = -1;
     g_nativeAnchoredStart = {};
@@ -891,8 +900,15 @@ static controls::Panel EnsureNativePillHost(double winW, double winH) {
         controls::Grid::SetRowSpan(canvas, 64);
         controls::Grid::SetColumnSpan(canvas, 64);
         bestPanel.Children().InsertAt(0, canvas);
+        controls::Canvas trayLayer;
+        trayLayer.IsHitTestVisible(false);
+        media::TranslateTransform follow;
+        trayLayer.RenderTransform(follow);
+        canvas.Children().Append(trayLayer);
         g_nativePillHost = winrt::make_weak(bestPanel);
         g_nativePillCanvas = canvas;
+        g_nativeTrayLayer = trayLayer;
+        g_nativeTrayFollow = follow;
         return bestPanel;
     } catch (...) {
         ClearNativePillOverlay();
@@ -923,9 +939,13 @@ static void SyncNativePillOverlay(
     xaml::UIElement const& lastAppEl = nullptr,
     bool vertical = false,
     float edgeMaxLeft = 0.0f,
-    float edgeCut = 0.0f) {
+    float edgeCut = 0.0f,
+    size_t trayBegin = 0,
+    size_t trayEnd = 0,
+    double trayShift = 0.0,
+    bool trayShiftSliding = false) {
     auto host = EnsureNativePillHost(winW, winH);
-    if (!host || !g_nativePillCanvas) return;
+    if (!host || !g_nativePillCanvas || !g_nativeTrayLayer) return;
     try {
         g_nativePillCanvas.Width(winW);
         g_nativePillCanvas.Height(winH);
@@ -943,6 +963,12 @@ static void SyncNativePillOverlay(
             g_nativePillCanvas.Children().Append(b);
             StyleNativePillBorder(b, cfg.style, dark);
             g_nativePillBorders.push_back(b);
+            g_nativePillInTray.push_back(false);
+        }
+        // Outside a slide the layer simply holds the tray frame's shift (a slide sets it itself, see SlideRenderShift).
+        if (!trayShiftSliding) {
+            g_nativeTrayFollow.X(vertical ? 0.0 : trayShift);
+            g_nativeTrayFollow.Y(vertical ? trayShift : 0.0);
         }
         if (restyle) {
             for (auto const& b : g_nativePillBorders) {
@@ -953,12 +979,23 @@ static void SyncNativePillOverlay(
         }
         for (size_t i = 0; i < g_nativePillBorders.size(); ++i) {
             auto const& b = g_nativePillBorders[i];
+            bool inTray = i >= trayBegin && i < trayEnd && i < rects.size();
+            if (inTray != g_nativePillInTray[i]) {
+                uint32_t idx = 0;
+                auto from = inTray ? g_nativePillCanvas.Children() : g_nativeTrayLayer.Children();
+                if (from.IndexOf(b, idx)) from.RemoveAt(idx);
+                (inTray ? g_nativeTrayLayer.Children() : g_nativePillCanvas.Children()).Append(b);
+                g_nativePillInTray[i] = inTray;
+            }
             if (i < rects.size()) {
                 auto const& r = rects[i];
                 double rad = r.r / scale;
+                // A tray pill is placed where it sits without the tray's shift; its layer adds the shift.
+                double followX = (inTray && !vertical) ? trayShift : 0.0;
+                double followY = (inTray && vertical) ? trayShift : 0.0;
                 b.Visibility(xaml::Visibility::Visible);
-                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
-                controls::Canvas::SetTop(b, r.y / scale - baseRect.Y);
+                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X - followX);
+                controls::Canvas::SetTop(b, r.y / scale - baseRect.Y - followY);
                 b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
@@ -1054,6 +1091,22 @@ static void StopShiftSlide(xaml::UIElement const& el) {
                         g_shiftSlides.end());
 }
 
+// The merged dock's tray frame: the parent of the tray grid.
+static xaml::UIElement TrayDockFrame() {
+    try {
+        if (auto g = g_overlayTrayGrid.get()) return media::VisualTreeHelper::GetParent(g).try_as<xaml::UIElement>();
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+// Repeats a shift set on the tray frame on the native tray pills' layer.
+static void MirrorTrayFollow(xaml::UIElement const& el, double x, double y) {
+    if (!g_nativeTrayFollow || !el || el != TrayDockFrame()) return;
+    g_nativeTrayFollow.X(x);
+    g_nativeTrayFollow.Y(y);
+}
+
 static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearProperty = false) {
     if (!obj) return;
     try {
@@ -1063,6 +1116,7 @@ static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearPropert
                 if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
                     tt.X(0.0);
                     tt.Y(0.0);
+                    MirrorTrayFollow(el, 0.0, 0.0);
                     return;
                 }
             }
@@ -1500,6 +1554,7 @@ static bool ZeroShiftIfNonZero(xaml::DependencyObject const& obj) {
                 if (std::abs(tt.X()) > 0.5 || std::abs(tt.Y()) > 0.5) {
                     tt.X(0.0);
                     tt.Y(0.0);
+                    MirrorTrayFollow(el, 0.0, 0.0);
                     return true;
                 }
             }
@@ -1549,6 +1604,32 @@ static void SlideRenderShift(xaml::UIElement const& el, double want, double dela
     anim::Storyboard::SetTarget(a, tt);
     anim::Storyboard::SetTargetProperty(a, L"X");
     sb.Children().Append(a);
+    if (g_nativeTrayFollow && el == TrayDockFrame()) {
+        // The tray pills' layer slides in the same storyboard, so it moves with the tray frame on every frame.
+        MirrorTrayFollow(el, want, 0.0);
+        anim::DoubleAnimationUsingKeyFrames f;
+        for (auto const& k : a.KeyFrames()) {
+            if (auto d = k.try_as<anim::DiscreteDoubleKeyFrame>()) {
+                anim::DiscreteDoubleKeyFrame c;
+                c.KeyTime(d.KeyTime());
+                c.Value(d.Value());
+                f.KeyFrames().Append(c);
+            } else if (auto sp = k.try_as<anim::SplineDoubleKeyFrame>()) {
+                anim::SplineDoubleKeyFrame c;
+                c.KeyTime(sp.KeyTime());
+                c.Value(sp.Value());
+                anim::KeySpline cks;
+                cks.ControlPoint1(sp.KeySpline().ControlPoint1());
+                cks.ControlPoint2(sp.KeySpline().ControlPoint2());
+                c.KeySpline(cks);
+                f.KeyFrames().Append(c);
+            }
+        }
+        f.FillBehavior(anim::FillBehavior::Stop);
+        anim::Storyboard::SetTarget(f, g_nativeTrayFollow);
+        anim::Storyboard::SetTargetProperty(f, L"X");
+        sb.Children().Append(f);
+    }
     sb.Begin();
     ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(delayMs + durMs);
     g_shiftSlides.push_back(ShiftSlide{winrt::make_weak(el), sb, want, until});
@@ -2127,8 +2208,25 @@ static void PublishLiquidPills() {
             edgeMaxLeft = (std::max)(0.0f, slide.restMin - slide.finalMin);
             edgeCut = (std::max)(0.0f, slide.finalMax - slide.restMax);
         }
+        // Tray pills follow the tray frame's shift on their own layer when the tray sits inside the apps frame (the
+        // canvas already moves with that one); otherwise they are placed from measurement alone.
+        size_t trayBegin = 0, trayEnd = 0;
+        double trayShift = 0.0;
+        bool traySliding = false;
+        auto trayDock = TrayDockFrame();
+        if (appsOwnPill || !hasAppsPill) {
+            if (trayDock && IsDescendantOf(trayDock, g_overlayTaskFrame.get())) {
+                trayBegin = hasAppsPill ? 1 : 0;
+                trayEnd = (std::min)(rects.size(), trayBegin + (hasTraySingle ? 1 : 0) + splitTrayPills.size());
+                if (auto tt = trayDock.RenderTransform().try_as<media::TranslateTransform>()) {
+                    trayShift = vertical ? tt.Y() : tt.X();
+                }
+                traySliding = FindShiftSlide(trayDock) != nullptr;
+            }
+        }
         SyncNativePillOverlay(rects, scale, winW, winH, cfg, appsOwnPill ? firstAppEl : nullptr,
-                              appsOwnPill ? lastAppEl : nullptr, vertical, edgeMaxLeft, edgeCut);
+                              appsOwnPill ? lastAppEl : nullptr, vertical, edgeMaxLeft, edgeCut, trayBegin, trayEnd,
+                              trayShift, traySliding);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();
@@ -2300,6 +2398,7 @@ static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shif
             tt.X(shift);
             tt.Y(0.0);
         }
+        MirrorTrayFollow(el, tt.X(), tt.Y());
     } catch (...) {
     }
     if (publish) ScheduleLiquidPublish();
