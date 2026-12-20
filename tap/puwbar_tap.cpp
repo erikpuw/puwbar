@@ -822,6 +822,8 @@ static void StyleNativePillBorder(controls::Border const& b, int style, bool dar
     }
 }
 
+static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& el, winrt::Windows::Foundation::Rect r);
+
 static void SyncNativePillOverlay(
     std::vector<LiquidPillRect> const& rects,
     double scale,
@@ -833,10 +835,9 @@ static void SyncNativePillOverlay(
     try {
         g_nativePillCanvas.Width(winW);
         g_nativePillCanvas.Height(winH);
-        winrt::Windows::Foundation::Point basePt{0.0f, 0.0f};
+        winrt::Windows::Foundation::Rect baseRect{0.0f, 0.0f, 0.0f, 0.0f};
         try {
-            auto tx = host.TransformToVisual(nullptr);
-            basePt = tx.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+            baseRect = LiveBoundsToRoot(host, baseRect);
         } catch (...) {
         }
         bool dark = IsEffectiveDark(cfg, true);
@@ -862,8 +863,8 @@ static void SyncNativePillOverlay(
                 auto const& r = rects[i];
                 double rad = r.r / scale;
                 b.Visibility(xaml::Visibility::Visible);
-                controls::Canvas::SetLeft(b, r.x / scale - basePt.X);
-                controls::Canvas::SetTop(b, r.y / scale - basePt.Y);
+                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
+                controls::Canvas::SetTop(b, r.y / scale - baseRect.Y);
                 b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
@@ -1378,6 +1379,10 @@ static void PublishLiquidPills() {
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
     GlassConfig cfg = ReadGlassConfig();
     if (!cfg.stop && SyncMergedDockShift(cfg)) {
+        {
+            std::lock_guard<std::mutex> lock(g_liquidMutex);
+            g_liquidPublishedParams = false;
+        }
         ScheduleLiquidPublish(2);
     }
     {
