@@ -557,6 +557,117 @@ static media::LinearGradientBrush MakeGlassSlabRim(float strength = 1.0f) {
     return rim;
 }
 
+static media::LinearGradientBrush MakeCrystalClearBackground() {
+    // Zero blur: the clear glass is just the shared surface lighting over the untouched backdrop.
+    media::LinearGradientBrush bg;
+    bg.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
+    bg.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
+    for (auto const& s : kGlassSurface) {
+        media::GradientStop stop;
+        stop.Offset(s.offset);
+        stop.Color(winrt::Windows::UI::Color{s.alpha, s.rgb, s.rgb, s.rgb});
+        bg.GradientStops().Append(stop);
+    }
+    return bg;
+}
+
+static winrt::weak_ref<shapes::Shape> g_nativeBackgroundFill;
+
+static media::Brush GetNativeTaskbarBrush() {
+    if (auto sh = g_nativeBackgroundFill.get()) {
+        try {
+            return sh.Fill();
+        } catch (...) {
+        }
+    }
+    return nullptr;
+}
+
+static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = nullptr) {
+    GlassConfig cfg = ReadGlassConfig();
+    bool dark = IsEffectiveDark(cfg, true);
+    if (nativeBrush && dark == IsWindowsDarkTheme()) {
+        return nativeBrush;
+    }
+    media::AcrylicBrush ac;
+    ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
+    ac.AlwaysUseFallback(false);
+    if (dark) {
+        ac.TintColor(winrt::Windows::UI::Color{255, 44, 44, 44});
+        ac.FallbackColor(winrt::Windows::UI::Color{255, 36, 36, 36});
+        ac.TintOpacity(0.65);
+        ac.TintLuminosityOpacity(0.85);
+    } else {
+        ac.TintColor(winrt::Windows::UI::Color{255, 243, 243, 243});
+        ac.FallbackColor(winrt::Windows::UI::Color{255, 238, 238, 238});
+        ac.TintOpacity(0.70);
+        ac.TintLuminosityOpacity(0.85);
+    }
+    return ac;
+}
+
+static media::LinearGradientBrush MakeHairlineCatchRim() {
+    // v1.0.7 hairline catch-light: ~28% top edge, ~10% sides, ~20% bottom bounce, all white.
+    media::LinearGradientBrush rim;
+    rim.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
+    rim.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
+
+    auto addStop = [&](double offset, uint8_t a) {
+        media::GradientStop stop;
+        stop.Offset(offset);
+        stop.Color(winrt::Windows::UI::Color{a, 255, 255, 255});
+        rim.GradientStops().Append(stop);
+    };
+    addStop(0.00, 71); // ~28% top edge
+    addStop(0.18, 30); // ~12% shoulder
+    addStop(0.55, 26); // ~10% sides
+    addStop(0.88, 33); // ~13% lower curve
+    addStop(1.00, 51); // ~20% bottom bounce
+    return rim;
+}
+
+static media::Brush MakeTaskbarPillBackground(
+    xaml::DependencyObject const& obj,
+    int style,
+    media::Brush const& nativeBrush = nullptr) {
+    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
+        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    }
+    if (style == STYLE_WIN11) {
+        return MakeWin11NativeBackground(nativeBrush);
+    }
+    if (style == STYLE_CRYSTAL_CLEAR) {
+        return MakeCrystalClearBackground();
+    }
+    if (style == STYLE_FLAT_FROSTED) {
+        return MakePuwGlass(obj, GlassLook::Smoke);
+    }
+    return MakePuwGlass(obj, GlassLook::Lit);
+}
+
+static media::Brush MakeTaskbarPillBorder(int style) {
+    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
+        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
+    }
+    if (style == STYLE_WIN11) {
+        bool dark = IsEffectiveDark(ReadGlassConfig(), true);
+        return media::SolidColorBrush(
+            dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
+    }
+    if (style == STYLE_FLAT_FROSTED) {
+        return MakeHairlineCatchRim();
+    }
+    return MakeGlassSlabRim(style == STYLE_CRYSTAL_CLEAR ? 1.0f : 0.6f);
+}
+
+static xaml::Thickness TaskbarPillBorderThickness(int style) {
+    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
+        return xaml::Thickness{0.0, 0.0, 0.0, 0.0};
+    }
+    double t = (style == STYLE_FLAT_FROSTED) ? 0.65 : 1.0;
+    return xaml::Thickness{t, t, t, t};
+}
+
 // ---- Liquid Glass bridge -------------------------------------------------------------------------------------------
 // Composition brushes cannot bend the backdrop, so in Liquid Glass the pills stay clear and puwbar.exe draws the glass
 // with the PUW Notch shader in a window right under the taskbar. The tap hands it each pill's rectangle (pixels,
@@ -588,15 +699,21 @@ struct LiquidShared {
     LiquidButtonRect buttons[kLiquidMaxButtons];
 };
 
-static bool UsesOverlayPills(int style) {
+static bool UsesD3dOverlay(int style) {
+    return style == STYLE_LIQUID_GLASS;
+}
+
+static bool UsesNativeGlassPills(int style) {
     return style == STYLE_FROSTED_GLASS || style == STYLE_CRYSTAL_CLEAR
-        || style == STYLE_FLAT_FROSTED || style == STYLE_WIN11
-        || style == STYLE_LIQUID_GLASS;
+        || style == STYLE_FLAT_FROSTED || style == STYLE_WIN11;
+}
+
+static bool UsesOverlayPills(int style) {
+    return UsesNativeGlassPills(style) || UsesD3dOverlay(style);
 }
 
 static bool AllowsInteractiveGlass(int style) {
-    return style == STYLE_FROSTED_GLASS || style == STYLE_CRYSTAL_CLEAR
-        || style == STYLE_FLAT_FROSTED || style == STYLE_LIQUID_GLASS;
+    return style == STYLE_LIQUID_GLASS;
 }
 
 static std::mutex g_liquidMutex;
@@ -618,6 +735,134 @@ static winrt::weak_ref<xaml::DependencyObject> g_overlayTaskFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayRootGrid;
 static winrt::weak_ref<xaml::DependencyObject> g_overlayTrayFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayTrayGrid;
+
+// Native Windows Composition pill layer for styles 0, 1, 3, and 5 (UI thread only).
+static winrt::weak_ref<controls::Panel> g_nativePillHost;
+static controls::Canvas g_nativePillCanvas{nullptr};
+static std::vector<controls::Border> g_nativePillBorders;
+static int g_nativePillStyle = -1;
+static bool g_nativePillDark = false;
+static bool g_liquidD3dActive = false;
+
+static void ClearNativePillOverlay() {
+    try {
+        if (g_nativePillCanvas) {
+            if (auto host = g_nativePillHost.get()) {
+                uint32_t idx = 0;
+                if (host.Children().IndexOf(g_nativePillCanvas, idx)) {
+                    host.Children().RemoveAt(idx);
+                }
+            }
+        }
+    } catch (...) {
+    }
+    g_nativePillBorders.clear();
+    g_nativePillCanvas = nullptr;
+    g_nativePillHost = {};
+    g_nativePillStyle = -1;
+}
+
+static controls::Panel EnsureNativePillHost(double winW, double winH) {
+    if (auto existing = g_nativePillHost.get()) {
+        if (g_nativePillCanvas) return existing;
+    }
+    xaml::DependencyObject cur = g_overlayTaskFrame.get();
+    if (!cur) cur = g_overlayRootGrid.get();
+    controls::Panel bestPanel{nullptr};
+    for (int depth = 0; cur && depth < 8; ++depth) {
+        try {
+            cur = media::VisualTreeHelper::GetParent(cur);
+            if (!cur) break;
+            if (auto panel = cur.try_as<controls::Panel>()) {
+                if (panel.ActualWidth() >= winW - 2.0 && panel.ActualHeight() >= winH - 2.0) {
+                    bestPanel = panel;
+                    break;
+                }
+            }
+        } catch (...) {
+            break;
+        }
+    }
+    if (!bestPanel) return nullptr;
+    try {
+        ClearNativePillOverlay();
+        controls::Canvas canvas;
+        canvas.IsHitTestVisible(false);
+        canvas.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        canvas.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        controls::Grid::SetRowSpan(canvas, 64);
+        controls::Grid::SetColumnSpan(canvas, 64);
+        bestPanel.Children().InsertAt(0, canvas);
+        g_nativePillHost = winrt::make_weak(bestPanel);
+        g_nativePillCanvas = canvas;
+        return bestPanel;
+    } catch (...) {
+        ClearNativePillOverlay();
+        return nullptr;
+    }
+}
+
+static void StyleNativePillBorder(controls::Border const& b, int style, bool dark) {
+    b.Background(MakeTaskbarPillBackground(b, style, GetNativeTaskbarBrush()));
+    b.BorderBrush(MakeTaskbarPillBorder(style));
+    b.BorderThickness(TaskbarPillBorderThickness(style));
+    if (style == STYLE_WIN11) {
+        b.RequestedTheme(dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light);
+    } else {
+        b.RequestedTheme(xaml::ElementTheme::Default);
+    }
+}
+
+static void SyncNativePillOverlay(
+    std::vector<LiquidPillRect> const& rects,
+    double scale,
+    double winW,
+    double winH,
+    GlassConfig const& cfg) {
+    auto host = EnsureNativePillHost(winW, winH);
+    if (!host || !g_nativePillCanvas) return;
+    try {
+        winrt::Windows::Foundation::Point basePt{0.0f, 0.0f};
+        try {
+            auto tx = host.TransformToVisual(nullptr);
+            basePt = tx.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+        } catch (...) {
+        }
+        bool dark = IsEffectiveDark(cfg, true);
+        bool restyle = (g_nativePillStyle != cfg.style || g_nativePillDark != dark);
+        while (g_nativePillBorders.size() < rects.size()) {
+            controls::Border b;
+            b.IsHitTestVisible(false);
+            b.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
+            g_nativePillCanvas.Children().Append(b);
+            StyleNativePillBorder(b, cfg.style, dark);
+            g_nativePillBorders.push_back(b);
+        }
+        if (restyle) {
+            for (auto const& b : g_nativePillBorders) {
+                StyleNativePillBorder(b, cfg.style, dark);
+            }
+            g_nativePillStyle = cfg.style;
+            g_nativePillDark = dark;
+        }
+        for (size_t i = 0; i < g_nativePillBorders.size(); ++i) {
+            auto const& b = g_nativePillBorders[i];
+            if (i < rects.size()) {
+                auto const& r = rects[i];
+                double rad = r.r / scale;
+                b.Visibility(xaml::Visibility::Visible);
+                controls::Canvas::SetLeft(b, r.x / scale - basePt.X);
+                controls::Canvas::SetTop(b, r.y / scale - basePt.Y);
+                b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
+                b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
+                b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
+            } else {
+                b.Visibility(xaml::Visibility::Collapsed);
+            }
+        }
+    } catch (...) {
+    }
+}
 // Clips that cut the dock's and tray's hit area to the glass band: Windows' buttons run the bar's full height, so
 // the screen edge under the glass still reached an icon (tooltip, click).
 struct GlassHitClip {
@@ -1139,14 +1384,16 @@ static void PublishLiquidPills() {
         }
     }
     if (cfg.stop || !UsesOverlayPills(cfg.style)) {
+        ClearNativePillOverlay();
         bool needClear = false;
         {
             std::lock_guard<std::mutex> lock(g_liquidMutex);
-            needClear = !g_liquidLast.empty() || g_liquidDdaExcluded;
+            needClear = !g_liquidLast.empty() || g_liquidDdaExcluded || g_liquidD3dActive;
             g_liquidLast.clear();
             g_liquidPublishedParams = false;
         }
         if (needClear) {
+            g_liquidD3dActive = false;
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
@@ -1390,8 +1637,19 @@ static void PublishLiquidPills() {
         g_liquidLastButtons = buttons;
         g_liquidPublishedParams = true;
     }
-    SetTaskbarDdaExcluded(!rects.empty());
-    WriteLiquidShared(rects, buttons);
+    if (UsesNativeGlassPills(cfg.style)) {
+        if (g_liquidD3dActive || g_liquidDdaExcluded) {
+            g_liquidD3dActive = false;
+            SetTaskbarDdaExcluded(false);
+            WriteLiquidShared({});
+        }
+        SyncNativePillOverlay(rects, scale, winW, winH, cfg);
+    } else {
+        ClearNativePillOverlay();
+        g_liquidD3dActive = !rects.empty();
+        SetTaskbarDdaExcluded(!rects.empty());
+        WriteLiquidShared(rects, buttons);
+    }
 }
 
 // Re-reads the veil and blur, so a slider drag reaches the shader without rebuilding the pills.
@@ -1455,6 +1713,7 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
         }
     }
     if (!shutdownEngine) return;
+    ClearNativePillOverlay();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
         g_liquidRenderFrames = 0;
@@ -1468,6 +1727,7 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
     } catch (...) {
     }
     g_liquidTimer = nullptr;
+    g_liquidD3dActive = false;
     SetTaskbarDdaExcluded(false);
     WriteLiquidShared({});
     CloseLiquidView();
@@ -2433,6 +2693,11 @@ private:
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
+            if (name == L"BackgroundFill") {
+                if (auto sh = obj.try_as<shapes::Shape>()) {
+                    g_nativeBackgroundFill = winrt::make_weak(sh);
+                }
+            }
             SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
             return;
         }
@@ -2901,7 +3166,14 @@ private:
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
             g_glassHitClips.clear();
-            bool keepLiquid = !forExit && UsesOverlayPills(ReadGlassConfig().style);
+            int curStyle = ReadGlassConfig().style;
+            bool keepLiquid = !forExit && UsesOverlayPills(curStyle);
+            if (forExit) {
+                g_nativeBackgroundFill = {};
+            }
+            if (forExit || !UsesNativeGlassPills(curStyle)) {
+                ClearNativePillOverlay();
+            }
             ClearLiquidPills(!keepLiquid);
             translations.swap(m_savedTranslations);
             underlays.swap(m_underlays);

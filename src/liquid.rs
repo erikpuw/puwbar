@@ -818,13 +818,9 @@ unsafe fn pump() {
 
 unsafe fn run(bridge: Bridge) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    // Pre-warm the D3D11 overlay while the main thread attaches the tap to Explorer.
-    let mut overlay: Option<Overlay> = Overlay::new().ok();
-    let mut broken_until: Option<Instant> = if overlay.is_none() {
-        Some(Instant::now() + Duration::from_secs(5))
-    } else {
-        None
-    };
+    // Lazily initialize D3D11 only when Liquid Glass actually publishes pills.
+    let mut overlay: Option<Overlay> = None;
+    let mut broken_until: Option<Instant> = None;
     let mut drawn: Option<DrawnState> = None;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
@@ -867,6 +863,10 @@ unsafe fn run(bridge: Bridge) {
             if let Some(o) = overlay.as_mut() {
                 o.hide();
             }
+            if last_shared.is_none_or(|s| s.count == 0) && overlay.is_some() {
+                overlay = None;
+                crate::tap::trim_memory();
+            }
             drawn = None;
             let _ = WaitForSingleObject(bridge.changed, 250);
             continue;
@@ -885,7 +885,7 @@ unsafe fn run(bridge: Bridge) {
 
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
-        let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && matches!(shared.style, 0 | 1 | 3 | 6);
+        let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && shared.style == 6;
         let target_tint = shared.tint.clamp(0.0, 1.0);
         let target_blur = shared.blur.clamp(0.0, 30.0);
         if !has_smooth || !interactive_on {

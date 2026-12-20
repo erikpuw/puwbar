@@ -957,7 +957,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool,
     let group = (CX, 284.0, CW, 184.0);
     p.fill(group, 14.0, CARD);
     p.stroke(group, 14.0, LINE, 1.0);
-    let interactive_enabled = matches!(style, 0 | 1 | 3 | 6);
+    let interactive_enabled = style == 6;
     let rows = [
         (p.t("Khởi động cùng Windows", "Start with Windows"), Act::Autostart, autostart, true),
         (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0, true),
@@ -1091,7 +1091,7 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
     let tr = (CX, 766.0, CW, 144.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
-    let interactive_enabled = matches!(style, 0 | 1 | 3 | 6);
+    let interactive_enabled = style == 6;
     let tray_rows = [
         (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0, true),
         (p.t("Chia từng ô System Tray", "Split System Tray into pills"), Act::TrayLayout(2), tray_layout & 2 != 0, true),
