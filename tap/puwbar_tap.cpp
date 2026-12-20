@@ -594,18 +594,6 @@ static bool UsesOverlayPills(int style) {
         || style == STYLE_LIQUID_GLASS;
 }
 
-// Set by puwbar.exe once its overlay has presented the first glass frame under the taskbar.
-static bool LiquidOverlayReady() {
-    HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\PuwBar.LiquidReady");
-    if (!ev) return false;
-    bool ready = WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
-    CloseHandle(ev);
-    return ready;
-}
-
-// Longest the native taskbar background waits for the overlay before it is hidden anyway.
-static constexpr ULONGLONG kNativeBackgroundWaitMs = 2000;
-
 static bool AllowsInteractiveGlass(int style) {
     return style == STYLE_FROSTED_GLASS || style == STYLE_CRYSTAL_CLEAR
         || style == STYLE_FLAT_FROSTED || style == STYLE_LIQUID_GLASS;
@@ -1847,61 +1835,6 @@ private:
         }
     }
 
-    // Collapses a native taskbar background part. With an overlay style it stays visible until the PuwBar overlay
-    // has drawn its first glass frame (or kNativeBackgroundWaitMs passes), so the icons never sit on a bare bar.
-    void HideNativeTaskbarBackground(xaml::DependencyObject const& obj) {
-        if (!UsesOverlayPills(ReadGlassConfig().style) || LiquidOverlayReady()) {
-            SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
-            return;
-        }
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            for (auto const& w : m_pendingNativeBackground) {
-                if (w.get() == obj) return;
-            }
-            m_pendingNativeBackground.push_back(winrt::make_weak(obj));
-        }
-        if (m_nativeBackgroundTimer) return;
-        try {
-            m_nativeBackgroundSince = GetTickCount64();
-            m_nativeBackgroundTimer = xaml::DispatcherTimer{};
-            m_nativeBackgroundTimer.Interval(std::chrono::milliseconds{8});
-            m_nativeBackgroundTick = m_nativeBackgroundTimer.Tick([this](winrt::Windows::Foundation::IInspectable const&, winrt::Windows::Foundation::IInspectable const&) {
-                if (LiquidOverlayReady() || GetTickCount64() - m_nativeBackgroundSince >= kNativeBackgroundWaitMs) {
-                    FlushNativeTaskbarBackground();
-                }
-            });
-            m_nativeBackgroundTimer.Start();
-        } catch (...) {
-            m_nativeBackgroundTimer = nullptr;
-            FlushNativeTaskbarBackground();
-        }
-    }
-
-    void StopNativeBackgroundTimer() {
-        if (!m_nativeBackgroundTimer) return;
-        try {
-            m_nativeBackgroundTimer.Stop();
-            m_nativeBackgroundTimer.Tick(m_nativeBackgroundTick);
-        } catch (...) {}
-        m_nativeBackgroundTimer = nullptr;
-    }
-
-    void FlushNativeTaskbarBackground() {
-        StopNativeBackgroundTimer();
-        std::vector<winrt::weak_ref<xaml::DependencyObject>> pending;
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            pending.swap(m_pendingNativeBackground);
-        }
-        if (m_restoring.load() || ReadGlassConfig().stop) return;
-        for (auto const& w : pending) {
-            if (auto o = w.get()) {
-                SaveAndSet(o, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
-            }
-        }
-    }
-
     // Records the original Explorer value at most once per (object, property), regardless of orientation.
     // Checking across all orientations prevents a later edge switch from mistaking PuwBar's own previous
     // override (e.g. horizontal Margin(250,0,250,0)) for an Explorer original; properties first touched after
@@ -2500,7 +2433,7 @@ private:
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
-            HideNativeTaskbarBackground(obj);
+            SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
             return;
         }
 
@@ -2944,7 +2877,6 @@ private:
 
     void RestoreAllOnUiThread(bool forExit = true) {
         m_restoring.store(true);
-        StopNativeBackgroundTimer();
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<SavedSizeCallback> layoutCallbacks;
@@ -2968,7 +2900,6 @@ private:
             m_trayFrame = {};
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
-            m_pendingNativeBackground.clear();
             g_glassHitClips.clear();
             bool keepLiquid = !forExit && UsesOverlayPills(ReadGlassConfig().style);
             ClearLiquidPills(!keepLiquid);
@@ -3794,10 +3725,6 @@ private:
     winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
     winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
     winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
-    std::vector<winrt::weak_ref<xaml::DependencyObject>> m_pendingNativeBackground;
-    xaml::DispatcherTimer m_nativeBackgroundTimer{nullptr};
-    winrt::event_token m_nativeBackgroundTick{};
-    ULONGLONG m_nativeBackgroundSince = 0;
     std::atomic<bool> m_stopWatcher{false};
     std::atomic<bool> m_restoring{false};
     bool m_splitNeedsRebuild = false;  // split tray was styled before its groups were ready
