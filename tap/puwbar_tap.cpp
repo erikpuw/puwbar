@@ -758,7 +758,7 @@ static void AttachPillImplicitAnimation(controls::Border const& b, bool enable) 
         auto compositor = visual.Compositor();
         if (!compositor) return;
         auto easing = compositor.CreateCubicBezierEasingFunction(num::float2{0.1f, 0.9f}, num::float2{0.2f, 1.0f});
-        auto dur = std::chrono::milliseconds{220};
+        auto dur = std::chrono::milliseconds{160};
 
         auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
         offsetAnim.Target(L"Offset");
@@ -932,7 +932,7 @@ static double g_appsHoldX0 = 0.0, g_appsHoldY0 = 0.0, g_appsHoldX1 = 0.0, g_apps
 static ULONGLONG g_appsShrinkSince = 0;
 static uint32_t g_appsHoldTrayLayout = 0xFFFFu;
 static bool g_appsHoldVertical = false;
-static constexpr ULONGLONG kAppsShrinkHoldMs = 260;
+static constexpr ULONGLONG kAppsShrinkHoldMs = 180;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static bool g_liquidBatching = false;
@@ -1555,11 +1555,11 @@ static void PublishLiquidPills() {
                         ULONGLONG now = GetTickCount64();
                         if (g_appsShrinkSince == 0) g_appsShrinkSince = now;
                         if (now - g_appsShrinkSince < kAppsShrinkHoldMs) {
-                            appsX0 = (std::min)(appsX0, g_appsHoldX0);
-                            appsY0 = (std::min)(appsY0, g_appsHoldY0);
-                            appsX1 = (std::max)(appsX1, g_appsHoldX1);
-                            appsY1 = (std::max)(appsY1, g_appsHoldY1);
-                            ScheduleLiquidPublish(20);
+                            appsX0 = g_appsHoldX0;
+                            appsY0 = g_appsHoldY0;
+                            appsX1 = g_appsHoldX1;
+                            appsY1 = g_appsHoldY1;
+                            ScheduleLiquidPublish(14);
                         } else {
                             g_appsHoldX0 = appsX0;
                             g_appsHoldY0 = appsY0;
