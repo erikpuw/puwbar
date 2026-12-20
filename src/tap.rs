@@ -399,8 +399,6 @@ pub(crate) struct Prefs {
     pub taskbar_blur: u32,
     pub popup_blur: u32,
     pub tray_layout: u32,
-    /// Screen edge the taskbar sits on: 0 left, 1 top, 2 right, 3 bottom (ABE_*, as Windows' TaskbarLocation).
-    pub taskbar_edge: u32,
     pub interactive_glass: bool,
     pub autostart: bool,
     pub english: bool,
@@ -429,7 +427,6 @@ pub(crate) fn prefs() -> Prefs {
             taskbar_blur: read_taskbar_blur(),
             popup_blur: read_popup_blur(),
             tray_layout: read_tray_layout(),
-            taskbar_edge: taskbar_edge(),
             interactive_glass: read_interactive_glass(),
             autostart: is_autostart_enabled(),
             english: read_lang() == Lang::En,
@@ -497,42 +494,6 @@ pub(crate) fn apply_tray_layout(layout: u32) {
     unsafe {
         save_tray_layout(layout);
         signal_reload();
-    }
-}
-
-/// The edge the taskbar is on now, read from the shell rather than the registry (Explorer keeps its own copy).
-fn taskbar_edge() -> u32 {
-    unsafe {
-        let mut data: APPBARDATA = std::mem::zeroed();
-        data.cbSize = size_of::<APPBARDATA>() as u32;
-        data.hWnd = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) == 0 {
-            return ABE_BOTTOM;
-        }
-        data.uEdge.min(ABE_BOTTOM)
-    }
-}
-
-/// Moves the taskbar to `edge` (0 left, 1 top, 2 right, 3 bottom) the way Settings > Taskbar does: it saves
-/// TaskbarLocation, then tells the taskbar with its private message 0x5CA (wParam 6 = location), so it moves at once.
-pub(crate) fn apply_taskbar_edge(edge: u32) {
-    const TRAY_SET_SETTING: u32 = 0x5CA;
-    const TRAY_SETTING_LOCATION: usize = 6;
-    let edge = edge.min(ABE_BOTTOM);
-    unsafe {
-        let val = edge;
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced").as_ptr(),
-            wide("TaskbarLocation").as_ptr(),
-            REG_DWORD,
-            &val as *const u32 as *const _,
-            4,
-        );
-        let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-        if !tray.is_null() {
-            SendMessageW(tray, TRAY_SET_SETTING, TRAY_SETTING_LOCATION, edge as isize);
-        }
     }
 }
 
