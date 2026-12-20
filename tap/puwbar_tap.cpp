@@ -1801,6 +1801,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
             if (lastEnd > 0.0) trayGlassEnd = lastEnd - 1.0;
         }
         bool changed = false;
+        // Shifts land on whole device pixels: a fractional one draws the icons and text between pixels, blurred.
+        auto snap = [scale](double v) { return std::round(v * scale) / scale; };
         if (!vertical) {
             double appsW = static_cast<double>(appsRect.Width);
             double baseAppsX = static_cast<double>(appsRect.X);
@@ -1810,8 +1812,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
             double targetAppsLeft = startAligned
                 ? 8.0
                 : std::clamp((winW - glassW) * 0.5 + 4.0, 8.0, maxLeft);
-            double wantTaskX = targetAppsLeft - baseAppsX;
-            double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
+            double wantTaskX = snap(targetAppsLeft - baseAppsX);
+            double wantTrayX = snap((targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0)));
             // The frames slide to their new places: with the apps' own slide while Windows slides the icons (and wait
             // until it starts them), else over kDockSlideMs (merging, splitting, a tray that changed width).
             double delayMs = 0.0, durMs = kDockSlideMs;
@@ -1830,8 +1832,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
             double targetAppsTop = startAligned
                 ? 4.0
                 : std::floor(std::clamp((winH - glassH) * 0.5 + 4.0, 4.0, maxTop));
-            double wantTaskY = targetAppsTop - baseAppsY;
-            double wantTrayY = (targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0));
+            double wantTaskY = snap(targetAppsTop - baseAppsY);
+            double wantTrayY = snap((targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0)));
             changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY);
             changed |= ApplyShiftIfChanged(trUi, true, wantTrayY);
         }
