@@ -49,6 +49,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const MAX_PILLS: usize = 16;
 /// Largest per-frame move of a pill edge (px) that counts as the tap following a slide rather than a jump.
 const PILL_TRACK_STEP: f32 = 8.0;
+/// How long the pill targets may stand still before a motion counts as over.
+const PILL_TRACK_PAUSE: Duration = Duration::from_millis(60);
 const MAX_BUTTONS: usize = 48;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
@@ -841,6 +843,8 @@ unsafe fn run(bridge: Bridge) {
     let mut smooth_pill_count = 0usize;
     let mut smooth_pill_rc = RECT::default();
     let mut last_pill_target = [PillRect::default(); MAX_PILLS];
+    let mut last_pill_step = [PillRect::default(); MAX_PILLS];
+    let mut pills_moved_at = Instant::now();
     let mut last_active = Instant::now();
     let mut trimmed = false;
     loop {
@@ -893,24 +897,41 @@ unsafe fn run(bridge: Bridge) {
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
         let mut pills_settling = false;
+        if pills != &last_pill_target[..count] {
+            pills_moved_at = now;
+        } else if now.duration_since(pills_moved_at) > PILL_TRACK_PAUSE {
+            last_pill_step = [PillRect::default(); MAX_PILLS];
+        }
         if smooth_pill_count != count || smooth_pill_rc != rc {
             smooth_pills[..count].copy_from_slice(pills);
             smooth_pill_count = count;
+            last_pill_step = [PillRect::default(); MAX_PILLS];
             smooth_pill_rc = rc;
         } else {
             let pk = 1.0 - (-dt * 14.0).exp();
-            for ((cur, dst), prev) in smooth_pills[..count].iter_mut().zip(pills.iter()).zip(last_pill_target.iter()) {
-                for (c, t, p) in [
-                    (&mut cur.x, dst.x, prev.x),
-                    (&mut cur.y, dst.y, prev.y),
-                    (&mut cur.w, dst.w, prev.w),
-                    (&mut cur.h, dst.h, prev.h),
-                    (&mut cur.r, dst.r, prev.r),
+            for (((cur, dst), prev), step) in smooth_pills[..count]
+                .iter_mut()
+                .zip(pills.iter())
+                .zip(last_pill_target.iter())
+                .zip(last_pill_step.iter_mut())
+            {
+                for (c, t, p, last) in [
+                    (&mut cur.x, dst.x, prev.x, &mut step.x),
+                    (&mut cur.y, dst.y, prev.y, &mut step.y),
+                    (&mut cur.w, dst.w, prev.w, &mut step.w),
+                    (&mut cur.h, dst.h, prev.h, &mut step.h),
+                    (&mut cur.r, dst.r, prev.r, &mut step.r),
                 ] {
                     let diff = t - *c;
-                    // While the tap walks the target in small steps (it follows Windows' icon slides frame by frame),
-                    // an edge that has caught up keeps up exactly; only real jumps are eased.
-                    let tracking = (t - p).abs() <= PILL_TRACK_STEP && (*c - p).abs() <= 1.0;
+                    // While the tap walks the target frame by frame (Windows' icon slides, the dock sliding), an edge
+                    // that has caught up keeps up exactly: a motion starts with a small step and is followed while
+                    // it keeps its direction, however fast it gets. A jump from rest is eased.
+                    let moved = t - p;
+                    let tracking = (*c - p).abs() <= 1.0
+                        && (moved.abs() <= PILL_TRACK_STEP || (*last != 0.0 && moved.signum() == last.signum()));
+                    if moved != 0.0 {
+                        *last = if tracking { moved } else { 0.0 };
+                    }
                     if diff.abs() <= 0.35 || tracking {
                         *c = t;
                     } else {

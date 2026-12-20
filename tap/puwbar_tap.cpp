@@ -1021,23 +1021,37 @@ static void ScheduleLiquidPublish(int frames = 2) {
     }
 }
 
-// The merged dock slides the tray with Windows' icon slides instead of jumping (see SlideRenderShift).
+// The merged dock slides its frames instead of jumping them (see SlideRenderShift); the glass publishes every frame
+// until g_shiftSlideUntil.
 struct ShiftSlide {
     winrt::weak_ref<xaml::UIElement> el;
     media::Animation::Storyboard sb{nullptr};
     double target = 0.0;
     ULONGLONG until = 0;
 };
-static ShiftSlide g_shiftSlide;
+static std::vector<ShiftSlide> g_shiftSlides;
+static ULONGLONG g_shiftSlideUntil = 0;
+
+static ShiftSlide* FindShiftSlide(xaml::UIElement const& el) {
+    ULONGLONG now = GetTickCount64();
+    for (auto& e : g_shiftSlides) {
+        if (auto cur = e.el.get(); cur && cur == el && now < e.until) return &e;
+    }
+    return nullptr;
+}
 
 static void StopShiftSlide(xaml::UIElement const& el) {
-    if (!g_shiftSlide.sb) return;
-    if (auto cur = g_shiftSlide.el.get(); el && cur && cur != el) return;
-    try {
-        g_shiftSlide.sb.Stop();
-    } catch (...) {
-    }
-    g_shiftSlide = ShiftSlide{};
+    g_shiftSlides.erase(std::remove_if(g_shiftSlides.begin(), g_shiftSlides.end(),
+                                       [&](ShiftSlide const& e) {
+                                           auto cur = e.el.get();
+                                           if (cur && cur != el) return false;
+                                           try {
+                                               e.sb.Stop();
+                                           } catch (...) {
+                                           }
+                                           return true;
+                                       }),
+                        g_shiftSlides.end());
 }
 
 static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearProperty = false) {
@@ -1527,7 +1541,10 @@ static void SlideRenderShift(xaml::UIElement const& el, double want, double dela
     anim::Storyboard::SetTargetProperty(a, L"X");
     sb.Children().Append(a);
     sb.Begin();
-    g_shiftSlide = ShiftSlide{winrt::make_weak(el), sb, want, GetTickCount64() + static_cast<ULONGLONG>(delayMs + durMs)};
+    ULONGLONG until = GetTickCount64() + static_cast<ULONGLONG>(delayMs + durMs);
+    g_shiftSlides.push_back(ShiftSlide{winrt::make_weak(el), sb, want, until});
+    g_shiftSlideUntil = (std::max)(g_shiftSlideUntil, until);
+    ScheduleLiquidPublish();
 }
 
 // With delayMs >= 0 a horizontal change slides (SlideRenderShift) instead of jumping.
@@ -1535,9 +1552,9 @@ static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double
                                 double durMs = 0.0) {
     if (!el) return false;
     try {
-        bool sliding = g_shiftSlide.sb && g_shiftSlide.el.get() == el && GetTickCount64() < g_shiftSlide.until;
-        if (sliding && !vertical) {
-            if (std::abs(g_shiftSlide.target - want) <= 0.5) return false;
+        ShiftSlide* running = FindShiftSlide(el);
+        if (running && !vertical) {
+            if (std::abs(running->target - want) <= 0.5) return false;
         } else if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
             double cur = vertical ? tt.Y() : tt.X();
             double other = vertical ? tt.X() : tt.Y();
@@ -1576,10 +1593,12 @@ static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
 
 // Windows' wait and slide time for the apps' current slide, from the first app (else the last) that is moving.
 // False while Windows has laid the icons out but not yet started their slides, so the timing is not known yet.
+static constexpr double kDockSlideMs = 333.0; // Windows' icon slide
+
 static bool AppsSlideTiming(xaml::UIElement const& first, xaml::UIElement const& last, double& delayMs, double& durMs) {
     ULONGLONG now = GetTickCount64();
     delayMs = 0.0;
-    durMs = 333.0;
+    durMs = kDockSlideMs;
     for (auto const& el : {first, last}) {
         SlideHold* h = el ? FindSlideHold(el) : nullptr;
         if (!h) continue;
@@ -1611,6 +1630,13 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
     bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
     bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
     if (!merged) {
+        TaskbarEdge e = GetTaskbarEdge();
+        if (e != TaskbarEdge::Left && e != TaskbarEdge::Right) {
+            // Back to Windows' own places, sliding like the merge did.
+            bool c1 = ApplyShiftIfChanged(taskFrame.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
+            bool c2 = ApplyShiftIfChanged(trayFrame.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
+            return c1 || c2;
+        }
         bool c1 = ZeroShiftIfNonZero(taskFrame);
         bool c2 = ZeroShiftIfNonZero(trayFrame);
         return c1 || c2;
@@ -1696,12 +1722,15 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 : std::clamp((winW - glassW) * 0.5 + 4.0, 8.0, maxLeft);
             double wantTaskX = targetAppsLeft - baseAppsX;
             double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
-            changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX);
-            // While the apps slide the tray slides with them; until Windows starts their slides it stays put.
-            double delayMs = -1.0, durMs = 0.0;
+            // The frames slide to their new places: with the apps' own slide while Windows slides the icons (and wait
+            // until it starts them), else over kDockSlideMs (merging, splitting, a tray that changed width).
+            double delayMs = 0.0, durMs = kDockSlideMs;
             bool timed = true;
             if (slide.valid && slide.active) timed = AppsSlideTiming(firstApp, lastApp, delayMs, durMs);
-            if (timed) changed |= ApplyShiftIfChanged(trUi, false, wantTrayX, delayMs, durMs);
+            if (timed) {
+                changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX, delayMs, durMs);
+                changed |= ApplyShiftIfChanged(trUi, false, wantTrayX, delayMs, durMs);
+            }
         } else {
             double appsH = static_cast<double>(appsRect.Height);
             double baseAppsY = static_cast<double>(appsRect.Y);
@@ -2016,11 +2045,10 @@ static void PublishLiquidPills() {
     }
 
     {
-        // Keep publishing every frame while a Windows icon slide is waiting or running (see SlideHold).
+        // Keep publishing every frame while a Windows icon slide (see SlideHold) or a dock slide is waiting or running.
         ULONGLONG nowMs = GetTickCount64();
-        if (nowMs < g_slideActiveUntil) {
-            ScheduleLiquidPublish(static_cast<int>((g_slideActiveUntil - nowMs) / 16) + 2);
-        }
+        ULONGLONG until = (std::max)(g_slideActiveUntil, g_shiftSlideUntil);
+        if (nowMs < until) ScheduleLiquidPublish(static_cast<int>((until - nowMs) / 16) + 2);
     }
 
     double mergedGap = vertical
@@ -3630,7 +3658,13 @@ private:
             if (!frameObj) continue;
             try {
                 RunOnObjectThread(frameObj, [frameObj, forExit]() {
-                    ZeroRenderShift(frameObj, forExit);
+                    // A reload (merge or split switched) slides the frames back; leaving puts them back at once.
+                    TaskbarEdge e = GetTaskbarEdge();
+                    if (!forExit && e != TaskbarEdge::Left && e != TaskbarEdge::Right) {
+                        ApplyShiftIfChanged(frameObj.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
+                    } else {
+                        ZeroRenderShift(frameObj, forExit);
+                    }
                 });
             } catch (...) {}
         }
