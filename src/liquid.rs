@@ -1216,8 +1216,9 @@ unsafe fn run(bridge: Bridge) {
             if in_bar {
                 let cx = (pt.x - rc.left) as f32;
                 let cy = (pt.y - rc.top) as f32;
-                // The rim light follows the cursor only over the glass itself, not the bar's edges or gaps.
-                if pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h) {
+                // The rim light and hover follow the cursor only over the glass itself, not the bar's edges or gaps.
+                let over_glass = pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h);
+                if over_glass {
                     target_ca = 1.0;
                 }
                 if cursor_alpha < 0.02 {
@@ -1228,7 +1229,7 @@ unsafe fn run(bridge: Bridge) {
                     smooth_cursor[1] += (cy - smooth_cursor[1]) * ck;
                 }
                 if let Some(&[bx, by, bw, bh]) = buttons.iter().find(|b| {
-                    cx >= b[0] - 1.0 && cx <= b[0] + b[2] + 1.0 && cy >= b[1] - 1.0 && cy <= b[1] + b[3] + 1.0
+                    over_glass && cx >= b[0] - 1.0 && cx <= b[0] + b[2] + 1.0 && cy >= b[1] - 1.0 && cy <= b[1] + b[3] + 1.0
                 }) {
                     let bcx = bx + bw * 0.5;
                     let bcy = by + bh * 0.5;
