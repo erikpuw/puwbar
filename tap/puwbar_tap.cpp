@@ -24,6 +24,7 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include <algorithm>
@@ -1020,9 +1021,29 @@ static void ScheduleLiquidPublish(int frames = 2) {
     }
 }
 
+// The merged dock slides the tray with Windows' icon slides instead of jumping (see SlideRenderShift).
+struct ShiftSlide {
+    winrt::weak_ref<xaml::UIElement> el;
+    media::Animation::Storyboard sb{nullptr};
+    double target = 0.0;
+    ULONGLONG until = 0;
+};
+static ShiftSlide g_shiftSlide;
+
+static void StopShiftSlide(xaml::UIElement const& el) {
+    if (!g_shiftSlide.sb) return;
+    if (auto cur = g_shiftSlide.el.get(); el && cur && cur != el) return;
+    try {
+        g_shiftSlide.sb.Stop();
+    } catch (...) {
+    }
+    g_shiftSlide = ShiftSlide{};
+}
+
 static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearProperty = false) {
     if (!obj) return;
     try {
+        StopShiftSlide(obj.try_as<xaml::UIElement>());
         if (!clearProperty) {
             if (auto el = obj.try_as<xaml::UIElement>()) {
                 if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
@@ -1279,6 +1300,9 @@ struct SlideExtents {
     bool active = false;
     float finalMin = 0.0f, finalMax = 0.0f;
     float restMin = 0.0f, restMax = 0.0f;
+    // The final extents without an icon that sits on top of another: the one Windows is still taking away after its
+    // app closed, before it parks it off-screen.
+    float slotMin = 0.0f, slotMax = 0.0f;
 };
 static bool g_slideRestValid = false;
 static float g_slideRestMin = 0.0f, g_slideRestMax = 0.0f;
@@ -1319,8 +1343,7 @@ static bool MeasureAppsBounds(
     float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
     ULONGLONG now = GetTickCount64();
     bool trackSlides = slide && winW >= winH;
-    bool haveFinal = false;
-    float finalMin = 0.0f, finalMax = 0.0f;
+    std::vector<std::pair<float, float>> finalSpans;
     if (slide) *slide = SlideExtents{};
     if (trackSlides) {
         g_slideHolds.erase(std::remove_if(g_slideHolds.begin(), g_slideHolds.end(),
@@ -1353,16 +1376,8 @@ static bool MeasureAppsBounds(
             if (trackSlides && !isExtra) {
                 held = SlideHoldDelta(fe, now, toFinal);
                 float fx = b.X + toFinal;
-                if (fx < -40.0f || fx > static_cast<float>(winW + 40.0)) {
-                    // A recycled icon parked off-screen: it is not part of where the apps end up.
-                } else if (!haveFinal) {
-                    finalMin = fx;
-                    finalMax = fx + b.Width;
-                    haveFinal = true;
-                } else {
-                    finalMin = (std::min)(finalMin, fx);
-                    finalMax = (std::max)(finalMax, fx + b.Width);
-                }
+                // A recycled icon parked off-screen is not part of where the apps end up.
+                if (fx >= -40.0f && fx <= static_cast<float>(winW + 40.0)) finalSpans.push_back({fx, fx + b.Width});
                 if (holdWaitingSlides) b.X += held;
             }
             if (b.X < -40.0f || b.Y < -40.0f || b.X > static_cast<float>(winW + 40.0) || b.Y > static_cast<float>(winH + 40.0)) {
@@ -1397,21 +1412,45 @@ static bool MeasureAppsBounds(
         }
     } catch (...) {
     }
-    if (trackSlides && haveApps && haveFinal) {
+    if (trackSlides && haveApps && !finalSpans.empty()) {
+        float finalMin = finalSpans[0].first, finalMax = finalSpans[0].second;
+        for (auto const& e : finalSpans) {
+            finalMin = (std::min)(finalMin, e.first);
+            finalMax = (std::max)(finalMax, e.second);
+        }
         // Windows' slides are not monotonic (on close the icons gather in, then the bar recentres outwards), so
         // each pill edge only moves from where it was towards where it ends up and never comes in past that.
         slide->valid = true;
         slide->active = now < g_slideActiveUntil;
         slide->finalMin = finalMin;
         slide->finalMax = finalMax;
-        if (!slide->active || !g_slideRestValid) {
+        slide->slotMin = finalMax;
+        slide->slotMax = finalMin;
+        for (auto const& e : finalSpans) {
+            bool stackedLeft = false, stackedRight = false;
+            float quarter = (e.second - e.first) * 0.25f;
+            for (auto const& f : finalSpans) {
+                if (&f == &e) continue;
+                if (e.first > f.first + 0.5f && e.first < f.second - quarter) stackedRight = true;
+                if (e.second < f.second - 0.5f && e.second > f.first + quarter) stackedLeft = true;
+            }
+            if (!stackedLeft) slide->slotMin = (std::min)(slide->slotMin, e.first);
+            if (!stackedRight) slide->slotMax = (std::max)(slide->slotMax, e.second);
+        }
+        if (slide->slotMax <= slide->slotMin) {
+            slide->slotMin = finalMin;
+            slide->slotMax = finalMax;
+        }
+        if (relativeTo) {
+            // Rest extents are kept in root coordinates only.
+        } else if (!slide->active || !g_slideRestValid) {
             g_slideRestMin = slide->active ? finalMin : minX;
             g_slideRestMax = slide->active ? finalMax : maxX;
             g_slideRestValid = true;
         }
         slide->restMin = g_slideRestMin;
         slide->restMax = g_slideRestMax;
-        if (holdWaitingSlides && slide->active) {
+        if (holdWaitingSlides && slide->active && !relativeTo) {
             minX = (std::min)(minX, (std::max)(g_slideRestMin, finalMin));
             maxX = (std::max)(maxX, (std::min)(g_slideRestMax, finalMax));
         }
@@ -1433,6 +1472,7 @@ static bool ZeroShiftIfNonZero(xaml::DependencyObject const& obj) {
     if (!obj) return false;
     try {
         if (auto el = obj.try_as<xaml::UIElement>()) {
+            StopShiftSlide(el);
             if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
                 if (std::abs(tt.X()) > 0.5 || std::abs(tt.Y()) > 0.5) {
                     tt.X(0.0);
@@ -1446,13 +1486,66 @@ static bool ZeroShiftIfNonZero(xaml::DependencyObject const& obj) {
     return false;
 }
 
-static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double want) {
+// Moves a horizontal shift to `want` with Windows' icon slide: holds for delayMs, then eases over durMs along the curve
+// fitted to the taskbar's own Offset slide.
+static void SlideRenderShift(xaml::UIElement const& el, double want, double delayMs, double durMs) {
+    namespace anim = media::Animation;
+    auto at = [](double v) {
+        return anim::KeyTimeHelper::FromTimeSpan(winrt::Windows::Foundation::TimeSpan{static_cast<int64_t>(v * 10000.0)});
+    };
+    auto tt = el.RenderTransform().try_as<media::TranslateTransform>();
+    if (!tt) {
+        tt = media::TranslateTransform{};
+        el.RenderTransform(tt);
+    }
+    double from = tt.X(); // the running slide's current value, if one runs
+    StopShiftSlide(el);
+    tt.Y(0.0);
+    tt.X(want); // where it rests once the slide ends (FillBehavior Stop falls back to it)
+    anim::DoubleAnimationUsingKeyFrames a;
+    anim::DiscreteDoubleKeyFrame k0;
+    k0.KeyTime(at(0.0));
+    k0.Value(from);
+    a.KeyFrames().Append(k0);
+    if (delayMs > 0.0) {
+        anim::DiscreteDoubleKeyFrame k1;
+        k1.KeyTime(at(delayMs));
+        k1.Value(from);
+        a.KeyFrames().Append(k1);
+    }
+    anim::SplineDoubleKeyFrame k2;
+    k2.KeyTime(at(delayMs + durMs));
+    k2.Value(want);
+    anim::KeySpline ks;
+    ks.ControlPoint1(winrt::Windows::Foundation::Point{0.55f, 0.0f});
+    ks.ControlPoint2(winrt::Windows::Foundation::Point{0.05f, 1.0f});
+    k2.KeySpline(ks);
+    a.KeyFrames().Append(k2);
+    a.FillBehavior(anim::FillBehavior::Stop);
+    anim::Storyboard sb;
+    anim::Storyboard::SetTarget(a, tt);
+    anim::Storyboard::SetTargetProperty(a, L"X");
+    sb.Children().Append(a);
+    sb.Begin();
+    g_shiftSlide = ShiftSlide{winrt::make_weak(el), sb, want, GetTickCount64() + static_cast<ULONGLONG>(delayMs + durMs)};
+}
+
+// With delayMs >= 0 a horizontal change slides (SlideRenderShift) instead of jumping.
+static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double want, double delayMs = -1.0,
+                                double durMs = 0.0) {
     if (!el) return false;
     try {
-        if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
+        bool sliding = g_shiftSlide.sb && g_shiftSlide.el.get() == el && GetTickCount64() < g_shiftSlide.until;
+        if (sliding && !vertical) {
+            if (std::abs(g_shiftSlide.target - want) <= 0.5) return false;
+        } else if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
             double cur = vertical ? tt.Y() : tt.X();
             double other = vertical ? tt.X() : tt.Y();
             if (std::abs(cur - want) <= 0.5 && std::abs(other) <= 0.5) return false;
+        }
+        if (!vertical && delayMs >= 0.0) {
+            SlideRenderShift(el, want, delayMs, durMs);
+            return true;
         }
         SetRenderShift(el, !vertical, 0.0, false);
         SetRenderShift(el, vertical, want, false);
@@ -1477,6 +1570,26 @@ static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
         auto size = root.Size();
         return std::abs(size.Width - winW) <= 4.0 && std::abs(size.Height - winH) <= 4.0;
     } catch (...) {
+    }
+    return true;
+}
+
+// Windows' wait and slide time for the apps' current slide, from the first app (else the last) that is moving.
+// False while Windows has laid the icons out but not yet started their slides, so the timing is not known yet.
+static bool AppsSlideTiming(xaml::UIElement const& first, xaml::UIElement const& last, double& delayMs, double& durMs) {
+    ULONGLONG now = GetTickCount64();
+    delayMs = 0.0;
+    durMs = 333.0;
+    for (auto const& el : {first, last}) {
+        SlideHold* h = el ? FindSlideHold(el) : nullptr;
+        if (!h) continue;
+        if (now < h->animEnd) {
+            ULONGLONG start = (std::max)(now, h->heldUntil);
+            delayMs = static_cast<double>(start - now);
+            durMs = static_cast<double>(h->animEnd - start);
+            return true;
+        }
+        if (h->pendingSince) return false;
     }
     return true;
 }
@@ -1522,7 +1635,17 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
 
         winrt::Windows::Foundation::Rect appsRect{};
         std::vector<winrt::Windows::Foundation::Rect> extraRects;
-        if (!MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, tfUi)) return false;
+        SlideExtents slide{};
+        xaml::UIElement firstApp{nullptr}, lastApp{nullptr};
+        if (!MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, tfUi, nullptr, &firstApp, &lastApp, false,
+                               &slide)) {
+            return false;
+        }
+        if (slide.valid) {
+            // Centre the dock on where the apps end up: their slides would otherwise drag it around frame by frame.
+            appsRect.X = slide.slotMin;
+            appsRect.Width = slide.slotMax - slide.slotMin;
+        }
         double trayW = trayGrid.ActualWidth();
         double trayH = trayGrid.ActualHeight();
         if (trayW <= 1.0 || trayH <= 1.0) return false;
@@ -1574,7 +1697,11 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
             double wantTaskX = targetAppsLeft - baseAppsX;
             double wantTrayX = (targetAppsLeft + appsW + joinGap) - (baseTrayX + (trayInsideTask ? wantTaskX : 0.0));
             changed |= ApplyShiftIfChanged(tfUi, false, wantTaskX);
-            changed |= ApplyShiftIfChanged(trUi, false, wantTrayX);
+            // While the apps slide the tray slides with them; until Windows starts their slides it stays put.
+            double delayMs = -1.0, durMs = 0.0;
+            bool timed = true;
+            if (slide.valid && slide.active) timed = AppsSlideTiming(firstApp, lastApp, delayMs, durMs);
+            if (timed) changed |= ApplyShiftIfChanged(trUi, false, wantTrayX, delayMs, durMs);
         } else {
             double appsH = static_cast<double>(appsRect.Height);
             double baseAppsY = static_cast<double>(appsRect.Y);
@@ -2104,6 +2231,7 @@ static xaml::Thickness LaunchButtonMargin() {
 // so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
 static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift, bool publish = true) {
     try {
+        StopShiftSlide(el);
         auto tt = el.RenderTransform().try_as<media::TranslateTransform>();
         if (!tt) {
             tt = media::TranslateTransform{};
