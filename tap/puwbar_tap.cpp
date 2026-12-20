@@ -766,21 +766,28 @@ static controls::Panel EnsureNativePillHost(double winW, double winH) {
     if (auto existing = g_nativePillHost.get()) {
         if (g_nativePillCanvas) return existing;
     }
-    xaml::DependencyObject cur = g_overlayTaskFrame.get();
-    if (!cur) cur = g_overlayRootGrid.get();
     controls::Panel bestPanel{nullptr};
-    for (int depth = 0; cur && depth < 8; ++depth) {
-        try {
-            cur = media::VisualTreeHelper::GetParent(cur);
-            if (!cur) break;
-            if (auto panel = cur.try_as<controls::Panel>()) {
-                if (panel.ActualWidth() >= winW - 2.0 && panel.ActualHeight() >= winH - 2.0) {
-                    bestPanel = panel;
-                    break;
+    if (auto root = g_overlayRootGrid.get()) {
+        if (auto panel = root.try_as<controls::Panel>()) {
+            bestPanel = panel;
+        }
+    }
+    if (!bestPanel) {
+        xaml::DependencyObject cur = g_overlayRootGrid.get();
+        if (!cur) cur = g_overlayTaskFrame.get();
+        for (int depth = 0; cur && depth < 8; ++depth) {
+            try {
+                cur = media::VisualTreeHelper::GetParent(cur);
+                if (!cur) break;
+                if (auto panel = cur.try_as<controls::Panel>()) {
+                    if (panel.ActualWidth() >= winW - 2.0 && panel.ActualHeight() >= winH - 2.0) {
+                        bestPanel = panel;
+                        break;
+                    }
                 }
+            } catch (...) {
+                break;
             }
-        } catch (...) {
-            break;
         }
     }
     if (!bestPanel) return nullptr;
@@ -788,6 +795,8 @@ static controls::Panel EnsureNativePillHost(double winW, double winH) {
         ClearNativePillOverlay();
         controls::Canvas canvas;
         canvas.IsHitTestVisible(false);
+        canvas.Width(winW);
+        canvas.Height(winH);
         canvas.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
         canvas.VerticalAlignment(xaml::VerticalAlignment::Stretch);
         controls::Grid::SetRowSpan(canvas, 64);
@@ -822,6 +831,8 @@ static void SyncNativePillOverlay(
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas) return;
     try {
+        g_nativePillCanvas.Width(winW);
+        g_nativePillCanvas.Height(winH);
         winrt::Windows::Foundation::Point basePt{0.0f, 0.0f};
         try {
             auto tx = host.TransformToVisual(nullptr);
