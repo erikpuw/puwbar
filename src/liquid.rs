@@ -1211,11 +1211,15 @@ unsafe fn run(bridge: Bridge) {
             let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
             let in_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
-            let target_ca = if in_bar { 1.0f32 } else { 0.0f32 };
+            let mut target_ca = 0.0f32;
             let mut target_ha = 0.0f32;
             if in_bar {
                 let cx = (pt.x - rc.left) as f32;
                 let cy = (pt.y - rc.top) as f32;
+                // The rim light follows the cursor only over the glass itself, not the bar's edges or gaps.
+                if pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h) {
+                    target_ca = 1.0;
+                }
                 if cursor_alpha < 0.02 {
                     smooth_cursor = [cx, cy];
                 } else {
