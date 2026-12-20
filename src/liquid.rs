@@ -36,7 +36,7 @@ use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToS
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
-use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE};
+use windows::Win32::System::Threading::{CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetForegroundWindow, GetWindow, GetWindowRect,
@@ -51,6 +51,9 @@ const MAX_PILLS: usize = 16;
 const MAX_BUTTONS: usize = 48;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
+/// Manual-reset, set once the overlay has presented its first glass frame; the tap keeps the native taskbar
+/// background visible until then.
+const READY_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidReady");
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
 const OPEN_SDDL: windows::core::PCWSTR = w!("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
 
@@ -413,10 +416,11 @@ fn fail() -> windows::core::Error {
     windows::core::Error::from(E_FAIL)
 }
 
-/// Shared memory and change event, created here so the tap can open them by name.
+/// Shared memory, change and ready events, created here so the tap can open them by name.
 pub struct Bridge {
     view: *const Shared,
     changed: HANDLE,
+    ready: HANDLE,
 }
 
 // The view and the event are process-wide kernel objects; the render thread only reads through the view.
@@ -435,9 +439,12 @@ impl Bridge {
             };
             let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Shared>());
             let changed = CreateEventW(Some(&sa), false, false, CHANGED_NAME);
+            let ready = CreateEventW(Some(&sa), true, false, READY_NAME);
             let _ = LocalFree(Some(HLOCAL(sd.0)));
-            let changed = changed.ok()?;
-            (!view.Value.is_null()).then_some(Bridge { view: view.Value as *const Shared, changed })
+            let (changed, ready) = (changed.ok()?, ready.ok()?);
+            // A stale event from an earlier run may still be open in the tap: start unsignalled.
+            let _ = ResetEvent(ready);
+            (!view.Value.is_null()).then_some(Bridge { view: view.Value as *const Shared, changed, ready })
         }
     }
 
@@ -601,6 +608,8 @@ struct Overlay {
     has_frame: bool,
     last_copy: Instant,
     reveal_start: Option<Instant>,
+    /// The first reveal after start shows the glass at once, so the tap can swap the native background for it.
+    revealed_once: bool,
 }
 
 impl Overlay {
@@ -741,6 +750,7 @@ impl Overlay {
             has_frame: false,
             last_copy: Instant::now(),
             reveal_start: None,
+            revealed_once: false,
         })
     }
 
@@ -886,7 +896,9 @@ impl Overlay {
         }
         self.last_copy = Instant::now();
         if !self.has_frame {
-            self.reveal_start = Some(Instant::now());
+            // The first glass after start appears at once; later reveals fade in.
+            self.reveal_start = if self.revealed_once { Some(Instant::now()) } else { None };
+            self.revealed_once = true;
         }
         self.has_frame = true;
         Capture::Updated
@@ -1061,6 +1073,7 @@ unsafe fn run(bridge: Bridge) {
     let mut overlay: Option<Overlay> = None;
     let mut broken_until: Option<Instant> = None;
     let mut drawn: Option<(Vec<PillRect>, RECT, u32, u32, u32, u32, bool)> = None;
+    let mut ready_sent = false;
     let mut last_shared: Option<Shared> = None;
     let mut hide_since: Option<Instant> = None;
     let mut last_tick = Instant::now();
@@ -1274,6 +1287,11 @@ unsafe fn run(bridge: Bridge) {
                 pulse_age,
             ).is_ok() {
                 drawn = Some(state);
+                if !ready_sent {
+                    // The glass is on screen under the taskbar: the tap may now hide the native background.
+                    let _ = SetEvent(bridge.ready);
+                    ready_sent = true;
+                }
             }
         }
         // Wake immediately when the tap signals a pill change, else poll for desktop updates every IDLE_WAIT_MS.
