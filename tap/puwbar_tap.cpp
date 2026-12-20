@@ -557,43 +557,6 @@ static media::LinearGradientBrush MakeGlassSlabRim(float strength = 1.0f) {
     return rim;
 }
 
-static media::LinearGradientBrush MakeCrystalClearBackground() {
-    // Zero blur: the clear glass is just the shared surface lighting over the untouched backdrop.
-    media::LinearGradientBrush bg;
-    bg.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
-    bg.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
-    for (auto const& s : kGlassSurface) {
-        media::GradientStop stop;
-        stop.Offset(s.offset);
-        stop.Color(winrt::Windows::UI::Color{s.alpha, s.rgb, s.rgb, s.rgb});
-        bg.GradientStops().Append(stop);
-    }
-    return bg;
-}
-
-static media::Brush MakeWin11NativeBackground(media::Brush const& nativeBrush = nullptr) {
-    GlassConfig cfg = ReadGlassConfig();
-    bool dark = IsEffectiveDark(cfg);
-    if (nativeBrush && dark == IsWindowsDarkTheme()) {
-        return nativeBrush;
-    }
-    media::AcrylicBrush ac;
-    ac.BackgroundSource(media::AcrylicBackgroundSource::HostBackdrop);
-    ac.AlwaysUseFallback(false);
-    if (dark) {
-        ac.TintColor(winrt::Windows::UI::Color{255, 44, 44, 44});
-        ac.FallbackColor(winrt::Windows::UI::Color{255, 36, 36, 36});
-        ac.TintOpacity(0.65);
-        ac.TintLuminosityOpacity(0.85);
-    } else {
-        ac.TintColor(winrt::Windows::UI::Color{255, 243, 243, 243});
-        ac.FallbackColor(winrt::Windows::UI::Color{255, 238, 238, 238});
-        ac.TintOpacity(0.70);
-        ac.TintLuminosityOpacity(0.85);
-    }
-    return ac;
-}
-
 // ---- Liquid Glass bridge -------------------------------------------------------------------------------------------
 // Composition brushes cannot bend the backdrop, so in Liquid Glass the pills stay clear and puwbar.exe draws the glass
 // with the PUW Notch shader in a window right under the taskbar. The tap hands it each pill's rectangle (pixels,
@@ -1526,82 +1489,6 @@ static double PillRadius(int style) {
     return (style == STYLE_WIN11) ? 8.0 : 12.0;
 }
 
-static media::Brush MakeTaskbarPillBackground(
-    xaml::DependencyObject const& obj,
-    int style,
-    media::Brush const& nativeBrush = nullptr) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
-        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-    }
-    if (style == STYLE_LIQUID_GLASS) {
-        TrackLiquidPill(obj);
-        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-    }
-    if (style == STYLE_WIN11) {
-        return MakeWin11NativeBackground(nativeBrush);
-    }
-    if (style == STYLE_CRYSTAL_CLEAR) {
-        return MakeCrystalClearBackground();
-    }
-    if (style == STYLE_FLAT_FROSTED) {
-        return MakePuwGlass(obj, GlassLook::Smoke);
-    }
-    // Frosted pill: the shared light blur (the macOS dock glass stays quite see-through) plus the
-    // shared surface lighting so it reads as a lit glass slab.
-    return MakePuwGlass(obj, GlassLook::Lit);
-}
-
-static media::LinearGradientBrush MakeHairlineCatchRim() {
-    // v1.0.7 hairline catch-light: ~28% top edge, ~10% sides, ~20% bottom bounce, all white.
-    media::LinearGradientBrush rim;
-    rim.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
-    rim.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
-
-    auto addStop = [&](double offset, uint8_t a) {
-        media::GradientStop stop;
-        stop.Offset(offset);
-        stop.Color(winrt::Windows::UI::Color{a, 255, 255, 255});
-        rim.GradientStops().Append(stop);
-    };
-    addStop(0.00, 71); // ~28% top edge
-    addStop(0.18, 30); // ~12% shoulder
-    addStop(0.55, 26); // ~10% sides
-    addStop(0.88, 33); // ~13% lower curve
-    addStop(1.00, 51); // ~20% bottom bounce
-    return rim;
-}
-
-static media::Brush MakeTaskbarPillBorder(int style) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
-        return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-    }
-    if (style == STYLE_WIN11) {
-        bool dark = IsEffectiveDark(ReadGlassConfig());
-        return media::SolidColorBrush(
-            dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
-    }
-    if (style == STYLE_FLAT_FROSTED) {
-        return MakeHairlineCatchRim();
-    }
-    return MakeGlassSlabRim(style == STYLE_CRYSTAL_CLEAR ? 1.0f : 0.6f);
-}
-
-static xaml::Thickness TaskbarPillBorderThickness(int style) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR) {
-        return xaml::Thickness{0.0, 0.0, 0.0, 0.0};
-    }
-    double t = (style == STYLE_FLAT_FROSTED) ? 0.65 : 1.0;
-    return xaml::Thickness{t, t, t, t};
-}
-
-static float TaskbarPillShadowZ(int style) {
-    // Keep elevation low: ThemeShadow blur scales with Z and gets clipped by the taskbar
-    // XAML island bounds, leaving a hard horizontal cut line at the taskbar edge.
-    if (style == STYLE_ICON_REFLECT || style == STYLE_FLAT_FROSTED || style == STYLE_CLEAR
-        || style == STYLE_LIQUID_GLASS) return 0.0f;
-    return (style == STYLE_CRYSTAL_CLEAR || style == STYLE_WIN11) ? 4.0f : 3.0f;
-}
-
 // Reads Windows 11 Taskbar alignment setting: 0 = Left/Top, 1 (default) = Center.
 static bool IsTaskbarAlignedStart() {
     DWORD val = 1;
@@ -1649,17 +1536,6 @@ static xaml::Thickness LaunchButtonMargin() {
         return xaml::Thickness{0.0, 0.0, 0.0, 0.0};
     }
     return xaml::Thickness{IsTaskbarAlignedStart() ? -7.0 : 0.0, 0.0, 0.0, 0.0};
-}
-
-// Height of the system tray block (TrayNotifyWnd) in XAML pixels. On a vertical taskbar it sits at the bottom, and the
-// app group must stay clear of it: the group is centred in the whole window otherwise and overlaps the tray.
-static double TrayReservedHeight() {
-    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
-    HWND notify = tray ? FindWindowExW(tray, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
-    RECT rc{};
-    if (!notify || !GetWindowRect(notify, &rc)) return 0.0;
-    double scale = static_cast<double>(GetDpiForWindow(tray)) / 96.0;
-    return scale > 0.0 ? static_cast<double>(rc.bottom - rc.top) / scale : 0.0;
 }
 
 // Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
@@ -2624,12 +2500,6 @@ private:
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
-            if (name == L"BackgroundFill") {
-                if (auto sh = obj.try_as<shapes::Shape>()) {
-                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_nativeBackgroundFill = winrt::make_weak(sh);
-                }
-            }
             HideNativeTaskbarBackground(obj);
             return;
         }
@@ -3891,19 +3761,6 @@ private:
     }
 
     std::atomic<long> m_ref{1};
-    media::Brush GetNativeTaskbarBrush() {
-        shapes::Shape sh{nullptr};
-        {
-            std::lock_guard<std::recursive_mutex> lock(m_mutex);
-            sh = m_nativeBackgroundFill.get();
-        }
-        if (sh) {
-            try {
-                return sh.Fill();
-            } catch (...) {}
-        }
-        return nullptr;
-    }
 
     std::recursive_mutex m_mutex;
     IUnknown* m_site = nullptr;
@@ -3937,7 +3794,6 @@ private:
     winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
     winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
     winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
-    winrt::weak_ref<shapes::Shape> m_nativeBackgroundFill;
     std::vector<winrt::weak_ref<xaml::DependencyObject>> m_pendingNativeBackground;
     xaml::DispatcherTimer m_nativeBackgroundTimer{nullptr};
     winrt::event_token m_nativeBackgroundTick{};
