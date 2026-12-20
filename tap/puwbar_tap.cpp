@@ -667,6 +667,13 @@ static winrt::weak_ref<xaml::DependencyObject> g_overlayTaskFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayRootGrid;
 static winrt::weak_ref<xaml::DependencyObject> g_overlayTrayFrame;
 static winrt::weak_ref<xaml::FrameworkElement> g_overlayTrayGrid;
+// Clips that cut the dock's and tray's hit area to the glass band: Windows' buttons run the bar's full height, so
+// the screen edge under the glass still reached an icon (tooltip, click).
+struct GlassHitClip {
+    winrt::weak_ref<xaml::FrameworkElement> el;
+    media::RectangleGeometry geom{nullptr};
+};
+static std::vector<GlassHitClip> g_glassHitClips;
 static bool g_liquidPublishedParams = false;
 static bool g_liquidDdaExcluded = false;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
@@ -842,6 +849,24 @@ static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& 
         if (!cur) return r;
     }
     return cur.TransformToVisual(nullptr).TransformBounds(r);
+}
+
+// Fits every glass hit clip to the band the pills cover: [topIn, winH - botIn] on a horizontal bar, [2, winW - 2] on a
+// vertical one, in root DIP. UI thread only.
+static void UpdateGlassHitClips(bool vertical, double winW, double winH, double topIn, double botIn) {
+    for (auto const& c : g_glassHitClips) {
+        try {
+            auto el = c.el.get();
+            if (!el || !c.geom) continue;
+            auto o = LiveBoundsToRoot(el, winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f});
+            winrt::Windows::Foundation::Rect want = vertical
+                ? winrt::Windows::Foundation::Rect{static_cast<float>(2.0 - o.X), -10000.0f, static_cast<float>(winW - 4.0), 30000.0f}
+                : winrt::Windows::Foundation::Rect{-10000.0f, static_cast<float>(topIn - o.Y), 30000.0f, static_cast<float>(winH - botIn - topIn)};
+            auto cur = c.geom.Rect();
+            if (cur.X != want.X || cur.Y != want.Y || cur.Width != want.Width || cur.Height != want.Height) c.geom.Rect(want);
+        } catch (...) {
+        }
+    }
 }
 
 // A System Tray child that gets its own pill when the tray is split.
@@ -1192,6 +1217,7 @@ static void PublishLiquidPills() {
     double topIn = (edge == TaskbarEdge::Top ? 4.0 : 2.0);
     double botIn = (edge == TaskbarEdge::Top ? 2.0 : 4.0);
     float radiusPx = static_cast<float>(PillRadius(cfg.style) * scale);
+    UpdateGlassHitClips(vertical, winW, winH, topIn, botIn);
 
     auto isMainRoot = [&](xaml::FrameworkElement const& fe) -> bool {
         if (!fe) return false;
@@ -2441,6 +2467,19 @@ private:
         ScheduleLiquidPublish();
     }
 
+    // Cuts a main-taskbar container's hit area to the glass band; PublishLiquidPills keeps the band current.
+    void ClipToGlassBand(xaml::FrameworkElement const& fe) {
+        if (!fe || !UsesOverlayPills(ReadGlassConfig().style)) return;
+        for (auto const& c : g_glassHitClips) {
+            if (auto e = c.el.get(); e && e == fe) return;
+        }
+        media::RectangleGeometry geom;
+        geom.Rect(winrt::Windows::Foundation::Rect{-10000.0f, -10000.0f, 30000.0f, 30000.0f});
+        SaveAndSet(fe, xaml::UIElement::ClipProperty(), geom);
+        g_glassHitClips.push_back({winrt::make_weak(fe), geom});
+        ScheduleLiquidPublish();
+    }
+
     void HideNativeHoverElement(xaml::DependencyObject const& obj) {
         if (!obj) return;
         bool isWrapBorder = false;
@@ -2556,6 +2595,7 @@ private:
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 if (IsMainTaskbarElement(fe)) {
                     g_overlayRootGrid = winrt::make_weak(fe);
+                    ClipToGlassBand(fe);
                 }
                 try {
                     auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
@@ -2634,6 +2674,7 @@ private:
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 if (IsMainTaskbarElement(fe)) {
                     g_overlayTrayGrid = winrt::make_weak(fe);
+                    ClipToGlassBand(fe);
                 }
                 try {
                     auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
@@ -3058,6 +3099,7 @@ private:
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
             m_pendingNativeBackground.clear();
+            g_glassHitClips.clear();
             bool keepLiquid = !forExit && UsesOverlayPills(ReadGlassConfig().style);
             ClearLiquidPills(!keepLiquid);
             translations.swap(m_savedTranslations);
