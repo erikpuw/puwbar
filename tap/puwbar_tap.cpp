@@ -744,9 +744,41 @@ static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
 static bool g_nativePillPlaced = false;
 static uint32_t g_nativePillTrayLayout = 0xFFFFu;
+static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
 static bool g_liquidD3dActive = false;
 
-static void AttachPillImplicitAnimation(controls::Border const& b, bool enable) {
+static void ClearPillLeftAnchor(controls::Border const& b) {
+    try {
+        if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b)) {
+            visual.StopAnimation(L"Offset.X");
+        }
+    } catch (...) {
+    }
+    g_nativeAnchoredStart = {};
+}
+
+static void AnchorPillLeftToStart(controls::Border const& b, xaml::UIElement const& startEl) {
+    if (!startEl) return;
+    if (auto cur = g_nativeAnchoredStart.get(); cur && cur == startEl) {
+        return;
+    }
+    try {
+        auto startVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(startEl);
+        auto borderVisual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b);
+        if (!startVisual || !borderVisual) return;
+        auto compositor = borderVisual.Compositor();
+        if (!compositor) return;
+        borderVisual.StopAnimation(L"Offset.X");
+        controls::Canvas::SetLeft(b, 0.0);
+        auto expr = compositor.CreateExpressionAnimation(L"start.Offset.X - 4.0");
+        expr.SetReferenceParameter(L"start", startVisual);
+        borderVisual.StartAnimation(L"Offset.X", expr);
+        g_nativeAnchoredStart = winrt::make_weak(startEl);
+    } catch (...) {
+    }
+}
+
+static void AttachPillImplicitAnimation(controls::Border const& b, bool enable, bool animateOffset = true) {
     try {
         auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b);
         if (!visual) return;
@@ -754,24 +786,26 @@ static void AttachPillImplicitAnimation(controls::Border const& b, bool enable) 
             if (visual.ImplicitAnimations()) visual.ImplicitAnimations(nullptr);
             return;
         }
-        if (visual.ImplicitAnimations()) return;
+        auto existing = visual.ImplicitAnimations();
+        if (existing && (existing.HasKey(L"Offset") == animateOffset)) return;
         auto compositor = visual.Compositor();
         if (!compositor) return;
         auto easing = compositor.CreateCubicBezierEasingFunction(num::float2{0.1f, 0.9f}, num::float2{0.2f, 1.0f});
         auto dur = std::chrono::milliseconds{160};
 
-        auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
-        offsetAnim.Target(L"Offset");
-        offsetAnim.Duration(dur);
-        offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", easing);
+        auto implicits = compositor.CreateImplicitAnimationCollection();
+        if (animateOffset) {
+            auto offsetAnim = compositor.CreateVector3KeyFrameAnimation();
+            offsetAnim.Target(L"Offset");
+            offsetAnim.Duration(dur);
+            offsetAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", easing);
+            implicits.Insert(L"Offset", offsetAnim);
+        }
 
         auto sizeAnim = compositor.CreateVector2KeyFrameAnimation();
         sizeAnim.Target(L"Size");
         sizeAnim.Duration(dur);
         sizeAnim.InsertExpressionKeyFrame(1.0f, L"this.FinalValue", easing);
-
-        auto implicits = compositor.CreateImplicitAnimationCollection();
-        implicits.Insert(L"Offset", offsetAnim);
         implicits.Insert(L"Size", sizeAnim);
         visual.ImplicitAnimations(implicits);
     } catch (...) {
@@ -796,6 +830,7 @@ static void ClearNativePillOverlay() {
     g_nativePillStyle = -1;
     g_nativePillPlaced = false;
     g_nativePillTrayLayout = 0xFFFFu;
+    g_nativeAnchoredStart = {};
 }
 
 static controls::Panel EnsureNativePillHost(double winW, double winH) {
@@ -866,6 +901,8 @@ static void SyncNativePillOverlay(
     double winW,
     double winH,
     GlassConfig const& cfg,
+    xaml::UIElement const& firstAppEl = nullptr,
+    bool vertical = false,
     bool snapInstant = false) {
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas) return;
@@ -901,14 +938,21 @@ static void SyncNativePillOverlay(
                 auto const& r = rects[i];
                 double rad = r.r / scale;
                 bool newlyVisible = (b.Visibility() != xaml::Visibility::Visible);
-                AttachPillImplicitAnimation(b, !(snap || newlyVisible));
+                bool anchorStart = (i == 0 && !vertical && firstAppEl != nullptr);
+                AttachPillImplicitAnimation(b, !(snap || newlyVisible), !anchorStart);
                 b.Visibility(xaml::Visibility::Visible);
-                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
+                if (anchorStart) {
+                    AnchorPillLeftToStart(b, firstAppEl);
+                } else {
+                    if (i == 0) ClearPillLeftAnchor(b);
+                    controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
+                }
                 controls::Canvas::SetTop(b, r.y / scale - baseRect.Y);
                 b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
             } else {
+                if (i == 0) ClearPillLeftAnchor(b);
                 AttachPillImplicitAnimation(b, false);
                 b.Visibility(xaml::Visibility::Collapsed);
             }
@@ -927,12 +971,6 @@ struct GlassHitClip {
 static std::vector<GlassHitClip> g_glassHitClips;
 static bool g_liquidPublishedParams = false;
 static bool g_liquidDdaExcluded = false;
-static bool g_appsHoldValid = false;
-static double g_appsHoldX0 = 0.0, g_appsHoldY0 = 0.0, g_appsHoldX1 = 0.0, g_appsHoldY1 = 0.0;
-static ULONGLONG g_appsShrinkSince = 0;
-static uint32_t g_appsHoldTrayLayout = 0xFFFFu;
-static bool g_appsHoldVertical = false;
-static constexpr ULONGLONG kAppsShrinkHoldMs = 180;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static bool g_liquidBatching = false;
@@ -1141,10 +1179,12 @@ static bool MeasureAppsBounds(
     winrt::Windows::Foundation::Rect& outApps,
     std::vector<winrt::Windows::Foundation::Rect>& outExtras,
     xaml::UIElement const& relativeTo = nullptr,
-    std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr) {
+    std::vector<winrt::Windows::Foundation::Rect>* outButtons = nullptr,
+    xaml::UIElement* outFirstApp = nullptr) {
     outApps = winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f};
     outExtras.clear();
     if (outButtons) outButtons->clear();
+    if (outFirstApp) *outFirstApp = nullptr;
     if (!rootGrid) return false;
     xaml::DependencyObject container = rootGrid;
     try {
@@ -1197,8 +1237,12 @@ static bool MeasureAppsBounds(
                 minY = b.Y;
                 maxX = b.X + b.Width;
                 maxY = b.Y + b.Height;
+                if (outFirstApp) *outFirstApp = fe;
                 haveApps = true;
             } else {
+                if (outFirstApp) {
+                    if (winW >= winH ? (b.X < minX) : (b.Y < minY)) *outFirstApp = fe;
+                }
                 minX = (std::min)(minX, b.X);
                 minY = (std::min)(minY, b.Y);
                 maxX = (std::max)(maxX, b.X + b.Width);
@@ -1450,8 +1494,6 @@ static void PublishLiquidPills() {
         }
     }
     if (cfg.stop || !UsesOverlayPills(cfg.style)) {
-        g_appsHoldValid = false;
-        g_appsShrinkSince = 0;
         ClearNativePillOverlay();
         bool needClear = false;
         {
@@ -1522,9 +1564,10 @@ static void PublishLiquidPills() {
     std::vector<winrt::Windows::Foundation::Rect> extraRects;
     std::vector<winrt::Windows::Foundation::Rect> appBtnRects;
 
+    xaml::UIElement firstAppEl{nullptr};
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
-        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects)) {
+        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &appBtnRects, &firstAppEl)) {
             for (auto const& ab : appBtnRects) pushBtn(ab);
             if (!vertical) {
                 appsX0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
@@ -1538,43 +1581,6 @@ static void PublishLiquidPills() {
                 appsY1 = (std::min)(winH - 2.0, static_cast<double>(appsRect.Y + appsRect.Height) + 4.0);
             }
             if (appsX1 - appsX0 > 4.0 && appsY1 - appsY0 > 4.0) {
-                if (!g_appsHoldValid || g_appsHoldTrayLayout != cfg.trayLayout || g_appsHoldVertical != vertical) {
-                    g_appsHoldX0 = appsX0;
-                    g_appsHoldY0 = appsY0;
-                    g_appsHoldX1 = appsX1;
-                    g_appsHoldY1 = appsY1;
-                    g_appsHoldValid = true;
-                    g_appsShrinkSince = 0;
-                    g_appsHoldTrayLayout = cfg.trayLayout;
-                    g_appsHoldVertical = vertical;
-                } else {
-                    bool inward = vertical
-                        ? (appsY0 > g_appsHoldY0 + 2.0 || appsY1 < g_appsHoldY1 - 2.0)
-                        : (appsX0 > g_appsHoldX0 + 2.0 || appsX1 < g_appsHoldX1 - 2.0);
-                    if (inward) {
-                        ULONGLONG now = GetTickCount64();
-                        if (g_appsShrinkSince == 0) g_appsShrinkSince = now;
-                        if (now - g_appsShrinkSince < kAppsShrinkHoldMs) {
-                            appsX0 = g_appsHoldX0;
-                            appsY0 = g_appsHoldY0;
-                            appsX1 = g_appsHoldX1;
-                            appsY1 = g_appsHoldY1;
-                            ScheduleLiquidPublish(14);
-                        } else {
-                            g_appsHoldX0 = appsX0;
-                            g_appsHoldY0 = appsY0;
-                            g_appsHoldX1 = appsX1;
-                            g_appsHoldY1 = appsY1;
-                            g_appsShrinkSince = 0;
-                        }
-                    } else {
-                        g_appsHoldX0 = appsX0;
-                        g_appsHoldY0 = appsY0;
-                        g_appsHoldX1 = appsX1;
-                        g_appsHoldY1 = appsY1;
-                        g_appsShrinkSince = 0;
-                    }
-                }
                 hasAppsPill = true;
             }
         }
@@ -1748,7 +1754,7 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        SyncNativePillOverlay(rects, scale, winW, winH, cfg, shiftChanged);
+        SyncNativePillOverlay(rects, scale, winW, winH, cfg, hasAppsPill ? firstAppEl : nullptr, vertical, shiftChanged);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();
@@ -1795,6 +1801,18 @@ static void TrackLiquidPill(xaml::DependencyObject const& obj) {
             });
         }
         g_liquidTimer.Start();
+        if (fe.Name() == L"RootGrid") {
+            int n = media::VisualTreeHelper::GetChildrenCount(fe);
+            for (int i = 0; i < n; ++i) {
+                auto ch = media::VisualTreeHelper::GetChild(fe, i);
+                if (auto rfe = ch.try_as<xaml::FrameworkElement>()) {
+                    if (rfe.Name() == L"TaskbarFrameRepeater") {
+                        TrackLiquidPill(rfe);
+                        break;
+                    }
+                }
+            }
+        }
     } catch (...) {
     }
 }
@@ -1818,8 +1836,6 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
         }
     }
     if (!shutdownEngine) return;
-    g_appsHoldValid = false;
-    g_appsShrinkSince = 0;
     ClearNativePillOverlay();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
