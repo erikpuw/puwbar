@@ -932,7 +932,7 @@ static double g_appsHoldX0 = 0.0, g_appsHoldY0 = 0.0, g_appsHoldX1 = 0.0, g_apps
 static ULONGLONG g_appsShrinkSince = 0;
 static uint32_t g_appsHoldTrayLayout = 0xFFFFu;
 static bool g_appsHoldVertical = false;
-static constexpr ULONGLONG kAppsShrinkHoldMs = 170;
+static constexpr ULONGLONG kAppsShrinkHoldMs = 260;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static bool g_liquidBatching = false;
@@ -1548,17 +1548,18 @@ static void PublishLiquidPills() {
                     g_appsHoldTrayLayout = cfg.trayLayout;
                     g_appsHoldVertical = vertical;
                 } else {
-                    double oldSpan = vertical ? (g_appsHoldY1 - g_appsHoldY0) : (g_appsHoldX1 - g_appsHoldX0);
-                    double newSpan = vertical ? (appsY1 - appsY0) : (appsX1 - appsX0);
-                    if (newSpan < oldSpan - 2.0) {
+                    bool inward = vertical
+                        ? (appsY0 > g_appsHoldY0 + 2.0 || appsY1 < g_appsHoldY1 - 2.0)
+                        : (appsX0 > g_appsHoldX0 + 2.0 || appsX1 < g_appsHoldX1 - 2.0);
+                    if (inward) {
                         ULONGLONG now = GetTickCount64();
                         if (g_appsShrinkSince == 0) g_appsShrinkSince = now;
                         if (now - g_appsShrinkSince < kAppsShrinkHoldMs) {
-                            appsX0 = g_appsHoldX0;
-                            appsY0 = g_appsHoldY0;
-                            appsX1 = g_appsHoldX1;
-                            appsY1 = g_appsHoldY1;
-                            ScheduleLiquidPublish(12);
+                            appsX0 = (std::min)(appsX0, g_appsHoldX0);
+                            appsY0 = (std::min)(appsY0, g_appsHoldY0);
+                            appsX1 = (std::max)(appsX1, g_appsHoldX1);
+                            appsY1 = (std::max)(appsY1, g_appsHoldY1);
+                            ScheduleLiquidPublish(20);
                         } else {
                             g_appsHoldX0 = appsX0;
                             g_appsHoldY0 = appsY0;
