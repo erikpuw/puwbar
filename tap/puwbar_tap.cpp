@@ -1854,6 +1854,14 @@ private:
             SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
             return;
         }
+        // Until the overlay is up, a frosted fill stands in for the black native one; the strokes go at once.
+        if (auto sh = obj.try_as<shapes::Shape>()) {
+            if (sh.Name() != L"BackgroundFill") {
+                SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+                return;
+            }
+            SaveAndSet(obj, shapes::Shape::FillProperty(), MakePuwGlass(obj, GlassLook::Smoke));
+        }
         {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
             for (auto const& w : m_pendingNativeBackground) {
