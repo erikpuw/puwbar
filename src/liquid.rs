@@ -47,6 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Same limit and layout as `LiquidShared` in the tap.
 const MAX_PILLS: usize = 16;
+/// Largest per-frame move of a pill edge (px) that counts as the tap following a slide rather than a jump.
+const PILL_TRACK_STEP: f32 = 8.0;
 const MAX_BUTTONS: usize = 48;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
@@ -838,6 +840,7 @@ unsafe fn run(bridge: Bridge) {
     let mut smooth_pills = [PillRect::default(); MAX_PILLS];
     let mut smooth_pill_count = 0usize;
     let mut smooth_pill_rc = RECT::default();
+    let mut last_pill_target = [PillRect::default(); MAX_PILLS];
     let mut last_active = Instant::now();
     let mut trimmed = false;
     loop {
@@ -896,16 +899,19 @@ unsafe fn run(bridge: Bridge) {
             smooth_pill_rc = rc;
         } else {
             let pk = 1.0 - (-dt * 14.0).exp();
-            for (cur, dst) in smooth_pills[..count].iter_mut().zip(pills.iter()) {
-                for (c, t) in [
-                    (&mut cur.x, dst.x),
-                    (&mut cur.y, dst.y),
-                    (&mut cur.w, dst.w),
-                    (&mut cur.h, dst.h),
-                    (&mut cur.r, dst.r),
+            for ((cur, dst), prev) in smooth_pills[..count].iter_mut().zip(pills.iter()).zip(last_pill_target.iter()) {
+                for (c, t, p) in [
+                    (&mut cur.x, dst.x, prev.x),
+                    (&mut cur.y, dst.y, prev.y),
+                    (&mut cur.w, dst.w, prev.w),
+                    (&mut cur.h, dst.h, prev.h),
+                    (&mut cur.r, dst.r, prev.r),
                 ] {
                     let diff = t - *c;
-                    if diff.abs() <= 0.35 {
+                    // While the tap walks the target in small steps (it follows Windows' icon slides frame by frame),
+                    // an edge that has caught up keeps up exactly; only real jumps are eased.
+                    let tracking = (t - p).abs() <= PILL_TRACK_STEP && (*c - p).abs() <= 1.0;
+                    if diff.abs() <= 0.35 || tracking {
                         *c = t;
                     } else {
                         *c += diff * pk;
@@ -914,6 +920,7 @@ unsafe fn run(bridge: Bridge) {
                 }
             }
         }
+        last_pill_target[..count].copy_from_slice(pills);
         let render_pills = &smooth_pills[..count];
         let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && shared.style == 6;
         let target_tint = shared.tint.clamp(0.0, 1.0);
