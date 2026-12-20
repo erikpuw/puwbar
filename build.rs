@@ -36,6 +36,7 @@ fn find_vcvars64() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=tap/puwbar_tap.cpp");
     println!("cargo:rerun-if-changed=tap/puwbar_tap.def");
+    println!("cargo:rerun-if-changed=src/liquid.hlsl");
     println!("cargo:rerun-if-changed=assets/puwbar.rc");
     println!("cargo:rerun-if-changed=assets/puwbar.ico");
 
@@ -44,6 +45,10 @@ fn main() {
 
     let cpp = manifest_dir.join("tap").join("puwbar_tap.cpp");
     let def = manifest_dir.join("tap").join("puwbar_tap.def");
+    let hlsl = manifest_dir.join("src").join("liquid.hlsl");
+    let vs_cso = out_dir.join("liquid_vs.cso");
+    let ps_blur_cso = out_dir.join("liquid_ps_blur.cso");
+    let ps_main_cso = out_dir.join("liquid_ps_main.cso");
     let rc = manifest_dir.join("assets").join("puwbar.rc");
     let res = out_dir.join("puwbar.res");
     let obj = out_dir.join("puwbar_tap.obj");
@@ -61,8 +66,14 @@ fn main() {
     let built_dll = out_dir.join("puwbar_tap.dll");
     let bat = out_dir.join("build_tap.bat");
     let script = format!(
-        "@echo off\r\ncall \"{}\" >nul\r\nrc.exe /nologo /fo \"{}\" \"{}\" || exit /b 1\r\ncl.exe /nologo /std:c++20 /EHsc {} /MT /LD /DUNICODE /D_UNICODE \"{}\" /Fe:\"{}\" /Fo:\"{}\" /link /DEF:\"{}\" windowsapp.lib ole32.lib user32.lib gdi32.lib dxguid.lib dwmapi.lib\r\n",
+        "@echo off\r\ncall \"{}\" >nul\r\nfxc.exe /nologo /O3 /T vs_4_0 /E vs_main /Fo \"{}\" \"{}\" || exit /b 1\r\nfxc.exe /nologo /O3 /T ps_4_0 /E ps_blur /Fo \"{}\" \"{}\" || exit /b 1\r\nfxc.exe /nologo /O3 /T ps_4_0 /E ps_main /Fo \"{}\" \"{}\" || exit /b 1\r\nrc.exe /nologo /fo \"{}\" \"{}\" || exit /b 1\r\ncl.exe /nologo /std:c++20 /EHsc {} /MT /LD /DUNICODE /D_UNICODE \"{}\" /Fe:\"{}\" /Fo:\"{}\" /link /DEF:\"{}\" windowsapp.lib ole32.lib user32.lib gdi32.lib dxguid.lib dwmapi.lib\r\n",
         vcvars.display(),
+        vs_cso.display(),
+        hlsl.display(),
+        ps_blur_cso.display(),
+        hlsl.display(),
+        ps_main_cso.display(),
+        hlsl.display(),
         res.display(),
         rc.display(),
         opt,
