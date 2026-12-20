@@ -1545,28 +1545,9 @@ static TaskbarEdge GetTaskbarEdge();
 static bool IsTaskbarAlignedStart();
 static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift, bool publish);
 
-static bool ZeroShiftIfNonZero(xaml::DependencyObject const& obj) {
-    if (!obj) return false;
-    try {
-        if (auto el = obj.try_as<xaml::UIElement>()) {
-            StopShiftSlide(el);
-            if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
-                if (std::abs(tt.X()) > 0.5 || std::abs(tt.Y()) > 0.5) {
-                    tt.X(0.0);
-                    tt.Y(0.0);
-                    MirrorTrayFollow(el, 0.0, 0.0);
-                    return true;
-                }
-            }
-        }
-    } catch (...) {
-    }
-    return false;
-}
-
 // Moves a horizontal shift to `want` with Windows' icon slide: holds for delayMs, then eases over durMs along the curve
 // fitted to the taskbar's own Offset slide.
-static void SlideRenderShift(xaml::UIElement const& el, double want, double delayMs, double durMs) {
+static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double want, double delayMs, double durMs) {
     namespace anim = media::Animation;
     auto at = [](double v) {
         return anim::KeyTimeHelper::FromTimeSpan(winrt::Windows::Foundation::TimeSpan{static_cast<int64_t>(v * 10000.0)});
@@ -1576,10 +1557,12 @@ static void SlideRenderShift(xaml::UIElement const& el, double want, double dela
         tt = media::TranslateTransform{};
         el.RenderTransform(tt);
     }
-    double from = tt.X(); // the running slide's current value, if one runs
+    double from = vertical ? tt.Y() : tt.X(); // the running slide's current value, if one runs
     StopShiftSlide(el);
-    tt.Y(0.0);
-    tt.X(want); // where it rests once the slide ends (FillBehavior Stop falls back to it)
+    // Where it rests once the slide ends (FillBehavior Stop falls back to it).
+    tt.X(vertical ? 0.0 : want);
+    tt.Y(vertical ? want : 0.0);
+    const wchar_t* axis = vertical ? L"Y" : L"X";
     anim::DoubleAnimationUsingKeyFrames a;
     anim::DiscreteDoubleKeyFrame k0;
     k0.KeyTime(at(0.0));
@@ -1602,11 +1585,11 @@ static void SlideRenderShift(xaml::UIElement const& el, double want, double dela
     a.FillBehavior(anim::FillBehavior::Stop);
     anim::Storyboard sb;
     anim::Storyboard::SetTarget(a, tt);
-    anim::Storyboard::SetTargetProperty(a, L"X");
+    anim::Storyboard::SetTargetProperty(a, axis);
     sb.Children().Append(a);
     if (g_nativeTrayFollow && el == TrayDockFrame()) {
         // The tray pills' layer slides in the same storyboard, so it moves with the tray frame on every frame.
-        MirrorTrayFollow(el, want, 0.0);
+        MirrorTrayFollow(el, vertical ? 0.0 : want, vertical ? want : 0.0);
         anim::DoubleAnimationUsingKeyFrames f;
         for (auto const& k : a.KeyFrames()) {
             if (auto d = k.try_as<anim::DiscreteDoubleKeyFrame>()) {
@@ -1627,7 +1610,7 @@ static void SlideRenderShift(xaml::UIElement const& el, double want, double dela
         }
         f.FillBehavior(anim::FillBehavior::Stop);
         anim::Storyboard::SetTarget(f, g_nativeTrayFollow);
-        anim::Storyboard::SetTargetProperty(f, L"X");
+        anim::Storyboard::SetTargetProperty(f, axis);
         sb.Children().Append(f);
     }
     sb.Begin();
@@ -1643,15 +1626,15 @@ static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double
     if (!el) return false;
     try {
         ShiftSlide* running = FindShiftSlide(el);
-        if (running && !vertical) {
+        if (running) {
             if (std::abs(running->target - want) <= 0.5) return false;
         } else if (auto tt = el.RenderTransform().try_as<media::TranslateTransform>()) {
             double cur = vertical ? tt.Y() : tt.X();
             double other = vertical ? tt.X() : tt.Y();
             if (std::abs(cur - want) <= 0.5 && std::abs(other) <= 0.5) return false;
         }
-        if (!vertical && delayMs >= 0.0) {
-            SlideRenderShift(el, want, delayMs, durMs);
+        if (delayMs >= 0.0) {
+            SlideRenderShift(el, vertical, want, delayMs, durMs);
             return true;
         }
         SetRenderShift(el, !vertical, 0.0, false);
@@ -1720,15 +1703,11 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
     bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
     bool split = (cfg.trayLayout & TRAY_SPLIT) != 0;
     if (!merged) {
+        // Back to Windows' own places, sliding like the merge did.
         TaskbarEdge e = GetTaskbarEdge();
-        if (e != TaskbarEdge::Left && e != TaskbarEdge::Right) {
-            // Back to Windows' own places, sliding like the merge did.
-            bool c1 = ApplyShiftIfChanged(taskFrame.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
-            bool c2 = ApplyShiftIfChanged(trayFrame.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
-            return c1 || c2;
-        }
-        bool c1 = ZeroShiftIfNonZero(taskFrame);
-        bool c2 = ZeroShiftIfNonZero(trayFrame);
+        bool vert = (e == TaskbarEdge::Left || e == TaskbarEdge::Right);
+        bool c1 = ApplyShiftIfChanged(taskFrame.try_as<xaml::UIElement>(), vert, 0.0, 0.0, kDockSlideMs);
+        bool c2 = ApplyShiftIfChanged(trayFrame.try_as<xaml::UIElement>(), vert, 0.0, 0.0, kDockSlideMs);
         return c1 || c2;
     }
     if (!taskFrame || !rootGrid || !trayFrame || !trayGrid) return false;
@@ -1834,8 +1813,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 : std::floor(std::clamp((winH - glassH) * 0.5 + 4.0, 4.0, maxTop));
             double wantTaskY = snap(targetAppsTop - baseAppsY);
             double wantTrayY = snap((targetAppsTop + appsH + joinGap) - (baseTrayY + (trayInsideTask ? wantTaskY : 0.0)));
-            changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY);
-            changed |= ApplyShiftIfChanged(trUi, true, wantTrayY);
+            changed |= ApplyShiftIfChanged(tfUi, true, wantTaskY, 0.0, kDockSlideMs);
+            changed |= ApplyShiftIfChanged(trUi, true, wantTrayY, 0.0, kDockSlideMs);
         }
         return changed;
     } catch (...) {
@@ -3791,9 +3770,10 @@ private:
             if (!frameObj || keepDock) continue;
             try {
                 RunOnObjectThread(frameObj, [frameObj, forExit]() {
-                    TaskbarEdge e = GetTaskbarEdge();
-                    if (!forExit && e != TaskbarEdge::Left && e != TaskbarEdge::Right) {
-                        ApplyShiftIfChanged(frameObj.try_as<xaml::UIElement>(), false, 0.0, 0.0, kDockSlideMs);
+                    if (!forExit) {
+                        TaskbarEdge e = GetTaskbarEdge();
+                        ApplyShiftIfChanged(frameObj.try_as<xaml::UIElement>(),
+                                            e == TaskbarEdge::Left || e == TaskbarEdge::Right, 0.0, 0.0, kDockSlideMs);
                     } else {
                         ZeroRenderShift(frameObj, forExit);
                     }
