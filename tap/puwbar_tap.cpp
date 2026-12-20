@@ -927,6 +927,12 @@ struct GlassHitClip {
 static std::vector<GlassHitClip> g_glassHitClips;
 static bool g_liquidPublishedParams = false;
 static bool g_liquidDdaExcluded = false;
+static bool g_appsHoldValid = false;
+static double g_appsHoldX0 = 0.0, g_appsHoldY0 = 0.0, g_appsHoldX1 = 0.0, g_appsHoldY1 = 0.0;
+static ULONGLONG g_appsShrinkSince = 0;
+static uint32_t g_appsHoldTrayLayout = 0xFFFFu;
+static bool g_appsHoldVertical = false;
+static constexpr ULONGLONG kAppsShrinkHoldMs = 170;
 static xaml::DispatcherTimer g_liquidTimer{nullptr};
 static winrt::event_token g_liquidTickToken{};
 static bool g_liquidBatching = false;
@@ -1444,6 +1450,8 @@ static void PublishLiquidPills() {
         }
     }
     if (cfg.stop || !UsesOverlayPills(cfg.style)) {
+        g_appsHoldValid = false;
+        g_appsShrinkSince = 0;
         ClearNativePillOverlay();
         bool needClear = false;
         {
@@ -1530,6 +1538,42 @@ static void PublishLiquidPills() {
                 appsY1 = (std::min)(winH - 2.0, static_cast<double>(appsRect.Y + appsRect.Height) + 4.0);
             }
             if (appsX1 - appsX0 > 4.0 && appsY1 - appsY0 > 4.0) {
+                if (!g_appsHoldValid || g_appsHoldTrayLayout != cfg.trayLayout || g_appsHoldVertical != vertical) {
+                    g_appsHoldX0 = appsX0;
+                    g_appsHoldY0 = appsY0;
+                    g_appsHoldX1 = appsX1;
+                    g_appsHoldY1 = appsY1;
+                    g_appsHoldValid = true;
+                    g_appsShrinkSince = 0;
+                    g_appsHoldTrayLayout = cfg.trayLayout;
+                    g_appsHoldVertical = vertical;
+                } else {
+                    double oldSpan = vertical ? (g_appsHoldY1 - g_appsHoldY0) : (g_appsHoldX1 - g_appsHoldX0);
+                    double newSpan = vertical ? (appsY1 - appsY0) : (appsX1 - appsX0);
+                    if (newSpan < oldSpan - 2.0) {
+                        ULONGLONG now = GetTickCount64();
+                        if (g_appsShrinkSince == 0) g_appsShrinkSince = now;
+                        if (now - g_appsShrinkSince < kAppsShrinkHoldMs) {
+                            appsX0 = g_appsHoldX0;
+                            appsY0 = g_appsHoldY0;
+                            appsX1 = g_appsHoldX1;
+                            appsY1 = g_appsHoldY1;
+                            ScheduleLiquidPublish(12);
+                        } else {
+                            g_appsHoldX0 = appsX0;
+                            g_appsHoldY0 = appsY0;
+                            g_appsHoldX1 = appsX1;
+                            g_appsHoldY1 = appsY1;
+                            g_appsShrinkSince = 0;
+                        }
+                    } else {
+                        g_appsHoldX0 = appsX0;
+                        g_appsHoldY0 = appsY0;
+                        g_appsHoldX1 = appsX1;
+                        g_appsHoldY1 = appsY1;
+                        g_appsShrinkSince = 0;
+                    }
+                }
                 hasAppsPill = true;
             }
         }
@@ -1773,6 +1817,8 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
         }
     }
     if (!shutdownEngine) return;
+    g_appsHoldValid = false;
+    g_appsShrinkSince = 0;
     ClearNativePillOverlay();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
