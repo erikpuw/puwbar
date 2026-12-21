@@ -606,7 +606,14 @@ impl Overlay {
             if info.LastPresentTime != 0 {
                 match frame_changed_rects(&out.dup, &info, &mut self.changed_buf, &mut self.moves_buf) {
                     Some(rects) => {
-                        for r in rects.iter().filter(|r| r.left < ox + w && r.right > ox && r.top < oy + h && r.bottom > oy) {
+                        // A rect exactly the bar's is the glass's own present (or the taskbar's): both are kept out
+                        // of the duplication, so the pixels behind did not change. Taking it as news made the glass
+                        // redraw itself on every desktop frame.
+                        let own = |r: &RECT| r.left == ox && r.top == oy && r.right == ox + w && r.bottom == oy + h;
+                        for r in rects
+                            .iter()
+                            .filter(|r| !own(r) && r.left < ox + w && r.right > ox && r.top < oy + h && r.bottom > oy)
+                        {
                             touched = true;
                             if r.left < ox || r.top < oy || r.right > ox + w || r.bottom > oy + h {
                                 wanted = true;
