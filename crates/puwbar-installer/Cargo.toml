@@ -1,6 +1,6 @@
 [package]
 name = "puwbar-installer"
-version = "1.0.24"
+version = "1.0.25"
 edition = "2021"
 description = "Lightweight native Win32 GUI installer and uninstaller for PuwBar"
 publish = false
