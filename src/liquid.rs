@@ -66,6 +66,8 @@ const IDLE_TRIM_AFTER: Duration = Duration::from_secs(5);
 const IDLE_TRIM_EVERY: Duration = Duration::from_secs(30);
 /// How long fast polling continues after a change crossed the bar's edge, so a drag behind the glass stays smooth.
 const EDGE_CHANGE_FOLLOW: Duration = Duration::from_millis(250);
+/// Longest wait for the next desktop frame while following such a change (a frame comes every 16.7 ms at 60 Hz).
+const FOLLOW_FRAME_WAIT_MS: u32 = 20;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -1024,7 +1026,10 @@ unsafe fn run(bridge: Bridge) {
         let mut pill_buf = [PillRect::default(); MAX_PILLS];
         pill_buf[..count].copy_from_slice(render_pills);
         let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
-        let first_wait = if o.has_frame { 0 } else { 50 };
+        // While a window moves past the glass, block on the next desktop frame instead of sleeping: a 16 ms sleep
+        // lands on 15.6 or 31 ms timer ticks, which beats against the display and makes the backdrop judder.
+        let follow = o.has_frame && !moving && o.edge_changing();
+        let first_wait = if !o.has_frame { 50 } else if follow { FOLLOW_FRAME_WAIT_MS } else { 0 };
         let captured = o.capture(rc, first_wait);
         if captured == Capture::Unavailable {
             let _ = WaitForSingleObject(bridge.changed, 16);
@@ -1059,10 +1064,11 @@ unsafe fn run(bridge: Bridge) {
             last_trim = Some(now);
         }
         // Wake immediately when the tap signals a pill change, else adapt polling rate to activity.
-        let wait_ms = if moving {
+        let wait_ms = if follow {
+            0
+        } else if moving {
             8
         } else if near_bar || last_active.elapsed() < Duration::from_secs(2) || o.edge_changing() {
-            // A window moving past the glass is followed frame by frame without counting as bar activity.
             IDLE_WAIT_MS
         } else {
             64
