@@ -17,11 +17,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
     ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
     ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC,
-    D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
+    D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ,
+    D3D11_CPU_ACCESS_WRITE,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
     D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
@@ -69,6 +70,11 @@ const IDLE_TRIM_EVERY: Duration = Duration::from_secs(30);
 const BACKDROP_FOLLOW: Duration = Duration::from_millis(250);
 /// Longest wait for the next desktop frame while following such a change (a frame comes every 16.7 ms at 60 Hz).
 const FOLLOW_FRAME_WAIT_MS: u32 = 20;
+/// Largest change wholly inside the bar that is checked pixel by pixel before it counts as a backdrop change, and how
+/// many such changes one frame may carry (a tray icon or the clock redrawing is a few small rects).
+const PROBE_W: u32 = 128;
+const PROBE_H: u32 = 64;
+const MAX_PROBE_RECTS: usize = 8;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -322,6 +328,8 @@ struct Overlay {
     backdrop_change_at: Option<Instant>,
     /// The glass window is kept out of Desktop Duplication, so every captured change is real content.
     capture_safe: bool,
+    /// CPU-readable copies used to tell a taskbar redraw from a real change behind the bar.
+    probe: Option<Probe>,
     reveal_start: Option<Instant>,
     changed_buf: Vec<RECT>,
     moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
@@ -464,6 +472,7 @@ impl Overlay {
             last_report: Instant::now(),
             backdrop_change_at: None,
             capture_safe,
+            probe: None,
             reveal_start: None,
             changed_buf: Vec::new(),
             moves_buf: Vec::new(),
@@ -610,14 +619,31 @@ impl Overlay {
                         // of the duplication, so the pixels behind did not change. Taking it as news made the glass
                         // redraw itself on every desktop frame.
                         let own = |r: &RECT| r.left == ox && r.top == oy && r.right == ox + w && r.bottom == oy + h;
+                        let mut inner = [RECT::default(); MAX_PROBE_RECTS];
+                        let mut inner_count = 0usize;
+                        let mut real = false;
                         for r in rects
                             .iter()
                             .filter(|r| !own(r) && r.left < ox + w && r.right > ox && r.top < oy + h && r.bottom > oy)
                         {
-                            touched = true;
                             if r.left < ox || r.top < oy || r.right > ox + w || r.bottom > oy + h {
+                                real = true;
                                 wanted = true;
+                            } else if inner_count < MAX_PROBE_RECTS {
+                                inner[inner_count] = *r;
+                                inner_count += 1;
+                            } else {
+                                real = true;
                             }
+                        }
+                        // Changes wholly inside the bar are mostly the taskbar redrawing a tray icon or the clock,
+                        // which is kept out of the duplication too: they count only if the pixels behind changed.
+                        if real {
+                            touched = true;
+                        } else if inner_count > 0 && !touched {
+                            touched = !res.as_ref().is_some_and(|r| {
+                                same_as_backdrop(&self.d3d, &self.ctx, &mut self.probe, r, &backdrop.tex, &inner[..inner_count], ox, oy)
+                            });
                         }
                     }
                     None => {
@@ -799,6 +825,102 @@ fn frame_changed_rects<'a>(
     let mut bytes = 0u32;
     unsafe { dup.GetFrameDirtyRects(size_of_val(free) as u32, free.as_mut_ptr(), &mut bytes) }.ok()?;
     Some(&buf[..move_count + bytes as usize / size_of::<RECT>()])
+}
+
+struct Probe {
+    desktop: ID3D11Texture2D,
+    backdrop: ID3D11Texture2D,
+}
+
+fn make_probe(d3d: &ID3D11Device) -> Result<Probe> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: PROBE_W,
+        Height: PROBE_H,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_STAGING,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        ..Default::default()
+    };
+    let make = || -> Result<ID3D11Texture2D> {
+        let mut tex = None;
+        unsafe { d3d.CreateTexture2D(&desc, None, Some(&mut tex))? };
+        tex.ok_or_else(fail)
+    };
+    Ok(Probe { desktop: make()?, backdrop: make()? })
+}
+
+/// True when every rect (output coordinates, all inside the bar at `ox`, `oy`) holds in the new desktop frame the same
+/// pixels the backdrop already has. A rect too large to check counts as changed.
+#[allow(clippy::too_many_arguments)]
+fn same_as_backdrop(
+    d3d: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    probe: &mut Option<Probe>,
+    res: &IDXGIResource,
+    backdrop: &ID3D11Texture2D,
+    rects: &[RECT],
+    ox: i32,
+    oy: i32,
+) -> bool {
+    let Ok(desktop) = res.cast::<ID3D11Texture2D>() else {
+        return false;
+    };
+    if probe.is_none() {
+        *probe = make_probe(d3d).ok();
+    }
+    let Some(p) = probe.as_ref() else {
+        return false;
+    };
+    for r in rects {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        if w as u32 > PROBE_W || h as u32 > PROBE_H {
+            return false;
+        }
+        let src = D3D11_BOX { left: r.left as u32, top: r.top as u32, front: 0, right: r.right as u32, bottom: r.bottom as u32, back: 1 };
+        let held = D3D11_BOX {
+            left: (r.left - ox) as u32,
+            top: (r.top - oy) as u32,
+            front: 0,
+            right: (r.right - ox) as u32,
+            bottom: (r.bottom - oy) as u32,
+            back: 1,
+        };
+        unsafe {
+            ctx.CopySubresourceRegion(&p.desktop, 0, 0, 0, 0, &desktop, 0, Some(&src));
+            ctx.CopySubresourceRegion(&p.backdrop, 0, 0, 0, 0, backdrop, 0, Some(&held));
+            if !same_pixels(ctx, &p.desktop, &p.backdrop, w as usize, h as usize) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Compares the top-left `w` x `h` BGRA pixels of two staging textures.
+unsafe fn same_pixels(ctx: &ID3D11DeviceContext, a: &ID3D11Texture2D, b: &ID3D11Texture2D, w: usize, h: usize) -> bool {
+    let mut ma = D3D11_MAPPED_SUBRESOURCE::default();
+    if ctx.Map(a, 0, D3D11_MAP_READ, 0, Some(&mut ma)).is_err() {
+        return false;
+    }
+    let mut mb = D3D11_MAPPED_SUBRESOURCE::default();
+    if ctx.Map(b, 0, D3D11_MAP_READ, 0, Some(&mut mb)).is_err() {
+        ctx.Unmap(a, 0);
+        return false;
+    }
+    let same = (0..h).all(|y| {
+        let ra = std::slice::from_raw_parts((ma.pData as *const u8).add(y * ma.RowPitch as usize), w * 4);
+        let rb = std::slice::from_raw_parts((mb.pData as *const u8).add(y * mb.RowPitch as usize), w * 4);
+        ra == rb
+    });
+    ctx.Unmap(a, 0);
+    ctx.Unmap(b, 0);
+    same
 }
 
 /// Copies the taskbar rectangle out of a duplicated desktop frame (`ox`, `oy` relative to the output).
