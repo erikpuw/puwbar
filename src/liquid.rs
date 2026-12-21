@@ -64,6 +64,8 @@ const IDLE_WAIT_MS: u32 = 16;
 /// How long the bar must go untouched before its memory is trimmed, and how often that is repeated while it stays so.
 const IDLE_TRIM_AFTER: Duration = Duration::from_secs(5);
 const IDLE_TRIM_EVERY: Duration = Duration::from_secs(30);
+/// How long fast polling continues after a change crossed the bar's edge, so a drag behind the glass stays smooth.
+const EDGE_CHANGE_FOLLOW: Duration = Duration::from_millis(250);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -313,6 +315,8 @@ struct Overlay {
     /// The backdrop holds a change from behind the bar that has not been rendered yet.
     under_pending: bool,
     last_report: Instant,
+    /// Last time a change crossing the bar's edge (a window dragged past the glass) reached the backdrop.
+    edge_change_at: Option<Instant>,
     reveal_start: Option<Instant>,
     changed_buf: Vec<RECT>,
     moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
@@ -454,10 +458,15 @@ impl Overlay {
             need_full: false,
             under_pending: false,
             last_report: Instant::now(),
+            edge_change_at: None,
             reveal_start: None,
             changed_buf: Vec::new(),
             moves_buf: Vec::new(),
         })
+    }
+
+    fn edge_changing(&self) -> bool {
+        self.edge_change_at.is_some_and(|t| t.elapsed() < EDGE_CHANGE_FOLLOW)
     }
 
     fn trim(&self) {
@@ -620,6 +629,9 @@ impl Overlay {
         }
         if copied {
             self.need_full = false;
+            if wanted {
+                self.edge_change_at = Some(Instant::now());
+            }
         }
         let report = (copied && wanted) || ((copied || self.under_pending) && self.last_report.elapsed() >= UNDER_BAR_REFRESH);
         if !report {
@@ -1049,7 +1061,8 @@ unsafe fn run(bridge: Bridge) {
         // Wake immediately when the tap signals a pill change, else adapt polling rate to activity.
         let wait_ms = if moving {
             8
-        } else if near_bar || last_active.elapsed() < Duration::from_secs(2) {
+        } else if near_bar || last_active.elapsed() < Duration::from_secs(2) || o.edge_changing() {
+            // A window moving past the glass is followed frame by frame without counting as bar activity.
             IDLE_WAIT_MS
         } else {
             64
