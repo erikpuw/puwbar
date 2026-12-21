@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "puwbar"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "windows",
  "windows-collections",

@@ -62,6 +62,9 @@ const GLASS_REVEAL: Duration = Duration::from_millis(220);
 const UNDER_BAR_REFRESH: Duration = Duration::from_millis(500);
 /// Idle wait for a new desktop frame; bounds how late a pill move is noticed while nothing on screen changes.
 const IDLE_WAIT_MS: u32 = 16;
+/// How long the bar must go untouched before its memory is trimmed, and how often that is repeated while it stays so.
+const IDLE_TRIM_AFTER: Duration = Duration::from_secs(5);
+const IDLE_TRIM_EVERY: Duration = Duration::from_secs(30);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -846,7 +849,7 @@ unsafe fn run(bridge: Bridge) {
     let mut last_pill_step = [PillRect::default(); MAX_PILLS];
     let mut pills_moved_at = Instant::now();
     let mut last_active = Instant::now();
-    let mut trimmed = false;
+    let mut last_trim: Option<Instant> = None;
     loop {
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
@@ -1106,17 +1109,21 @@ unsafe fn run(bridge: Bridge) {
             pulse_pos,
             pulse_age,
         };
-        let rendered = (moving || captured == Capture::Updated || drawn.as_ref() != Some(&state)) && o.render(render_pills, &frame).is_ok();
+        let state_changed = drawn.as_ref() != Some(&state);
+        let rendered = (moving || captured == Capture::Updated || state_changed) && o.render(render_pills, &frame).is_ok();
         if rendered {
             drawn = Some(state);
         }
-        if rendered || moving || near_bar {
+        // Only the bar itself counts as activity: a window changing behind the glass refreshes it every
+        // `UNDER_BAR_REFRESH`, which must neither keep the fast polling on nor hold off the memory trim.
+        if moving || near_bar || (rendered && state_changed) {
             last_active = now;
-            trimmed = false;
-        } else if !trimmed && last_active.elapsed() >= Duration::from_secs(5) {
+            last_trim = None;
+        } else if last_active.elapsed() >= IDLE_TRIM_AFTER && last_trim.is_none_or(|t| t.elapsed() >= IDLE_TRIM_EVERY) {
+            // Those background refreshes page memory back in, so an idle bar is trimmed again from time to time.
             o.trim();
             crate::tap::trim_memory();
-            trimmed = true;
+            last_trim = Some(now);
         }
         // Wake immediately when the tap signals a pill change, else adapt polling rate to activity.
         let wait_ms = if moving {
