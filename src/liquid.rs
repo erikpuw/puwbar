@@ -57,15 +57,16 @@ const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
 const OPEN_SDDL: windows::core::PCWSTR = w!("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
 
 const GLASS_REVEAL: Duration = Duration::from_millis(220);
-/// Changes hidden entirely behind the bar (our own redraws included) refresh the backdrop at most this often.
+/// When the glass window cannot be kept out of Desktop Duplication, changes hidden entirely behind the bar (our own
+/// redraws among them) refresh the backdrop at most this often, so the glass does not keep redrawing itself.
 const UNDER_BAR_REFRESH: Duration = Duration::from_millis(500);
 /// Idle wait for a new desktop frame; bounds how late a pill move is noticed while nothing on screen changes.
 const IDLE_WAIT_MS: u32 = 16;
 /// How long the bar must go untouched before its memory is trimmed, and how often that is repeated while it stays so.
 const IDLE_TRIM_AFTER: Duration = Duration::from_secs(5);
 const IDLE_TRIM_EVERY: Duration = Duration::from_secs(30);
-/// How long fast polling continues after a change crossed the bar's edge, so a drag behind the glass stays smooth.
-const EDGE_CHANGE_FOLLOW: Duration = Duration::from_millis(250);
+/// How long the backdrop is followed frame by frame after a change behind the glass, so a drag stays smooth.
+const BACKDROP_FOLLOW: Duration = Duration::from_millis(250);
 /// Longest wait for the next desktop frame while following such a change (a frame comes every 16.7 ms at 60 Hz).
 const FOLLOW_FRAME_WAIT_MS: u32 = 20;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
@@ -317,8 +318,10 @@ struct Overlay {
     /// The backdrop holds a change from behind the bar that has not been rendered yet.
     under_pending: bool,
     last_report: Instant,
-    /// Last time a change crossing the bar's edge (a window dragged past the glass) reached the backdrop.
-    edge_change_at: Option<Instant>,
+    /// Last time a change behind the glass reached the backdrop.
+    backdrop_change_at: Option<Instant>,
+    /// The glass window is kept out of Desktop Duplication, so every captured change is real content.
+    capture_safe: bool,
     reveal_start: Option<Instant>,
     changed_buf: Vec<RECT>,
     moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
@@ -352,9 +355,8 @@ impl Overlay {
         )?;
         // Out of Desktop Duplication only, so screenshots still show the glass; else out of every capture.
         let mut on = 1i32;
-        if !set_composition_attribute(hwnd, WCA_EXCLUDED_FROM_DDA, &mut on) {
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
+        let capture_safe = set_composition_attribute(hwnd, WCA_EXCLUDED_FROM_DDA, &mut on)
+            || SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
         // Keep the taskbar glass visible during Aero Peek (thumbnail hover live preview & Show Desktop peek).
         let peek_exclude = 1i32;
         let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -460,15 +462,16 @@ impl Overlay {
             need_full: false,
             under_pending: false,
             last_report: Instant::now(),
-            edge_change_at: None,
+            backdrop_change_at: None,
+            capture_safe,
             reveal_start: None,
             changed_buf: Vec::new(),
             moves_buf: Vec::new(),
         })
     }
 
-    fn edge_changing(&self) -> bool {
-        self.edge_change_at.is_some_and(|t| t.elapsed() < EDGE_CHANGE_FOLLOW)
+    fn backdrop_changing(&self) -> bool {
+        self.backdrop_change_at.is_some_and(|t| t.elapsed() < BACKDROP_FOLLOW)
     }
 
     fn trim(&self) {
@@ -571,8 +574,8 @@ impl Overlay {
     }
 
     /// Takes the taskbar rectangle out of new desktop frames, waiting up to `wait_ms` for the first one. Every change
-    /// under the bar is copied; changes entirely behind it (our own redraws among them) are reported for rendering at
-    /// most every `UNDER_BAR_REFRESH`, and a held-back change is reported once that time has passed.
+    /// under the bar is copied and reported for rendering at once. Only when the glass shows up in the duplication
+    /// (`capture_safe` false) are changes entirely behind the bar held to `UNDER_BAR_REFRESH`.
     fn capture(&mut self, rc: RECT, wait_ms: u32) -> Capture {
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if w <= 0 || h <= 0 || self.ensure_textures(w as u32, h as u32).is_err() {
@@ -631,11 +634,11 @@ impl Overlay {
         }
         if copied {
             self.need_full = false;
-            if wanted {
-                self.edge_change_at = Some(Instant::now());
+            if wanted || self.capture_safe {
+                self.backdrop_change_at = Some(Instant::now());
             }
         }
-        let report = (copied && wanted) || ((copied || self.under_pending) && self.last_report.elapsed() >= UNDER_BAR_REFRESH);
+        let report = (copied && (wanted || self.capture_safe)) || ((copied || self.under_pending) && self.last_report.elapsed() >= UNDER_BAR_REFRESH);
         if !report {
             self.under_pending |= copied;
             return if self.has_frame { Capture::Reused } else { Capture::Unavailable };
@@ -1026,9 +1029,9 @@ unsafe fn run(bridge: Bridge) {
         let mut pill_buf = [PillRect::default(); MAX_PILLS];
         pill_buf[..count].copy_from_slice(render_pills);
         let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
-        // While a window moves past the glass, block on the next desktop frame instead of sleeping: a 16 ms sleep
+        // While something changes behind the glass, block on the next desktop frame instead of sleeping: a 16 ms sleep
         // lands on 15.6 or 31 ms timer ticks, which beats against the display and makes the backdrop judder.
-        let follow = o.has_frame && !moving && o.edge_changing();
+        let follow = o.has_frame && !moving && o.backdrop_changing();
         let first_wait = if !o.has_frame { 50 } else if follow { FOLLOW_FRAME_WAIT_MS } else { 0 };
         let captured = o.capture(rc, first_wait);
         if captured == Capture::Unavailable {
@@ -1052,8 +1055,8 @@ unsafe fn run(bridge: Bridge) {
         if rendered {
             drawn = Some(state);
         }
-        // Only the bar itself counts as activity: a window changing behind the glass refreshes it every
-        // `UNDER_BAR_REFRESH`, which must neither keep the fast polling on nor hold off the memory trim.
+        // Only the bar itself counts as activity: what changes behind the glass is followed on its own and must not
+        // hold off the memory trim.
         if moving || near_bar || (rendered && state_changed) {
             last_active = now;
             last_trim = None;
@@ -1068,7 +1071,7 @@ unsafe fn run(bridge: Bridge) {
             0
         } else if moving {
             8
-        } else if near_bar || last_active.elapsed() < Duration::from_secs(2) || o.edge_changing() {
+        } else if near_bar || last_active.elapsed() < Duration::from_secs(2) || o.backdrop_changing() {
             IDLE_WAIT_MS
         } else {
             64
