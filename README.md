@@ -20,7 +20,7 @@
 | Tính năng | Mô tả |
 |---|---|
 | **Kính mờ thời gian thực** | Làm mờ nền phía sau trực tiếp, có viền bắt sáng và bo góc mềm. Hỗ trợ 7 kiểu giao diện, chỉnh nhanh độ tối, độ mờ và chế độ màu (Hệ thống, Sáng, Tối). |
-| **Tương tác kính** | Khung hover kính trượt mượt theo từng biểu tượng trên taskbar và System Tray, bắt sáng nhẹ ở viền gần con trỏ và tạo gợn sáng khi bấm trên 4 kiểu kính (bật/tắt trong Cài đặt). |
+| **Tương tác kính** | Với Liquid Glass: viền kính bắt sáng nhẹ chỗ gần con trỏ và gợn sáng khi bấm (bật/tắt trong Cài đặt). Hover trên biểu tượng là hover gốc của Windows. |
 | **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền với thanh ứng dụng hoặc chia từng nhóm System Tray thành ô riêng. Có thể bật riêng hoặc dùng cùng lúc. |
 | **Giữ nguyên bản gốc** | Không thay thế thanh taskbar của Windows. Vẫn giữ đủ icon động ở khay (RunCat 365, UniKey), menu chuột phải, khay ẩn, Start Menu và xem trước cửa sổ. |
 | **Đủ 4 cạnh & căn lề** | Tự xoay bố cục ngay khi đổi vị trí taskbar (Dưới, Trên, Trái, Phải) hoặc căn lề (Trái, Giữa) trong Windows Settings. |

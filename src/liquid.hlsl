@@ -15,11 +15,9 @@ cbuffer Params : register(b0) {
     float interactive_on;
     float2 cursor_pos;
     float cursor_alpha;
-    float hover_alpha;
-    float4 hover_rect;
-    float2 pulse_pos;
     float pulse_age;
-    float _pad1;
+    float2 pulse_pos;
+    float2 _pad1;
     float4 pills[16];
     float4 radii[4];
 };
@@ -48,11 +46,6 @@ float4 ps_blur(VSOut inp) : SV_TARGET {
         acc += bgTex.SampleLevel(bgSamp, clamp(inp.uv - d, 0.001, 0.999), 0).rgb * W[i];
     }
     return float4(acc, 1.0);
-}
-
-float sdRoundBox(float2 p, float2 c, float2 h, float r) {
-    float2 q = abs(p - c) - h + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
 float sdPill(float2 p, int i) {
@@ -183,81 +176,7 @@ float4 glass_px(VSOut inp) {
     }
 
     if (interactive_on > 0.5) {
-        // 1. Raised glass lens locked onto the hovered icon (glides smoothly between icons)
-        if (hover_alpha > 0.005 && hover_rect.z > 2.0 && hover_rect.w > 2.0) {
-            float2 h_half = hover_rect.zw;
-            float h_rad = min(8.0 * scale, min(h_half.x, h_half.y));
-            float h_sdf = sdRoundBox(p, hover_rect.xy, h_half, h_rad);
-            float h_aa = max(fwidth(h_sdf), 0.75);
-            float h_mask = smoothstep(h_aa, -h_aa, h_sdf) * hover_alpha;
-
-            if (h_mask > 0.001) {
-                float2 h_grad = float2(
-                    sdRoundBox(p + float2(eps, 0.0), hover_rect.xy, h_half, h_rad)
-                        - sdRoundBox(p - float2(eps, 0.0), hover_rect.xy, h_half, h_rad),
-                    sdRoundBox(p + float2(0.0, eps), hover_rect.xy, h_half, h_rad)
-                        - sdRoundBox(p - float2(0.0, eps), hover_rect.xy, h_half, h_rad)
-                );
-                float h_glen = length(h_grad);
-                float2 h_nrm = (h_glen > 1e-4) ? (h_grad / h_glen) : float2(0.0, -1.0);
-                float h_top = smoothstep(0.2, -0.85, h_nrm.y);
-                float h_rim_w = lerp(0.36, lerp(0.55, 1.0, h_top), smoothstep(0.15, 0.85, abs(h_nrm.y)));
-                float h_fres = smoothstep(-1.15 * scale - h_aa * 0.5, -0.35 * scale, h_sdf) * (1.0 - smoothstep(-0.15 * scale, h_aa * 0.75, h_sdf));
-                float h_bg_lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-                float dark_boost = saturate(1.0 - h_bg_lum * 2.5);
-                float3 lens_col = col;
-
-                if (st == 6) {
-                    // Liquid Glass: pure curved meniscus refraction + subtle RGB prism + adaptive backdrop-lit 1px rim (zero white fill)
-                    float h_men = saturate(max(-h_sdf, 0.0) / (10.0 * scale));
-                    float h_h = sqrt(max(0.0, 1.0 - (1.0 - h_men) * (1.0 - h_men)));
-                    float h_rim_f = 1.0 - h_h;
-                    float h_bend = pow(h_rim_f, 1.75);
-                    float2 h_q = p - h_nrm * h_bend * 8.0 * scale;
-                    float2 h_prism = h_nrm * 0.9 * scale * smoothstep(-2.0 * scale, 0.0, h_sdf);
-                    float h_sharp = pow(h_rim_f, 0.8);
-                    lens_col = float3(
-                        lerp(frostAt(h_q + h_prism).r, clearAt(h_q + h_prism).r, h_sharp),
-                        lerp(frostAt(h_q).g, clearAt(h_q).g, h_sharp),
-                        lerp(frostAt(h_q - h_prism).b, clearAt(h_q - h_prism).b, h_sharp)
-                    );
-                    lens_col = saturateColor(lens_col, 1.35);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.035 * (1.0 - saturate(tint_alpha)));
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-
-                    float3 h_rsrc = frostAt(p + h_nrm * 2.5 * scale);
-                    float h_rlum = dot(h_rsrc, float3(0.2126, 0.7152, 0.0722));
-                    float3 h_rcol = lerp(float3(1.0, 1.0, 1.0), saturateColor(h_rsrc, 1.65), 0.35);
-                    float h_halo = smoothstep(-2.5 * scale, -0.35 * scale, h_sdf);
-                    lens_col = lerp(lens_col, h_rcol, h_halo * h_halo * (1.0 - h_fres) * (0.025 + 0.02 * h_top + 0.14 * h_rlum) * h_rim_w);
-                    lens_col = lerp(lens_col, h_rcol, h_fres * (0.26 + 0.18 * dark_boost + 0.08 * h_top + 0.36 * h_rlum) * h_rim_w);
-                } else if (st == 1) {
-                    // Crystal Clear: pure sharp clear backdrop + subtle edge bevel + crisp 1px specular rim (zero white fill)
-                    float h_edge = saturate(1.0 - max(-h_sdf, 0.0) / (6.0 * scale));
-                    lens_col = saturateColor(clearAt(p - h_nrm * pow(h_edge, 1.8) * 1.8 * scale), 1.08);
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha) * 0.85);
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.46 : 0.56) + 0.18 * dark_boost) * h_rim_w);
-                } else if (st == 3) {
-                    // Flat Frosted: pure frosted backdrop + crisp ultra-thin rim (zero white fill)
-                    lens_col = frostAt(p);
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-                    float h_thin = smoothstep(-0.95 * scale - h_aa * 0.5, -0.30 * scale, h_sdf) * (1.0 - smoothstep(-0.12 * scale, h_aa * 0.75, h_sdf));
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_thin * ((is_dark > 0.5 ? 0.30 : 0.38) + 0.16 * dark_boost) * h_rim_w);
-                } else {
-                    // Frosted Glass (0): pure frosted backdrop + crisp 1px top-biased rim (zero white fill)
-                    lens_col = frostAt(p);
-                    if (is_dark < 0.5) {
-                        lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), 0.04 * (1.0 - saturate(tint_alpha)));
-                    }
-                    lens_col = lerp(lens_col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
-                    lens_col = lerp(lens_col, float3(1.0, 1.0, 1.0), h_fres * ((is_dark > 0.5 ? 0.44 : 0.52) + 0.18 * dark_boost) * h_rim_w);
-                }
-
-                col = lerp(col, lens_col, h_mask);
-            }
-        }
-
-        // 2. Cursor-reactive specular rim (crisp thin rim, slightly brighter within 1-icon width)
+        // 1. Cursor-reactive specular rim (crisp thin rim, slightly brighter within 1-icon width)
         if (cursor_alpha > 0.005) {
             float2 d_rim = (p - cursor_pos) / (26.0 * scale);
             float rim_spot = exp(-dot(d_rim, d_rim) * 1.50) * cursor_alpha;
@@ -265,7 +184,7 @@ float4 glass_px(VSOut inp) {
             col = lerp(col, float3(1.0, 1.0, 1.0), spot_rim * rim_spot * (is_dark > 0.5 ? 0.88 : 0.95));
         }
 
-        // 3. Click press pulse (tight 1-icon light wave over 240ms)
+        // 2. Click press pulse (tight 1-icon light wave over 240ms)
         if (pulse_age < 0.99) {
             float dist_p = length(p - pulse_pos);
             float ring_r = (5.0 + pulse_age * 22.0) * scale;

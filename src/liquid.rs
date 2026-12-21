@@ -51,7 +51,6 @@ const MAX_PILLS: usize = 16;
 const PILL_TRACK_STEP: f32 = 8.0;
 /// How long the pill targets may stand still before a motion counts as over.
 const PILL_TRACK_PAUSE: Duration = Duration::from_millis(60);
-const MAX_BUTTONS: usize = 48;
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
@@ -99,8 +98,6 @@ struct Shared {
     style: u32,
     dark: u32,
     pills: [PillRect; MAX_PILLS],
-    button_count: u32,
-    buttons: [[f32; 4]; MAX_BUTTONS],
 }
 
 const VS_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/liquid_vs.cso"));
@@ -122,11 +119,9 @@ struct ShaderParams {
     interactive_on: f32,
     cursor_pos: [f32; 2],
     cursor_alpha: f32,
-    hover_alpha: f32,
-    hover_rect: [f32; 4],
-    pulse_pos: [f32; 2],
     pulse_age: f32,
-    _pad1: f32,
+    pulse_pos: [f32; 2],
+    _pad1: [f32; 2],
     pills: [[f32; 4]; MAX_PILLS],
     radii: [[f32; 4]; MAX_PILLS / 4],
 }
@@ -275,8 +270,6 @@ struct Frame {
     interactive_on: bool,
     cursor_pos: [f32; 2],
     cursor_alpha: f32,
-    hover_rect: [f32; 4],
-    hover_alpha: f32,
     pulse_pos: [f32; 2],
     pulse_age: f32,
 }
@@ -666,8 +659,6 @@ impl Overlay {
             interactive_on,
             cursor_pos,
             cursor_alpha,
-            hover_rect,
-            hover_alpha,
             pulse_pos,
             pulse_age,
         } = *frame;
@@ -692,8 +683,6 @@ impl Overlay {
             interactive_on: if interactive_on { 1.0 } else { 0.0 },
             cursor_pos,
             cursor_alpha,
-            hover_alpha,
-            hover_rect,
             pulse_pos,
             pulse_age,
             ..Default::default()
@@ -834,8 +823,6 @@ unsafe fn run(bridge: Bridge) {
     let mut last_tick = Instant::now();
     let mut smooth_cursor = [0.0f32, 0.0f32];
     let mut cursor_alpha = 0.0f32;
-    let mut smooth_hover = [0.0f32, 0.0f32, 0.0f32, 0.0f32];
-    let mut hover_alpha = 0.0f32;
     let mut prev_lbutton = false;
     let mut pulse_pos = [0.0f32, 0.0f32];
     let mut pulse_start: Option<Instant> = None;
@@ -962,22 +949,17 @@ unsafe fn run(bridge: Bridge) {
         }
 
         let scale = (GetDpiForWindow(tray) as f32 / 96.0).max(1.0);
-        let btn_count = (shared.button_count as usize).min(MAX_BUTTONS);
-        let buttons = &shared.buttons[..btn_count];
-
         let mut pulse_age = 1.0f32;
-        let mut hover_settling = false;
         let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
         let near_bar = got_pt && pt.x >= rc.left - 12 && pt.x <= rc.right + 12 && pt.y >= rc.top - 12 && pt.y <= rc.bottom + 12;
         if interactive_on {
             let in_bar = near_bar;
             let mut target_ca = 0.0f32;
-            let mut target_ha = 0.0f32;
             if in_bar {
                 let cx = (pt.x - rc.left) as f32;
                 let cy = (pt.y - rc.top) as f32;
-                // The rim light and hover follow the cursor only over the glass itself, not the bar's edges or gaps.
+                // The rim light follows the cursor only over the glass itself, not the bar's edges or gaps.
                 let over_glass = render_pills.iter().any(|p| cx >= p.x && cx <= p.x + p.w && cy >= p.y && cy <= p.y + p.h);
                 if over_glass {
                     target_ca = 1.0;
@@ -988,61 +970,6 @@ unsafe fn run(bridge: Bridge) {
                     let ck = 1.0 - (-dt * 24.0).exp();
                     smooth_cursor[0] += (cx - smooth_cursor[0]) * ck;
                     smooth_cursor[1] += (cy - smooth_cursor[1]) * ck;
-                }
-                if let Some(&[bx, by, bw, bh]) = buttons.iter().find(|b| {
-                    over_glass && cx >= b[0] - 1.0 && cx <= b[0] + b[2] + 1.0 && cy >= b[1] - 1.0 && cy <= b[1] + b[3] + 1.0
-                }) {
-                    let bcx = bx + bw * 0.5;
-                    let bcy = by + bh * 0.5;
-                    let edge_pad = 2.5 * scale;
-                    let mut hcx = bcx;
-                    let mut hcy = bcy;
-                    let mut hhw = (bw * 0.5 - 2.0 * scale).max(10.0);
-                    let mut hhh = (bh * 0.5 - edge_pad).max(10.0);
-                    if let Some(&PillRect { x: px, y: py, w: pw, h: ph, .. }) = render_pills.iter().find(|p| {
-                        bcx >= p.x - 2.0 && bcx <= p.x + p.w + 2.0 && bcy >= p.y - 2.0 && bcy <= p.y + p.h + 2.0
-                    }) {
-                        if pw >= ph {
-                            // Horizontal pill: stay centered on the icon and trim 2px off the bottom edge to match visual icon center
-                            let max_h = (bcy - (py + edge_pad)).min((py + ph - edge_pad) - bcy);
-                            hhh = hhh.min(max_h).max(10.0);
-                            hcy -= 0.5 * scale;
-                            hhh = (hhh - 0.5 * scale).max(10.0);
-                            let min_x = px + edge_pad;
-                            let max_x = px + pw - edge_pad;
-                            let l = (hcx - hhw).max(min_x);
-                            let r = (hcx + hhw).min(max_x);
-                            if r > l + 4.0 {
-                                hcx = (l + r) * 0.5;
-                                hhw = (r - l) * 0.5;
-                            }
-                        } else {
-                            // Vertical pill: stay centered on the icon (bcx) and bound half-width symmetrically inside pill
-                            let max_w = (bcx - (px + edge_pad)).min((px + pw - edge_pad) - bcx);
-                            hhw = hhw.min(max_w).max(10.0);
-                            let min_y = py + edge_pad;
-                            let max_y = py + ph - edge_pad;
-                            let t = (hcy - hhh).max(min_y);
-                            let b = (hcy + hhh).min(max_y);
-                            if b > t + 4.0 {
-                                hcy = (t + b) * 0.5;
-                                hhh = (b - t) * 0.5;
-                            }
-                        }
-                    }
-                    let target_rect = [hcx, hcy, hhw, hhh];
-                    target_ha = 1.0;
-                    if hover_alpha < 0.02 {
-                        smooth_hover = target_rect;
-                    } else {
-                        let hk = 1.0 - (-dt * 22.0).exp();
-                        for i in 0..4 {
-                            smooth_hover[i] += (target_rect[i] - smooth_hover[i]) * hk;
-                            if (target_rect[i] - smooth_hover[i]).abs() > 0.25 {
-                                hover_settling = true;
-                            }
-                        }
-                    }
                 }
                 let ldown = (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
                     windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON as i32,
@@ -1058,8 +985,6 @@ unsafe fn run(bridge: Bridge) {
             let ak = 1.0 - (-dt * 14.0).exp();
             cursor_alpha += (target_ca - cursor_alpha) * ak;
             if (target_ca - cursor_alpha).abs() < 0.005 { cursor_alpha = target_ca; }
-            hover_alpha += (target_ha - hover_alpha) * ak;
-            if (target_ha - hover_alpha).abs() < 0.005 { hover_alpha = target_ha; }
             if let Some(p0) = pulse_start {
                 let age = now.duration_since(p0).as_secs_f32() / 0.24;
                 if age >= 1.0 {
@@ -1070,7 +995,6 @@ unsafe fn run(bridge: Bridge) {
             }
         } else {
             cursor_alpha = 0.0;
-            hover_alpha = 0.0;
             prev_lbutton = false;
             pulse_start = None;
         }
@@ -1079,8 +1003,7 @@ unsafe fn run(bridge: Bridge) {
         let moving = o.revealing()
             || pills_settling
             || style_fading
-            || hover_settling
-            || (interactive_on && (cursor_alpha > 0.005 || hover_alpha > 0.005 || pulse_start.is_some()));
+            || (interactive_on && (cursor_alpha > 0.005 || pulse_start.is_some()));
 
         if o.place(tray, rc).is_err() {
             let _ = WaitForSingleObject(bridge.changed, 250);
@@ -1104,8 +1027,6 @@ unsafe fn run(bridge: Bridge) {
             interactive_on,
             cursor_pos: smooth_cursor,
             cursor_alpha,
-            hover_rect: smooth_hover,
-            hover_alpha,
             pulse_pos,
             pulse_age,
         };
@@ -1151,8 +1072,8 @@ mod tests {
     #[test]
     fn layouts_match_the_tap_and_hlsl() {
         assert_eq!(size_of::<PillRect>(), 20);
-        assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS + 4 + 16 * MAX_BUTTONS);
+        assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
-        assert_eq!(size_of::<ShaderParams>(), 96 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
+        assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
     }
 }

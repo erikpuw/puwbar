@@ -182,10 +182,9 @@ fn format_glass_cfg(
     popup_blur: u32,
     tray_layout: u32,
     popup_theme: u32,
-    interactive: bool,
 ) -> String {
     format!(
-        "{:02x}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{:02x}:{}:{}:{}:{}:{}:{}:{}:{}",
         surfaces & SURF_ALL,
         style as u32,
         theme.min(2),
@@ -195,7 +194,6 @@ fn format_glass_cfg(
         popup_blur.min(30),
         tray_layout.min(3),
         popup_theme.min(2),
-        u32::from(interactive),
     )
 }
 
@@ -210,7 +208,6 @@ fn sync_glass_cfg_file(
     popup_blur: u32,
     tray_layout: u32,
     popup_theme: u32,
-    interactive: bool,
 ) {
     static ACL_GRANTED: std::sync::Once = std::sync::Once::new();
     let cfg = std::env::temp_dir().join("puwbar_dark_tint.cfg");
@@ -226,7 +223,6 @@ fn sync_glass_cfg_file(
             popup_blur,
             tray_layout,
             popup_theme,
-            interactive,
         ),
     )
     .is_ok()
@@ -330,7 +326,6 @@ unsafe fn sync_current_glass_cfg() {
         read_popup_blur(),
         read_tray_layout(),
         read_popup_theme(),
-        read_interactive_glass(),
     );
 }
 
@@ -500,8 +495,6 @@ pub(crate) fn apply_tray_layout(layout: u32) {
 pub(crate) fn apply_interactive_glass(on: bool) {
     unsafe {
         save_interactive_glass(on);
-        sync_current_glass_cfg();
-        signal_reload();
     }
     crate::liquid::set_interactive(on);
 }
@@ -1382,14 +1375,14 @@ mod tests {
         assert_eq!(TaskbarStyle::from_u32(5), TaskbarStyle::Windows11);
         assert_eq!(TaskbarStyle::from_u32(6), TaskbarStyle::LiquidGlass);
         assert_eq!(TaskbarStyle::from_u32(99), TaskbarStyle::FrostedGlass);
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0, true), "ff:0:0:20:35:6:12:0:0:1");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "ff:0:0:20:35:6:12:0:0");
         assert_eq!(
-            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50, 0, 20, 1, 2, false),
-            "09:1:1:0:50:0:20:1:2:0"
+            format_glass_cfg(SURF_START_MENU | SURF_CALENDAR, TaskbarStyle::CrystalClear, 1, 0, 50, 0, 20, 1, 2),
+            "09:1:1:0:50:0:20:1:2"
         );
-        assert_eq!(format_glass_cfg(SURF_SEARCH, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0, true), "80:0:0:20:35:6:12:0:0:1");
-        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1, true), "00:2:2:100:100:30:30:2:1:1");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9, false), "ff:3:2:100:100:30:30:3:2:0");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0, true), "ff:5:0:20:35:6:12:0:0:1");
+        assert_eq!(format_glass_cfg(SURF_SEARCH, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0), "80:0:0:20:35:6:12:0:0");
+        assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1), "00:2:2:100:100:30:30:2:1");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9), "ff:3:2:100:100:30:30:3:2");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0), "ff:5:0:20:35:6:12:0:0");
     }
 }

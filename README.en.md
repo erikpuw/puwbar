@@ -20,7 +20,7 @@
 | Feature | What it does |
 |---|---|
 | **Real-time frosted glass** | Blurs the backdrop live with a light-catching rim and soft rounded corners. Includes 7 styles and direct controls for darkness, blur, and tone (System, Light, Dark). |
-| **Interactive glass** | Gliding glass hover frame across taskbar and System Tray icons, a subtle rim highlight near the pointer, and a light ripple on click for the 4 glass styles (toggleable in Settings). |
+| **Interactive glass** | For Liquid Glass: the glass rim lights up a little near the pointer and ripples on click (toggle in Settings). Hovering an icon shows Windows' own hover. |
 | **Merge & split System Tray** | Merge the System Tray with the taskbar into one continuous bar, or split System Tray groups into separate pills. Both options work alone or together. |
 | **Native behavior intact** | Keeps Windows Explorer untouched. Live tray icons (RunCat 365, UniKey), right-click menus, the overflow flyout, Start Menu, and window previews all work normally. |
 | **All 4 edges & alignment** | Adapts right away when you move the taskbar (Bottom, Top, Left, Right) or change alignment (Left, Center) in Windows Settings. |
