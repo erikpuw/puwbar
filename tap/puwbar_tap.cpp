@@ -1782,7 +1782,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         }
 
         double joinGap = split ? 4.0 : 8.0;
-        // Glass drawn past the tray's own extent along the bar: the single pill pads 4 DIP, split pills end 1 DIP
+        // Glass drawn past the tray's own extent along the bar: before the side inset both ends share (sideIn in
+        // PublishLiquidPills), the single pill pads 4 DIP, split pills end 1 DIP
         // inside their last child (the thin Show desktop strip included), so the glass is centred, not the grid.
         double trayGlassEnd = (vertical ? trayH : trayW) + 4.0;
         if (split) {
@@ -1935,7 +1936,7 @@ static void PublishLiquidPills() {
     double winH = (rc.bottom - rc.top) / scale;
     TaskbarEdge edge = GetTaskbarEdge();
     bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
-    double topIn = (edge == TaskbarEdge::Top ? 4.0 : 2.0);
+    double topIn = (edge == TaskbarEdge::Top ? 4.0 : 3.0);
     double botIn = (edge == TaskbarEdge::Top ? 2.0 : 4.0);
     float radiusPx = static_cast<float>(PillRadius(cfg.style) * scale);
     UpdateGlassHitClips(vertical, winW, winH, topIn, botIn);
@@ -1953,7 +1954,11 @@ static void PublishLiquidPills() {
         return false;
     };
 
+    // Every pill's left and right edges come in by the same amount, so the glass stays centred (SyncMergedDockShift).
+    double sideIn = vertical ? 0.0 : 2.0;
     auto makeDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
+        x0 += sideIn;
+        x1 -= sideIn;
         return LiquidPillRect{
             static_cast<float>(std::round(x0 * scale)),
             static_cast<float>(std::round(y0 * scale)),
@@ -2071,7 +2076,7 @@ static void PublishLiquidPills() {
                         auto endOf = [vertical](LiquidPillRect const& r) { return vertical ? r.y + r.h : r.x + r.w; };
                         auto last = std::max_element(splitTrayPills.begin(), splitTrayPills.end(),
                             [&](LiquidPillRect const& a, LiquidPillRect const& b) { return endOf(a) < endOf(b); });
-                        float endPx = static_cast<float>(std::round((showDesktopEnd - 1.0) * scale));
+                        float endPx = static_cast<float>(std::round((showDesktopEnd - 1.0 - sideIn) * scale));
                         if (!vertical) {
                             last->w = (std::max)(last->w, endPx - last->x);
                         } else {
