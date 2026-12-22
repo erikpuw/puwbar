@@ -1,17 +1,18 @@
 use crate::autostart::{
-    configure_autostart, remove_autostart, stop_running_puwbar, wide, AutostartOutcome,
+    configure_autostart, remove_autostart, run_as_admin, stop_running_puwbar, wide,
+    AutostartOutcome,
 };
 use crate::shortcut::create_shortcut;
 use flate2::read::GzDecoder;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     },
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
@@ -26,6 +27,15 @@ const APP_ICON_ICO: &[u8] = include_bytes!("../../../assets/puwbar.ico");
 const LICENSE_TXT: &str = include_str!("../../../LICENSE");
 
 const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PuwBar";
+
+const EXE_NAME: &str = "puwbar.exe";
+const ICON_NAME: &str = "puwbar.ico";
+const LICENSE_NAME: &str = "LICENSE.txt";
+const UNINSTALLER_NAME: &str = "puwbar-uninstall.exe";
+
+/// Arguments of the elevated helper process, each followed by the install directory.
+pub const WRITE_FILES_ARG: &str = "--write-files";
+pub const REMOVE_FILES_ARG: &str = "--remove-files";
 
 pub struct InstallOptions {
     pub install_dir: PathBuf,
@@ -47,6 +57,42 @@ pub fn default_install_dir() -> PathBuf {
     } else {
         PathBuf::from(r"C:\Program Files\PuwBar")
     }
+}
+
+/// The directory to act on: where this uninstaller sits, else where PuwBar is already installed, else the default.
+pub fn current_install_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| uninstaller_dir(&exe))
+        .or_else(registered_install_dir)
+        .unwrap_or_else(default_install_dir)
+}
+
+fn uninstaller_dir(exe: &Path) -> Option<PathBuf> {
+    let is_uninstaller = exe.file_name()?.eq_ignore_ascii_case(UNINSTALLER_NAME);
+    is_uninstaller.then(|| exe.parent().map(Path::to_path_buf))?
+}
+
+fn registered_install_dir() -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut bytes = size_of_val(&buf) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(UNINSTALL_REG_SUBKEY).as_ptr(),
+            wide("InstallLocation").as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0)?;
+    let dir = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    dir.join(EXE_NAME).exists().then_some(dir)
 }
 
 pub fn start_menu_shortcut_path() -> Option<PathBuf> {
@@ -79,30 +125,13 @@ pub fn decompress_payload() -> Result<Vec<u8>, String> {
 }
 
 pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
-    let exe_bytes = decompress_payload()?;
-    fs::create_dir_all(&opts.install_dir)
-        .map_err(|e| format!("Không tạo được thư mục {}: {e}", opts.install_dir.display()))?;
-
-    let target_exe = opts.install_dir.join("puwbar.exe");
-    let target_ico = opts.install_dir.join("puwbar.ico");
-    let target_license = opts.install_dir.join("LICENSE.txt");
-    let uninstaller_exe = opts.install_dir.join("puwbar-uninstall.exe");
+    let target_exe = opts.install_dir.join(EXE_NAME);
+    let target_ico = opts.install_dir.join(ICON_NAME);
+    let uninstaller_exe = opts.install_dir.join(UNINSTALLER_NAME);
 
     // Stop any existing PuwBar instance and wait for it: a leftover one locks `puwbar.exe` and blocks new launches.
     stop_running_puwbar(&target_exe)?;
-
-    fs::write(&target_exe, &exe_bytes).map_err(|e| {
-        format!("Không ghi được puwbar.exe (hãy thoát PuwBar đang chạy rồi thử lại): {e}")
-    })?;
-    fs::write(&target_ico, APP_ICON_ICO)
-        .map_err(|e| format!("Không ghi được puwbar.ico: {e}"))?;
-    let _ = fs::write(&target_license, LICENSE_TXT);
-
-    if let Ok(self_exe) = std::env::current_exe() {
-        if self_exe != uninstaller_exe {
-            let _ = fs::copy(&self_exe, &uninstaller_exe);
-        }
-    }
+    with_elevation(write_files(&opts.install_dir), WRITE_FILES_ARG, &opts.install_dir)?;
 
     if opts.create_start_menu {
         if let Some(lnk) = start_menu_shortcut_path() {
@@ -128,7 +157,8 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
         }
     }
 
-    let estimated_kb = ((exe_bytes.len() as u64) / 1024).max(1) as u32;
+    let exe_size = fs::metadata(&target_exe).map_or(0, |m| m.len());
+    let estimated_kb = (exe_size / 1024).max(1) as u32;
     register_uninstall_entry(&opts.install_dir, &target_ico, &uninstaller_exe, estimated_kb)?;
 
     let autostart = configure_autostart(opts.enable_startup_task, &target_exe);
@@ -140,8 +170,8 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
 }
 
 pub fn perform_uninstall(install_dir: &Path) -> Result<(), String> {
-    let target_exe = install_dir.join("puwbar.exe");
-    stop_running_puwbar(&target_exe)?;
+    stop_running_puwbar(&install_dir.join(EXE_NAME))?;
+    with_elevation(remove_files(install_dir), REMOVE_FILES_ARG, install_dir)?;
     remove_autostart();
 
     if let Some(lnk) = start_menu_shortcut_path() {
@@ -151,12 +181,72 @@ pub fn perform_uninstall(install_dir: &Path) -> Result<(), String> {
         let _ = fs::remove_file(lnk);
     }
     unregister_uninstall_entry();
-
-    let _ = fs::remove_file(&target_exe);
-    let _ = fs::remove_file(install_dir.join("puwbar.ico"));
-    let _ = fs::remove_file(install_dir.join("LICENSE.txt"));
-    let _ = fs::remove_dir(install_dir);
     Ok(())
+}
+
+/// Puts the program files in `dir`. Also run by the elevated helper process, see `with_elevation`.
+pub fn write_files(dir: &Path) -> io::Result<()> {
+    let exe_bytes = decompress_payload().map_err(io::Error::other)?;
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(EXE_NAME), exe_bytes)?;
+    fs::write(dir.join(ICON_NAME), APP_ICON_ICO)?;
+    fs::write(dir.join(LICENSE_NAME), LICENSE_TXT)?;
+    let self_exe = std::env::current_exe()?;
+    let uninstaller = dir.join(UNINSTALLER_NAME);
+    if self_exe != uninstaller {
+        fs::copy(self_exe, uninstaller)?;
+    }
+    Ok(())
+}
+
+/// Removes the program files, then `dir` itself when nothing else is in it.
+pub fn remove_files(dir: &Path) -> io::Result<()> {
+    for name in [EXE_NAME, ICON_NAME, LICENSE_NAME] {
+        ignore_missing(fs::remove_file(dir.join(name)))?;
+    }
+    // A running exe cannot be deleted but can be moved, and usually it is the uninstaller itself that runs this.
+    let temp = std::env::temp_dir();
+    let uninstaller = dir.join(UNINSTALLER_NAME);
+    if fs::remove_file(&uninstaller).is_err() {
+        let moved = temp.join(format!("puwbar-uninstall-{}.exe", std::process::id()));
+        ignore_missing(fs::rename(&uninstaller, moved))?;
+    }
+    // The working directory is often `dir`, which would keep it from being removed.
+    let _ = std::env::set_current_dir(temp);
+    let _ = fs::remove_dir(dir);
+    Ok(())
+}
+
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// When `result` was denied (Program Files and the like), redoes the same step in an elevated copy of this exe.
+/// Only the file step is elevated: shortcuts and registry entries must stay with the user who runs the installer.
+fn with_elevation(result: io::Result<()>, step_arg: &str, dir: &Path) -> Result<(), String> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let elevated = std::env::current_exe().is_ok_and(|exe| {
+                run_as_admin(&exe.to_string_lossy(), &format!("{step_arg} {}", quote_arg(dir)))
+            });
+            if elevated {
+                Ok(())
+            } else {
+                Err(format!("Cần quyền quản trị viên để thay đổi thư mục {}.", dir.display()))
+            }
+        }
+        other => other.map_err(|e| format!("Lỗi với thư mục {}: {e}", dir.display())),
+    }
+}
+
+/// Quotes a path as one command-line argument; a trailing backslash would otherwise escape the closing quote.
+fn quote_arg(path: &Path) -> String {
+    let text = path.display().to_string();
+    let extra = if text.ends_with('\\') { "\\" } else { "" };
+    format!("\"{text}{extra}\"")
 }
 
 pub fn launch_installed_app(exe_path: &Path) {
@@ -275,6 +365,19 @@ mod tests {
     fn default_install_dir_ends_with_puwbar() {
         let dir = default_install_dir();
         assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("PuwBar"));
+    }
+
+    #[test]
+    fn uninstaller_targets_its_own_directory() {
+        let dir = Path::new(r"C:\Program Files\PuwBar");
+        assert_eq!(uninstaller_dir(&dir.join("PuwBar-Uninstall.exe")).as_deref(), Some(dir));
+        assert_eq!(uninstaller_dir(&dir.join("puwbar-setup-v1.0.27-x64.exe")), None);
+    }
+
+    #[test]
+    fn directory_argument_survives_spaces_and_trailing_backslash() {
+        assert_eq!(quote_arg(Path::new(r"C:\Program Files\PuwBar")), r#""C:\Program Files\PuwBar""#);
+        assert_eq!(quote_arg(Path::new(r"D:\My Apps\")), r#""D:\My Apps\\""#);
     }
 
     #[test]

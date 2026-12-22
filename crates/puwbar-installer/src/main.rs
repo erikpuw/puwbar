@@ -8,8 +8,8 @@ mod shortcut;
 use autostart::{wide, AutostartOutcome};
 use d2d::D2d;
 use install::{
-    default_install_dir, launch_installed_app, perform_install, perform_uninstall, InstallOptions,
-    APP_NAME, APP_VERSION,
+    current_install_dir, launch_installed_app, perform_install, perform_uninstall, remove_files,
+    write_files, InstallOptions, APP_NAME, APP_VERSION, REMOVE_FILES_ARG, WRITE_FILES_ARG,
 };
 use std::{
     mem::size_of,
@@ -877,6 +877,17 @@ unsafe extern "system" fn wnd_proc(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let [_, step, dir] = args.as_slice() {
+        let dir = PathBuf::from(dir);
+        let result = match step.as_str() {
+            WRITE_FILES_ARG => Some(write_files(&dir)),
+            REMOVE_FILES_ARG => Some(remove_files(&dir)),
+            _ => None,
+        };
+        if let Some(result) = result {
+            std::process::exit(i32::from(result.is_err()));
+        }
+    }
     let self_is_uninstaller = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
@@ -885,7 +896,7 @@ fn main() {
 
     if args.iter().any(|a| a == "--silent-install" || a == "/S") {
         let opts = InstallOptions {
-            install_dir: default_install_dir(),
+            install_dir: current_install_dir(),
             create_start_menu: true,
             create_desktop: false,
             enable_startup_task: true,
@@ -894,7 +905,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--silent-uninstall") {
-        let dir = default_install_dir();
+        let dir = current_install_dir();
         let _ = perform_uninstall(&dir);
         return;
     }
@@ -983,7 +994,7 @@ fn main() {
             is_vi: true,
             theme,
             dpi,
-            install_dir: default_install_dir().display().to_string(),
+            install_dir: current_install_dir().display().to_string(),
             create_start_menu: true,
             create_desktop: false,
             enable_startup_task: true,

@@ -160,7 +160,7 @@ pub fn build_task_xml(exe: &Path, user: &str) -> String {
     )
 }
 
-fn run_as_admin(program: &str, args: &str) -> bool {
+pub fn run_as_admin(program: &str, args: &str) -> bool {
     let verb = wide("runas");
     let file = wide(program);
     let params = wide(args);
