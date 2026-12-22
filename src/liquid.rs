@@ -4,7 +4,7 @@
 //! publishes their rectangles (pixels, relative to `Shell_TrayWnd`) through shared memory. This thread keeps a window
 //! of the taskbar's size right under the taskbar, captures what lies behind it with Desktop Duplication (the tap keeps
 //! the taskbar out of it, and this window excludes itself) and renders the glass: refraction that bends the backdrop
-//! near the rim, a slight RGB prism, the sharp backdrop showing through at the rim, a saturation lift, a rim line lit
+//! near the rim, an RGB prism that follows that bend, the sharp backdrop showing through at the rim, a saturation lift, a rim line lit
 //! by the backdrop's own colour and a thin shadow clinging to the side walls.
 
 use std::sync::atomic::{fence, AtomicBool, AtomicI32, Ordering};

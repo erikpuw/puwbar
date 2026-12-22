@@ -66,7 +66,7 @@ Chọn trực tiếp trong bảng Cài đặt (bấm chuột trái vào icon ở
 
 **Windows 11**: dùng màu gốc của Windows 11 theo chế độ Sáng/Tối hệ thống, bo góc mềm, không trong suốt.
 
-**Liquid Glass**: kiểu kính lỏng với nền uốn cong nhẹ ở viền và tách màu nhẹ như qua thấu kính. Viền trên dưới ăn màu theo hình nền và vẫn chỉnh được độ tối, độ mờ, chế độ màu. Kiểu này hiển thị trên màn hình chính và có thể không xuất hiện trong một số phần mềm quay màn hình như OBS (Display Capture).
+**Liquid Glass**: kiểu kính lỏng với nền uốn cong nhẹ ở viền như qua thấu kính. Chỗ nào uốn cong nhiều thì màu tách ra rõ hơn. Viền trên dưới ăn màu theo hình nền và vẫn chỉnh được độ tối, độ mờ, chế độ màu. Kiểu này hiển thị trên màn hình chính và có thể không xuất hiện trong một số phần mềm quay màn hình như OBS (Display Capture).
 
 ## Cài đặt và dùng
 

@@ -112,9 +112,11 @@ float4 glass_px(VSOut inp) {
         float height = sqrt(max(0.0, 1.0 - (1.0 - meniscus) * (1.0 - meniscus)));
         float rim_f = 1.0 - height;
         float bend = pow(rim_f, 1.85);
-        float2 q = p - nrm * bend * 24.0 * scale;
+        float2 refr = nrm * bend * 24.0 * scale;
+        float2 q = p - refr;
 
-        float2 prism = nrm * 1.5 * scale * smoothstep(-2.0 * scale, 0.0, sdf);
+        // Dispersion: red bends less and blue more, in proportion to the refraction itself.
+        float2 prism = refr * 0.18;
         float sharp_mix = pow(rim_f, 0.8);
         col = float3(
             lerp(frostAt(q + prism).r, clearAt(q + prism).r, sharp_mix),

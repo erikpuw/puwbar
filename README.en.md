@@ -66,7 +66,7 @@ Pick a style in Settings (left-click the tray icon).
 
 **Windows 11**: uses the native Windows 11 color following your Light/Dark mode, with soft rounded corners and no transparency.
 
-**Liquid Glass**: curved glass edges that bend the background slightly like a lens, with a rim that picks up colors from behind it. Darkness, blur, and tone sliders still apply. This style renders on the main monitor and may not appear in some screen recorders such as OBS Display Capture.
+**Liquid Glass**: curved glass edges that bend the background slightly like a lens, with a rim that picks up colors from behind it. Colors split more where the glass bends more. Darkness, blur, and tone sliders still apply. This style renders on the main monitor and may not appear in some screen recorders such as OBS Display Capture.
 
 ## Install & usage
 
