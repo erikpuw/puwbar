@@ -88,8 +88,8 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
     let target_license = opts.install_dir.join("LICENSE.txt");
     let uninstaller_exe = opts.install_dir.join("puwbar-uninstall.exe");
 
-    // Stop any existing PuwBar instance cleanly so overwriting `puwbar.exe` never fails with sharing violation.
-    stop_running_puwbar(&target_exe);
+    // Stop any existing PuwBar instance and wait for it: a leftover one locks `puwbar.exe` and blocks new launches.
+    stop_running_puwbar(&target_exe)?;
 
     fs::write(&target_exe, &exe_bytes).map_err(|e| {
         format!("Không ghi được puwbar.exe (hãy thoát PuwBar đang chạy rồi thử lại): {e}")
@@ -141,7 +141,7 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
 
 pub fn perform_uninstall(install_dir: &Path) -> Result<(), String> {
     let target_exe = install_dir.join("puwbar.exe");
-    stop_running_puwbar(&target_exe);
+    stop_running_puwbar(&target_exe)?;
     remove_autostart();
 
     if let Some(lnk) = start_menu_shortcut_path() {

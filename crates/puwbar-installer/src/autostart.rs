@@ -1,23 +1,24 @@
 use std::{
     mem::size_of,
     path::{Path, PathBuf},
-    ptr::null_mut,
+    ptr::{null, null_mut},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Foundation::{CloseHandle, GetLastError, ERROR_FILE_NOT_FOUND},
     System::{
         Registry::{
             RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER,
             KEY_SET_VALUE, REG_SZ,
         },
         Threading::{
-            GetExitCodeProcess, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+            GetExitCodeProcess, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
+            EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
         },
     },
     UI::{
         Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
-        WindowsAndMessaging::SW_HIDE,
+        WindowsAndMessaging::{FindWindowW, PostMessageW, SW_HIDE, WM_CLOSE},
     },
 };
 
@@ -25,6 +26,8 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "PuwBar";
 const TASK_NAME: &str = "PuwBar";
 const STOP_EVENT_NAME: &str = "Local\\PuwBar.StopEvent";
+const SESSION_MUTEX_NAME: &str = "Local\\PuwBar.Session";
+const HOST_WINDOW_CLASS: &str = "PuwBar.Host";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutostartOutcome {
@@ -37,15 +40,63 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Signals any running `puwbar.exe` to restore the native taskbar and exit cleanly
-/// before overwriting or removing the binary.
-pub fn stop_running_puwbar(target_exe: &Path) {
-    let event_name = wide(STOP_EVENT_NAME);
+/// Asks a running PuwBar to quit through its host window, which restores the native taskbar and releases the session.
+fn request_close() -> bool {
     unsafe {
-        let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
-        if !ev.is_null() && ev != INVALID_HANDLE_VALUE {
+        let hwnd = FindWindowW(wide(HOST_WINDOW_CLASS).as_ptr(), null());
+        !hwnd.is_null() && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
+    }
+}
+
+fn signal_stop_event() {
+    unsafe {
+        let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide(STOP_EVENT_NAME).as_ptr());
+        if !ev.is_null() {
             SetEvent(ev);
             CloseHandle(ev);
+        }
+    }
+}
+
+fn session_running(mutex_name: &str) -> bool {
+    unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(mutex_name).as_ptr());
+        if mutex.is_null() {
+            // Any other error (access denied) means the lock exists but belongs to an elevated PuwBar.
+            return GetLastError() != ERROR_FILE_NOT_FOUND;
+        }
+        CloseHandle(mutex);
+        true
+    }
+}
+
+fn wait_session_end(mutex_name: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while session_running(mutex_name) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Makes any running `puwbar.exe` restore the native taskbar and exit before its binary is overwritten or removed.
+/// Fails while the old session is alive: it holds the session lock, so a newly installed PuwBar would exit at once.
+pub fn stop_running_puwbar(target_exe: &Path) -> Result<(), String> {
+    if session_running(SESSION_MUTEX_NAME) {
+        if !request_close() {
+            signal_stop_event();
+        }
+        if !wait_session_end(SESSION_MUTEX_NAME, Duration::from_secs(8)) {
+            // Up to v1.0.26 the stop event only restored the taskbar and left the process running, and an elevated
+            // one also refuses the window message. Restore the taskbar first, then end the leftover process.
+            signal_stop_event();
+            std::thread::sleep(Duration::from_millis(500));
+            run_as_admin("taskkill.exe", "/F /IM puwbar.exe");
+            if !wait_session_end(SESSION_MUTEX_NAME, Duration::from_secs(3)) {
+                return Err("PuwBar cũ vẫn đang chạy. Hãy thoát PuwBar (Ctrl+Alt+Shift+X) rồi thử lại.".into());
+            }
         }
     }
 
@@ -64,6 +115,7 @@ pub fn stop_running_puwbar(target_exe: &Path) {
         }
         std::thread::sleep(Duration::from_millis(120));
     }
+    Ok(())
 }
 
 fn task_file() -> PathBuf {
@@ -108,9 +160,9 @@ pub fn build_task_xml(exe: &Path, user: &str) -> String {
     )
 }
 
-fn schtasks_as_admin(args: &str) -> bool {
+fn run_as_admin(program: &str, args: &str) -> bool {
     let verb = wide("runas");
-    let file = wide("schtasks.exe");
+    let file = wide(program);
     let params = wide(args);
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -168,7 +220,7 @@ pub fn configure_autostart(enable: bool, target_exe: &Path) -> AutostartOutcome 
     if !enable {
         set_run_entry(None);
         if task_file().exists() {
-            let _ = schtasks_as_admin(&format!("/delete /tn {TASK_NAME} /f"));
+            let _ = run_as_admin("schtasks.exe", &format!("/delete /tn {TASK_NAME} /f"));
         }
         return AutostartOutcome::Disabled;
     }
@@ -186,7 +238,7 @@ pub fn configure_autostart(enable: bool, target_exe: &Path) -> AutostartOutcome 
         .collect();
 
     let created = std::fs::write(&xml_file, utf16).is_ok()
-        && schtasks_as_admin(&format!(
+        && run_as_admin("schtasks.exe", &format!(
             "/create /tn {TASK_NAME} /xml \"{}\" /f",
             xml_file.display()
         ));
@@ -204,13 +256,29 @@ pub fn configure_autostart(enable: bool, target_exe: &Path) -> AutostartOutcome 
 pub fn remove_autostart() {
     set_run_entry(None);
     if task_file().exists() {
-        let _ = schtasks_as_admin(&format!("/delete /tn {TASK_NAME} /f"));
+        let _ = run_as_admin("schtasks.exe", &format!("/delete /tn {TASK_NAME} /f"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    #[test]
+    fn waits_until_the_session_lock_is_released() {
+        let name = format!("Local\\PuwBar.Test.{}", std::process::id());
+        assert!(!session_running(&name));
+        let mutex = unsafe { CreateMutexW(null(), 0, wide(&name).as_ptr()) } as usize;
+        assert!(session_running(&name));
+        assert!(!wait_session_end(&name, Duration::from_millis(150)));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            unsafe { CloseHandle(mutex as _) };
+        });
+        assert!(wait_session_end(&name, Duration::from_secs(5)));
+        release.join().unwrap();
+    }
 
     #[test]
     fn task_xml_contains_highest_available_and_zero_delay() {

@@ -4,7 +4,7 @@
 ;   ISCC installer\puwbar.iss
 
 #define MyAppName "PuwBar"
-#define MyAppVersion "1.0.26"
+#define MyAppVersion "1.0.27"
 #define MyAppPublisher "erikpuw"
 #define MyAppURL "https://github.com/erikpuw/puwbar"
 #define MyAppExeName "puwbar.exe"

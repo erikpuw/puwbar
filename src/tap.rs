@@ -728,6 +728,16 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::
     })
 }
 
+/// The installer stops PuwBar through the stop event. The tap reacts by restoring the native taskbar, so this process
+/// must quit too: left running it would keep the session lock and every new launch would exit without styling anything.
+fn spawn_stop_listener(stop_event: HANDLE, hwnd: HWND) -> std::thread::JoinHandle<()> {
+    let (stop, hwnd) = (stop_event as usize, hwnd as usize);
+    std::thread::spawn(move || unsafe {
+        WaitForSingleObject(stop as HANDLE, INFINITE);
+        PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+    })
+}
+
 /// At sign-in the tray groups can finish loading after the tap styled the split tray, which then stays unwrapped until a
 /// manual reapply. One reload a few seconds after start does what that reapply does.
 fn spawn_split_tray_settle_reload(reload_event: HANDLE) {
@@ -810,6 +820,7 @@ struct SessionGuard {
     restored_event: HANDLE,
     mutex: HANDLE,
     hosts_watcher: Option<std::thread::JoinHandle<()>>,
+    stop_listener: Option<std::thread::JoinHandle<()>>,
 }
 
 unsafe fn terminate_processes_by_name(target_exe: &str) {
@@ -834,6 +845,9 @@ impl Drop for SessionGuard {
             // freshly restarted host while the config still says "stop" and glass lingers there.
             if let Some(watcher) = self.hosts_watcher.take() {
                 let _ = watcher.join();
+            }
+            if let Some(listener) = self.stop_listener.take() {
+                let _ = listener.join();
             }
             // Explorer's tap signals this once every saved property is back; the old fixed sleep raced it.
             WaitForSingleObject(self.restored_event, RESTORE_WAIT_MS);
@@ -1249,6 +1263,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             restored_event,
             mutex,
             hosts_watcher: None,
+            stop_listener: None,
         };
 
         // Ensure native taskbars are visible if a previous run left them hidden.
@@ -1299,6 +1314,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         if hwnd.is_null() {
             return Err("Không tạo được cửa sổ điều khiển PuwBar.".into());
         }
+        guard.stop_listener = Some(spawn_stop_listener(stop_event, hwnd));
 
         let icon = load_app_icon(instance);
         TASKBAR_CREATED.with(|c| c.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
@@ -1355,6 +1371,37 @@ mod tests {
             !xml.contains("<Delay>"),
             "taskbar must start before delayed startup apps"
         );
+    }
+
+    #[test]
+    fn stop_event_closes_the_host_window() {
+        unsafe {
+            let stop = CreateEventW(null(), 1, 0, null());
+            let hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!stop.is_null() && !hwnd.is_null());
+            let listener = spawn_stop_listener(stop, hwnd);
+            let mut msg: MSG = std::mem::zeroed();
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE), 0);
+            SetEvent(stop);
+            listener.join().unwrap();
+            assert_ne!(PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_CLOSE, PM_REMOVE), 0);
+            DestroyWindow(hwnd);
+            CloseHandle(stop);
+        }
     }
 
     #[test]
