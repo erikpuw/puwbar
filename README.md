@@ -1,86 +1,86 @@
 <p align="center">
-  <img src="assets/puwbar.png" width="112" alt="Biểu tượng PuwBar">
+  <img src="assets/puwbar.png" width="112" alt="PuwBar icon">
 </p>
 
 <h1 align="center">PuwBar</h1>
 
-<p align="center"><b>Taskbar kính mờ nổi cho Windows 11, giữ nguyên mọi tính năng gốc.</b></p>
+<p align="center"><b>Floating frosted glass taskbar for Windows 11, with native features intact.</b></p>
 
 <p align="center">
-  Tách thanh taskbar thành các cụm kính nổi bo góc cho ứng dụng, System Tray và Widgets.<br>
-  Bộ cài Windows dưới 1 MB, không cần Windhawk hay cài thêm thư viện ngoài.
+  Turns the taskbar into rounded floating glass pills for apps, the System Tray, and Widgets.<br>
+  Windows installer under 1 MB, no Windhawk or extra runtimes needed.
 </p>
 
-<p align="center"><b>Tiếng Việt</b> · <a href="README.en.md">English</a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=B%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t" alt="Bản mới nhất" valign="middle"></a></p>
+<p align="center"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="Latest release" valign="middle"></a></p>
 
-> **Chỉ tải từ nguồn của tác giả.** PuwBar chỉ được tác giả (erikpuw) phát hành tại [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Bản tải từ nơi khác không do tác giả kiểm soát và có thể đã bị chỉnh sửa. Hãy chỉ dùng bản trong mục [Releases](https://github.com/erikpuw/puwbar/releases) của kho này.
+> **Download only from the author's source.** PuwBar is published by its author (erikpuw) only at [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Copies from other sites are not controlled by the author and may have been modified. Use only the builds in this repository's [Releases](https://github.com/erikpuw/puwbar/releases).
 
-## Tính năng
+## Features
 
-| Tính năng | Mô tả |
+| Feature | What it does |
 |---|---|
-| **Kính mờ thời gian thực** | Làm mờ nền phía sau trực tiếp, có viền bắt sáng và bo góc mềm. Hỗ trợ 7 kiểu giao diện, chỉnh nhanh độ tối, độ mờ và chế độ màu (Hệ thống, Sáng, Tối). |
-| **Tương tác kính** | Với Liquid Glass: viền kính bắt sáng nhẹ chỗ gần con trỏ và gợn sáng khi bấm (bật/tắt trong Cài đặt). Hover trên biểu tượng là hover gốc của Windows. |
-| **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền với thanh ứng dụng hoặc chia từng nhóm System Tray thành ô riêng. Có thể bật riêng hoặc dùng cùng lúc. |
-| **Giữ nguyên bản gốc** | Không thay thế thanh taskbar của Windows. Vẫn giữ đủ icon động ở khay (RunCat 365, UniKey), menu chuột phải, khay ẩn, Start Menu và xem trước cửa sổ. |
-| **Đủ 4 cạnh & căn lề** | Tự xoay bố cục ngay khi đổi vị trí taskbar (Dưới, Trên, Trái, Phải) hoặc căn lề (Trái, Giữa) trong Windows Settings. |
-| **Bọc kính đồng bộ** | Áp cùng lớp kính cho System Tray, Start Menu, Tìm kiếm, menu chuột phải, Jump List, tooltip, khung xem trước cửa sổ, Quick Settings, Thông báo, Lịch, khay ẩn (`^`, `...`) và nút Widgets. |
-| **Nhẹ và gọn** | Chạy nền khoảng 1,2 MB RAM, gần như không tốn CPU. Cài đặt và gỡ sạch qua Windows Installed apps, thoát ra là taskbar trở về nguyên bản. |
-| **Cài đặt & menu khay** | Bấm chuột trái vào icon PuwBar ở khay để mở Cài đặt; chuột phải để mở nhanh Cài đặt, Giới thiệu hoặc Thoát. Khi khay bị treo, nhấn `Ctrl+Alt+Shift+X` để thoát. |
+| **Real-time frosted glass** | Blurs the backdrop live with a light-catching rim and soft rounded corners. Includes 7 styles and direct controls for darkness, blur, and tone (System, Light, Dark). |
+| **Interactive glass** | For Liquid Glass: the glass rim lights up a little near the pointer and ripples on click (toggle in Settings). Hovering an icon shows Windows' own hover. |
+| **Merge & split System Tray** | Merge the System Tray with the taskbar into one continuous bar, or split System Tray groups into separate pills. Both options work alone or together. |
+| **Native behavior intact** | Keeps Windows Explorer untouched. Live tray icons (RunCat 365, UniKey), right-click menus, the overflow flyout, Start Menu, and window previews all work normally. |
+| **All 4 edges & alignment** | Adapts right away when you move the taskbar (Bottom, Top, Left, Right) or change alignment (Left, Center) in Windows Settings. |
+| **Matching glass everywhere** | Applies the same glass style to the System Tray, Start Menu, Search, right-click menus, Jump Lists, tooltips, window previews, Quick Settings, Notifications, Calendar, overflow flyouts (`^`, `...`), and Widgets. |
+| **Lightweight & clean** | Uses about 1.2 MB of RAM and nearly 0% CPU at idle. Installs per-user, uninstalls cleanly from Windows Installed apps, and restores the native taskbar on exit. |
+| **Settings & tray menu** | Left-click the PuwBar tray icon to open Settings; right-click for Settings, About, or Exit. Press `Ctrl+Alt+Shift+X` if the tray menu is unreachable. |
 
-Mục **Khởi động cùng Windows** sẽ hỏi quyền quản trị một lần khi bật để chạy ngay lúc đăng nhập. Nếu không cấp quyền, ứng dụng tự chuyển sang cách khởi động thông thường của Windows.
+**Start with Windows** asks for administrator permission once when enabled so it starts immediately at sign-in. If declined, it falls back to standard Windows startup.
 
-## Ảnh chụp
+## Screenshots
 
 | | |
 |---|---|
-| ![Start Menu và Taskbar kính mờ](assets/screenshots/start-menu.jpg)<br>**Start Menu & Taskbar**: kính mờ nổi bo góc, viền mảnh | ![Quick Settings và System Tray](assets/screenshots/control-center.jpg)<br>**Control Center & System Tray**: đồng bộ cùng một lớp kính |
-| ![Thông báo và Lịch](assets/screenshots/notifications-calendar.jpg)<br>**Thông báo & Lịch**: chữ trắng dễ đọc cả trên nền sáng | ![Jump List chuột phải ứng dụng](assets/screenshots/jump-list.jpg)<br>**Jump List**: menu chuột phải trên biểu tượng ứng dụng |
-| ![Menu chuột phải nút Start](assets/screenshots/start-context-menu.jpg)<br>**Menu Win+X**: menu chuột phải nút Start | ![Menu chuột phải System Tray](assets/screenshots/tray-context-menu.png)<br>**Menu System Tray**: giữ nguyên thao tác chuột trái bình thường |
-| ![Bảng cài đặt Tiếng Việt](assets/screenshots/settings-vi.jpg)<br>**Cài đặt (Tiếng Việt)**: chọn kiểu giao diện, khu vực kính, khởi động và ngôn ngữ | ![Bảng cài đặt English](assets/screenshots/settings-en.jpg)<br>**Cài đặt (English)**: hỗ trợ đầy đủ song ngữ Việt và Anh |
-| ![Menu tray Tiếng Việt](assets/screenshots/tray-vi.png)<br>**Menu khay (Tiếng Việt)**: mở nhanh Cài đặt, Giới thiệu hoặc Thoát | ![Menu tray English](assets/screenshots/tray-en.png)<br>**Menu khay (English)**: gọn gàng với 3 mục chính |
+| ![Start Menu and Taskbar glass](assets/screenshots/start-menu.jpg)<br>**Start Menu & Taskbar**: floating rounded glass with a thin rim | ![Control Center and System Tray](assets/screenshots/control-center.jpg)<br>**Control Center & System Tray**: matching glass layer on both surfaces |
+| ![Notifications and Calendar](assets/screenshots/notifications-calendar.jpg)<br>**Notifications & Calendar**: white text stays easy to read over bright areas | ![Taskbar Jump List](assets/screenshots/jump-list.jpg)<br>**Jump List**: right-click menu on taskbar app icons |
+| ![Start button Win+X menu](assets/screenshots/start-context-menu.jpg)<br>**Win+X Menu**: Start button context menu | ![System Tray context menu](assets/screenshots/tray-context-menu.png)<br>**System Tray Menu**: native left-click selection preserved |
+| ![PuwBar Settings English](assets/screenshots/settings-en.jpg)<br>**Settings (English)**: choose styles, glass surfaces, startup, and language | ![PuwBar Settings Vietnamese](assets/screenshots/settings-vi.jpg)<br>**Settings (Vietnamese)**: full bilingual Vietnamese and English UI |
+| ![PuwBar tray menu English](assets/screenshots/tray-en.png)<br>**Tray menu (English)**: quick access to Settings, About, and Exit | ![PuwBar tray menu Vietnamese](assets/screenshots/tray-vi.png)<br>**Tray menu (Vietnamese)**: compact 3-item menu |
 
-### Kiểu taskbar
+### Taskbar styles
 
-Chọn trực tiếp trong bảng Cài đặt (bấm chuột trái vào icon ở khay).
+Pick a style in Settings (left-click the tray icon).
 
-**Kính mờ nổi** (mặc định): nền mờ nhẹ vẫn thấy hình khối phía sau, có bóng đổ và ánh sáng bề mặt.
+**Floating frosted** (default): a light blur that still lets background shapes show through, with soft shadows and surface sheen.
 
-![Kiểu Kính mờ nổi](assets/screenshots/style-frosted.png)
+![Floating frosted style](assets/screenshots/style-frosted.png)
 
-**Kính trong suốt**: giữ nguyên độ nét nền phía sau, chỉ có viền kính và ánh bóng bề mặt.
+**Crystal clear**: keeps the background sharp, adding a glass rim and surface sheen.
 
-![Kiểu Kính trong suốt](assets/screenshots/style-crystal-clear.png)
+![Crystal clear style](assets/screenshots/style-crystal-clear.png)
 
-**Phản chiếu**: không nền, không viền, biểu tượng phản chiếu xuống dưới như đặt trên mặt kính.
+**Reflection**: no fill and no border; icons reflect downward as if standing on a glass surface.
 
-![Kiểu Phản chiếu](assets/screenshots/style-borderless.png)
+![Reflection style](assets/screenshots/style-borderless.png)
 
-**Kính mờ phẳng**: viền mảnh gọn, không đổ bóng.
+**Flat frosted**: clean frosted glass with a thin rim and no drop shadow.
 
-![Kiểu Kính mờ phẳng](assets/screenshots/style-flat-frosted.png)
+![Flat frosted style](assets/screenshots/style-flat-frosted.png)
 
-**Trong suốt hoàn toàn**: giữ nguyên thanh taskbar gốc của Windows 11, chỉ bỏ nền và đường viền ngang.
+**Fully transparent**: keeps the native Windows 11 taskbar layout while removing its background and divider line.
 
-![Kiểu Trong suốt hoàn toàn](assets/screenshots/style-clear.png)
+![Fully transparent style](assets/screenshots/style-clear.png)
 
-**Windows 11**: dùng màu gốc của Windows 11 theo chế độ Sáng/Tối hệ thống, bo góc mềm, không trong suốt.
+**Windows 11**: uses the native Windows 11 color following your Light/Dark mode, with soft rounded corners and no transparency.
 
-**Liquid Glass**: kiểu kính lỏng với nền uốn cong nhẹ ở viền như qua thấu kính. Chỗ nào uốn cong nhiều thì màu tách ra rõ hơn. Viền trên dưới ăn màu theo hình nền và vẫn chỉnh được độ tối, độ mờ, chế độ màu. Kiểu này hiển thị trên màn hình chính và có thể không xuất hiện trong một số phần mềm quay màn hình như OBS (Display Capture).
+**Liquid Glass**: curved glass edges that bend the background slightly like a lens, with a rim that picks up colors from behind it. Colors split more where the glass bends more. Darkness, blur, and tone sliders still apply. This style renders on the main monitor and may not appear in some screen recorders such as OBS Display Capture.
 
-## Cài đặt và dùng
+## Install & usage
 
-1. Nếu đang chạy bản cũ, thoát PuwBar trước khi cài (chuột phải icon ở khay, chọn **Thoát PuwBar**).
-2. Tải bộ cài `puwbar-setup-v<version>-x64.exe` từ mục [Releases](https://github.com/erikpuw/puwbar/releases/latest) và chạy trực tiếp.
-3. Bộ cài đặt ứng dụng vào `%LOCALAPPDATA%\Programs\PuwBar`, tạo lối tắt Start Menu và thêm mục gỡ cài đặt trong **Installed apps**.
-4. Nếu giữ chọn **Chạy cùng Windows khi đăng nhập**, Windows sẽ hỏi quyền quản trị để khởi động ngay khi đăng nhập; từ chối vẫn khởi động bình thường.
-5. Bấm icon PuwBar ở System Tray để đổi kiểu taskbar, bật tắt từng khu vực kính hoặc đổi ngôn ngữ. Chọn **Thoát PuwBar** để trả taskbar về mặc định mà không cần khởi động lại Explorer.
+1. If an older copy of PuwBar is running, exit it first (right-click the tray icon and choose **Exit PuwBar**).
+2. Download `puwbar-setup-v<version>-x64.exe` from [Releases](https://github.com/erikpuw/puwbar/releases/latest) and run it.
+3. The installer copies `puwbar.exe` to `%LOCALAPPDATA%\Programs\PuwBar`, adds a Start Menu shortcut, and registers an entry in Windows **Installed apps**.
+4. With **Start with Windows at logon** checked, Windows asks for admin permission once for instant startup; declining still uses normal startup.
+5. Click the PuwBar tray icon to switch styles, toggle glass surfaces, or change language. Pick **Exit PuwBar** to restore the default taskbar without restarting Explorer.
 
-Nếu đang bật mod chỉnh taskbar trong Windhawk (như `Windows 11 Taskbar Styler`), hãy tắt mod đó để tránh xung đột giao diện.
+If you use a Windhawk taskbar styling mod (such as `Windows 11 Taskbar Styler`), disable it before running PuwBar to avoid conflicts.
 
-## Build từ mã nguồn
+## Building from source
 
-Cần Windows 11 (x64), Rust stable, MSVC Build Tools và Windows SDK (`10.0.26100.0` trở lên).
+Requires Windows 11 (x64), Rust stable, MSVC Build Tools, and Windows SDK (`10.0.26100.0` or newer).
 
 ```powershell
 cargo test --workspace
@@ -88,12 +88,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 ```
 
-Lệnh trên biên dịch `target\release\puwbar.exe`, đóng gói bộ cài và xuất ra `dist\puwbar-setup-v<version>-x64.exe`.
+This builds `target\release\puwbar.exe`, packages the installer, and writes `dist\puwbar-setup-v<version>-x64.exe`.
 
-## Ủng hộ
+## Support
 
-Nếu PuwBar có ích, mời tôi một ly cà phê ☕ [paypal.me/erikpuw](https://paypal.me/erikpuw). Nút ủng hộ cũng nằm trong Cài đặt, mục Giới thiệu.
+If PuwBar helps, buy me a coffee ☕ [paypal.me/erikpuw](https://paypal.me/erikpuw). The same button is in Settings, About.
 
-## Giấy phép
+## License
 
-Phát hành theo giấy phép MIT, xem [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
