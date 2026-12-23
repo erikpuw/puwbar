@@ -3151,6 +3151,39 @@ private:
     void RoundSplitTrayHoverCorners(xaml::DependencyObject const& root, GlassConfig const& cfg) {
         if (!root || !UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_SPLIT) == 0) {
             RestoreSplitTrayHoverCorners();
+            if (!root) return;
+            std::function<void(xaml::DependencyObject const&, int)> resetWalk =
+                [&](xaml::DependencyObject const& node, int depth) {
+                    if (!node || depth > 24) return;
+                    try {
+                        if (auto fe = node.try_as<xaml::FrameworkElement>()) {
+                            std::wstring cname(fe.Name());
+                            if (cname == L"OverflowFlyoutList" || cname == L"OverflowFlyoutBackgroundBorder") return;
+                            if (cname == L"BackgroundBorder") {
+                                if (auto b = node.try_as<controls::Border>()) {
+                                    if (b.CornerRadius().TopLeft > 5.0) {
+                                        b.ClearValue(controls::Border::CornerRadiusProperty());
+                                        if (b.CornerRadius().TopLeft < 0.5) {
+                                            b.CornerRadius(xaml::CornerRadius{4.0, 4.0, 4.0, 4.0});
+                                        }
+                                    }
+                                }
+                            } else if (cname == L"ContentGrid" || cname == L"ContainerGrid") {
+                                if (auto g = node.try_as<controls::Grid>()) {
+                                    if (g.CornerRadius().TopLeft > 5.0) {
+                                        g.ClearValue(controls::Grid::CornerRadiusProperty());
+                                    }
+                                }
+                            }
+                        }
+                        int cnt = media::VisualTreeHelper::GetChildrenCount(node);
+                        for (int i = 0; i < cnt; ++i) {
+                            resetWalk(media::VisualTreeHelper::GetChild(node, i), depth + 1);
+                        }
+                    } catch (...) {
+                    }
+                };
+            resetWalk(root, 0);
             return;
         }
         double cr = (std::max)(4.0, PillRadius(cfg.style) - 1.0);
