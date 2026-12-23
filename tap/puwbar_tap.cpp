@@ -3121,6 +3121,43 @@ private:
         ScheduleLiquidPublish();
     }
 
+    void RoundSplitTrayHoverCorners(xaml::DependencyObject const& root, GlassConfig const& cfg) {
+        if (!root || !UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_SPLIT) == 0) return;
+        double cr = (std::max)(4.0, PillRadius(cfg.style) - 1.0);
+        xaml::CornerRadius want{cr, cr, cr, cr};
+        std::function<void(xaml::DependencyObject const&, int)> walk =
+            [&](xaml::DependencyObject const& node, int depth) {
+                if (!node || depth > 24) return;
+                try {
+                    if (auto fe = node.try_as<xaml::FrameworkElement>()) {
+                        std::wstring cname(fe.Name());
+                        if (cname == L"OverflowFlyoutList" || cname == L"OverflowFlyoutBackgroundBorder") return;
+                        if (cname == L"BackgroundBorder") {
+                            if (auto b = node.try_as<controls::Border>()) {
+                                auto cur = b.CornerRadius();
+                                if (std::abs(cur.TopLeft - cr) > 0.25 || std::abs(cur.BottomRight - cr) > 0.25) {
+                                    SaveAndSet(node, controls::Border::CornerRadiusProperty(), winrt::box_value(want));
+                                }
+                            }
+                        } else if (cname == L"ContentGrid" || cname == L"ContainerGrid") {
+                            if (auto g = node.try_as<controls::Grid>()) {
+                                auto cur = g.CornerRadius();
+                                if (std::abs(cur.TopLeft - cr) > 0.25 || std::abs(cur.BottomRight - cr) > 0.25) {
+                                    SaveAndSet(node, controls::Grid::CornerRadiusProperty(), winrt::box_value(want));
+                                }
+                            }
+                        }
+                    }
+                    int cnt = media::VisualTreeHelper::GetChildrenCount(node);
+                    for (int i = 0; i < cnt; ++i) {
+                        walk(media::VisualTreeHelper::GetChild(node, i), depth + 1);
+                    }
+                } catch (...) {
+                }
+            };
+        walk(root, 0);
+    }
+
     void ApplyStyleIfMatch(
         xaml::DependencyObject const& obj,
         std::wstring const& type,
@@ -3224,6 +3261,7 @@ private:
                 }
                 try {
                     auto tok = fe.SizeChanged([this](winrt::Windows::Foundation::IInspectable const&, xaml::SizeChangedEventArgs const&) {
+                        if (auto tg = m_trayGrid.get()) RoundSplitTrayHoverCorners(tg, ReadGlassConfig());
                         UpdateMergedDockLayout();
                     });
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -3234,6 +3272,7 @@ private:
             if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
                 TrackLiquidPill(obj);
             }
+            RoundSplitTrayHoverCorners(obj, cfg);
             UpdateMergedDockLayout();
             if (cfg.style == STYLE_ICON_REFLECT) {
                 AttachStripReflection(obj, true);
