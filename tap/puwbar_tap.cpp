@@ -1782,9 +1782,8 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
         }
 
         double joinGap = split ? 4.0 : 8.0;
-        // Glass drawn past the tray's own extent along the bar: before the side inset both ends share (sideIn in
-        // PublishLiquidPills), the single pill pads 4 DIP, split pills end 1 DIP
-        // inside their last child (the thin Show desktop strip included), so the glass is centred, not the grid.
+        // Glass drawn past the tray's own extent along the bar: the single pill pads 4 DIP (before sideIn),
+        // split pills end 0.5 DIP inside their last child (the thin Show desktop strip included), so the glass is centred, not the grid.
         double trayGlassEnd = (vertical ? trayH : trayW) + 4.0;
         if (split) {
             double lastEnd = -1.0;
@@ -1799,7 +1798,7 @@ static bool SyncMergedDockShift(GlassConfig const& cfg) {
                 }
             } catch (...) {
             }
-            if (lastEnd > 0.0) trayGlassEnd = lastEnd - 1.0;
+            if (lastEnd > 0.0) trayGlassEnd = lastEnd - 0.5;
         }
         bool changed = false;
         // Shifts land on whole device pixels: a fractional one draws the icons and text between pixels, blurred.
@@ -1954,17 +1953,18 @@ static void PublishLiquidPills() {
         return false;
     };
 
-    // Every pill's left and right edges come in by the same amount, so the glass stays centred (SyncMergedDockShift).
+    // Every single pill's left and right edges come in by the same amount, so the glass stays centred (SyncMergedDockShift).
     double sideIn = vertical ? 0.0 : 2.0;
-    auto makeDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
-        x0 += sideIn;
-        x1 -= sideIn;
+    auto makeRawDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
         return LiquidPillRect{
             static_cast<float>(std::round(x0 * scale)),
             static_cast<float>(std::round(y0 * scale)),
             static_cast<float>(std::round((x1 - x0) * scale)),
             static_cast<float>(std::round((y1 - y0) * scale)),
             radiusPx};
+    };
+    auto makeDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
+        return makeRawDipPill(x0 + sideIn, y0, x1 - sideIn, y1);
     };
 
     std::vector<LiquidPillRect> rects;
@@ -2059,16 +2059,16 @@ static void PublishLiquidPills() {
                             continue;
                         }
                         if (!vertical) {
-                            splitTrayPills.push_back(makeDipPill(cb.X + 1.0, topIn, cb.X + cb.Width - 1.0, (std::max)(topIn + 8.0, winH - botIn)));
+                            splitTrayPills.push_back(makeRawDipPill(cb.X + 0.5, topIn, cb.X + cb.Width - 0.5, (std::max)(topIn + 8.0, winH - botIn)));
                         } else {
-                            splitTrayPills.push_back(makeDipPill(2.0, cb.Y + 1.0, (std::max)(10.0, winW - 2.0), cb.Y + cb.Height - 1.0));
+                            splitTrayPills.push_back(makeRawDipPill(2.0, cb.Y + 0.5, (std::max)(10.0, winW - 2.0), cb.Y + cb.Height - 0.5));
                         }
                     }
                     if (haveNotify) {
                         if (!vertical) {
-                            splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(nX0 + 1.0, topIn, nX1 - 1.0, (std::max)(topIn + 8.0, winH - botIn)));
+                            splitTrayPills.insert(splitTrayPills.begin(), makeRawDipPill(nX0 + 0.5, topIn, nX1 - 0.5, (std::max)(topIn + 8.0, winH - botIn)));
                         } else {
-                            splitTrayPills.insert(splitTrayPills.begin(), makeDipPill(2.0, nY0 + 1.0, (std::max)(10.0, winW - 2.0), nY1 - 1.0));
+                            splitTrayPills.insert(splitTrayPills.begin(), makeRawDipPill(2.0, nY0 + 0.5, (std::max)(10.0, winW - 2.0), nY1 - 0.5));
                         }
                     }
                     if (showDesktopEnd > 0.0 && !splitTrayPills.empty()) {
@@ -2076,7 +2076,7 @@ static void PublishLiquidPills() {
                         auto endOf = [vertical](LiquidPillRect const& r) { return vertical ? r.y + r.h : r.x + r.w; };
                         auto last = std::max_element(splitTrayPills.begin(), splitTrayPills.end(),
                             [&](LiquidPillRect const& a, LiquidPillRect const& b) { return endOf(a) < endOf(b); });
-                        float endPx = static_cast<float>(std::round((showDesktopEnd - 1.0 - sideIn) * scale));
+                        float endPx = static_cast<float>(std::round((showDesktopEnd - 0.5) * scale));
                         if (!vertical) {
                             last->w = (std::max)(last->w, endPx - last->x);
                         } else {
