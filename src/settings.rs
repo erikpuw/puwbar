@@ -145,6 +145,8 @@ pub fn open(owner: HWND) {
         wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = Some(proc);
         wc.hInstance = hinst;
+        wc.hIcon = LoadImageW(hinst, 1 as _, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        wc.hIconSm = LoadImageW(hinst, 1 as _, IMAGE_ICON, 16, 16, LR_SHARED);
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         wc.lpszClassName = class.as_ptr();
         RegisterClassExW(&wc);
@@ -166,10 +168,10 @@ pub fn open(owner: HWND) {
         let x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
         let y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             class.as_ptr(),
             wide("PuwBar").as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_MINIMIZEBOX,
             x,
             y,
             w,
