@@ -3121,10 +3121,47 @@ private:
         ScheduleLiquidPublish();
     }
 
+    void RestoreSplitTrayHoverCorners() {
+        std::vector<SavedHoverCorner> saved;
+        {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            saved.swap(m_savedHoverCorners);
+        }
+        for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+            try {
+                if (auto obj = it->target.get()) {
+                    auto orig = it->original;
+                    bool isGrid = it->isGrid;
+                    RunOnObjectThread(obj, [obj, orig, isGrid]() {
+                        try {
+                            if (isGrid) {
+                                if (auto g = obj.try_as<controls::Grid>()) g.CornerRadius(orig);
+                            } else {
+                                if (auto b = obj.try_as<controls::Border>()) b.CornerRadius(orig);
+                            }
+                        } catch (...) {
+                        }
+                    });
+                }
+            } catch (...) {
+            }
+        }
+    }
+
     void RoundSplitTrayHoverCorners(xaml::DependencyObject const& root, GlassConfig const& cfg) {
-        if (!root || !UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_SPLIT) == 0) return;
+        if (!root || !UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_SPLIT) == 0) {
+            RestoreSplitTrayHoverCorners();
+            return;
+        }
         double cr = (std::max)(4.0, PillRadius(cfg.style) - 1.0);
         xaml::CornerRadius want{cr, cr, cr, cr};
+        auto rememberOnce = [&](xaml::DependencyObject const& node, xaml::CornerRadius const& orig, bool isGrid) {
+            std::lock_guard<std::recursive_mutex> lock(m_mutex);
+            for (auto const& s : m_savedHoverCorners) {
+                if (auto existing = s.target.get(); existing && existing == node) return;
+            }
+            m_savedHoverCorners.push_back(SavedHoverCorner{winrt::make_weak(node), orig, isGrid});
+        };
         std::function<void(xaml::DependencyObject const&, int)> walk =
             [&](xaml::DependencyObject const& node, int depth) {
                 if (!node || depth > 24) return;
@@ -3136,14 +3173,16 @@ private:
                             if (auto b = node.try_as<controls::Border>()) {
                                 auto cur = b.CornerRadius();
                                 if (std::abs(cur.TopLeft - cr) > 0.25 || std::abs(cur.BottomRight - cr) > 0.25) {
-                                    SaveAndSet(node, controls::Border::CornerRadiusProperty(), winrt::box_value(want));
+                                    rememberOnce(node, cur, false);
+                                    b.CornerRadius(want);
                                 }
                             }
                         } else if (cname == L"ContentGrid" || cname == L"ContainerGrid") {
                             if (auto g = node.try_as<controls::Grid>()) {
                                 auto cur = g.CornerRadius();
                                 if (std::abs(cur.TopLeft - cr) > 0.25 || std::abs(cur.BottomRight - cr) > 0.25) {
-                                    SaveAndSet(node, controls::Grid::CornerRadiusProperty(), winrt::box_value(want));
+                                    rememberOnce(node, cur, true);
+                                    g.CornerRadius(want);
                                 }
                             }
                         }
@@ -3849,6 +3888,7 @@ private:
             } catch (...) {
             }
         }
+        RestoreSplitTrayHoverCorners();
         TaskbarEdge nowEdge = GetTaskbarEdge();
         bool nowVertical = (nowEdge == TaskbarEdge::Left || nowEdge == TaskbarEdge::Right);
         bool orientationSwitched = m_orientationSwitched.load();
@@ -4512,6 +4552,12 @@ private:
     };
     std::vector<SavedChildVisual> m_childVisualTargets;
     std::vector<SavedTranslation> m_savedTranslations;
+    struct SavedHoverCorner {
+        winrt::weak_ref<xaml::DependencyObject> target;
+        xaml::CornerRadius original{};
+        bool isGrid = false;
+    };
+    std::vector<SavedHoverCorner> m_savedHoverCorners;
     struct GlassUnderlay {
         winrt::weak_ref<controls::Grid> grid;
         winrt::weak_ref<controls::Border> border;
