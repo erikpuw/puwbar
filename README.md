@@ -1,86 +1,102 @@
 <p align="center">
-  <img src="assets/puwbar.png" width="112" alt="PuwBar icon">
+  <img src="assets/puwbar.png" width="96" alt="PuwBar icon">
 </p>
 
 <h1 align="center">PuwBar</h1>
 
-<p align="center"><b>Floating frosted glass taskbar for Windows 11, with native features intact.</b></p>
+<p align="center"><b>A glass taskbar for Windows 11.</b></p>
 
 <p align="center">
-  Turns the taskbar into rounded floating glass pills for apps, the System Tray, and Widgets.<br>
-  Windows installer under 1 MB, no Windhawk or extra runtimes needed.
+  Turns the Windows taskbar into floating glass, with Start, Quick Settings and menus to match.<br>
+  Free and open source. The installer is under 1 MB.
 </p>
 
-<p align="center"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="Latest release" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Download for Windows</b></a> · <b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="Latest release" valign="middle"></a></p>
 
-> **Download only from the author's source.** PuwBar is published by its author (erikpuw) only at [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Copies from other sites are not controlled by the author and may have been modified. Use only the builds in this repository's [Releases](https://github.com/erikpuw/puwbar/releases).
+<p align="center"><img src="assets/readme/tour.webp" width="100%" alt="Two desktops side by side, Liquid Glass on the left and glass off on the right: a page scrolls behind the taskbar, then Quick Settings and Calendar open"></p>
 
-## Features
+<p align="center"><sub>Same taskbar, two looks: <b>Liquid Glass</b> on the left, glass off (the <b>Windows 11</b> style) on the right. Switch in <b>Settings → Look</b>.</sub></p>
 
-| Feature | What it does |
-|---|---|
-| **Real-time frosted glass** | Blurs the backdrop live with a light-catching rim and soft rounded corners. Includes 7 styles and direct controls for darkness, blur, and tone (System, Light, Dark). |
-| **Interactive glass** | For Liquid Glass: the glass rim lights up a little near the pointer and ripples on click (toggle in Settings). Hovering an icon shows Windows' own hover. |
-| **Merge & split System Tray** | Merge the System Tray with the taskbar into one continuous bar, or split System Tray groups into separate pills. Both options work alone or together. |
-| **Native behavior intact** | Keeps Windows Explorer untouched. Live tray icons (RunCat 365, UniKey), right-click menus, the overflow flyout, Start Menu, and window previews all work normally. |
-| **All 4 edges & alignment** | Adapts right away when you move the taskbar (Bottom, Top, Left, Right) or change alignment (Left, Center) in Windows Settings. |
-| **Matching glass everywhere** | Applies the same glass style to the System Tray, Start Menu, Search, right-click menus, Jump Lists, tooltips, window previews, Quick Settings, Notifications, Calendar, overflow flyouts (`^`, `...`), and Widgets. |
-| **Lightweight & clean** | Uses about 1.2 MB of RAM and nearly 0% CPU at idle. Installs per-user, uninstalls cleanly from Windows Installed apps, and restores the native taskbar on exit. |
-| **Settings & tray menu** | Left-click the PuwBar tray icon to open Settings; right-click for Settings, About, or Exit. Press `Ctrl+Alt+Shift+X` if the tray menu is unreachable. |
+> **Download only from the author's source.** PuwBar is published only at [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Copies from other sites may have been modified.
 
-**Start with Windows** asks for administrator permission once when enabled so it starts immediately at sign-in. If declined, it falls back to standard Windows startup.
+[Install](#install) · [Glass](#glass) · [Seven styles](#seven-styles) · [Matching glass](#matching-glass) · [System Tray](#system-tray) · [Good to know](#good-to-know) · [Build](#build)
 
-## Screenshots
+## Install
+
+1. Get `puwbar-setup-v*-x64.exe` from [Latest Release](https://github.com/erikpuw/puwbar/releases/latest) and run it.
+2. Click the PuwBar icon in the System Tray to open **Settings**.
+
+Needs Windows 11 (x64). If you use a Windhawk mod that styles the taskbar, turn it off first or the two will clash.
+
+## Glass
+
+The default style, **Floating frosted**, blurs whatever is behind the taskbar. **Liquid Glass** also bends it along the edge, like a lens, and its rim lights up near the pointer and ripples when you click.
+
+<p align="center"><img src="assets/readme/glass.webp" width="100%" alt="Close-up of the bar: a dark green band turns soft under frosted glass on the left and bends at the edge of Liquid Glass on the right"></p>
+
+You can set darkness, blur and tone (System, Light or Dark) separately for the taskbar and the menus.
+
+## Seven styles
+
+Pick one in **Settings → Look**. It changes right away.
+
+<table>
+<tr>
+<td colspan="2" valign="top"><img src="assets/readme/style-liquid-glass.webp" width="100%" alt="Liquid Glass style"><br><b>Liquid Glass</b><br>The edges bend the background and pick up its colors. Shows on the main monitor only, and some screen recorders cannot capture it.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-frosted.webp" alt="Floating frosted style"><br><b>Floating frosted (default)</b><br>Light blur with a soft shadow and a slight shine.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="Crystal clear style"><br><b>Crystal clear</b><br>The background stays sharp under a glass rim.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Flat frosted style"><br><b>Flat frosted</b><br>Blur with a thin rim and no shadow.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="Reflection style"><br><b>Reflection</b><br>No background or rim. Icons are mirrored below.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-transparent.webp" alt="Fully transparent style"><br><b>Fully transparent</b><br>The native taskbar without its background and divider.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-windows-11.webp" alt="Windows 11 style"><br><b>Windows 11</b><br>No glass. The Windows color with rounded corners.</td>
+</tr>
+</table>
+
+## Matching glass
+
+Menus and panels can use frosted glass too. Turn each one on or off in **Settings → Glass surfaces**.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-start.webp" alt="Start Menu in glass"><br><b>Start Menu</b> and Search</td>
+<td width="50%" valign="top"><img src="assets/readme/glass-quick-settings.webp" alt="Quick Settings in glass"><br><b>Quick Settings</b></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-calendar.webp" alt="Calendar in glass"><br><b>Notifications</b> and <b>Calendar</b></td>
+<td width="50%" valign="top"><img src="assets/readme/glass-jump-list.webp" alt="Jump List in glass"><br><b>Jump Lists</b>, right-click menus, tooltips and window previews</td>
+</tr>
+</table>
+
+## System Tray
+
+Merge the tray with the taskbar, split it into groups, or do both.
+
+<p align="center"><img src="assets/readme/tray.webp" width="100%" alt="Top: apps and tray merged into one bar. Bottom: the same bar split into groups"></p>
+
+<p align="center"><sub>Top: merged. Bottom: merged and split.</sub></p>
+
+## Good to know
 
 | | |
 |---|---|
-| ![Start Menu and Taskbar glass](assets/screenshots/start-menu.jpg)<br>**Start Menu & Taskbar**: floating rounded glass with a thin rim | ![Control Center and System Tray](assets/screenshots/control-center.jpg)<br>**Control Center & System Tray**: matching glass layer on both surfaces |
-| ![Notifications and Calendar](assets/screenshots/notifications-calendar.jpg)<br>**Notifications & Calendar**: white text stays easy to read over bright areas | ![Taskbar Jump List](assets/screenshots/jump-list.jpg)<br>**Jump List**: right-click menu on taskbar app icons |
-| ![Start button Win+X menu](assets/screenshots/start-context-menu.jpg)<br>**Win+X Menu**: Start button context menu | ![System Tray context menu](assets/screenshots/tray-context-menu.png)<br>**System Tray Menu**: native left-click selection preserved |
-| ![PuwBar Settings English](assets/screenshots/settings-en.jpg)<br>**Settings (English)**: choose styles, glass surfaces, startup, and language | ![PuwBar Settings Vietnamese](assets/screenshots/settings-vi.jpg)<br>**Settings (Vietnamese)**: full bilingual Vietnamese and English UI |
-| ![PuwBar tray menu English](assets/screenshots/tray-en.png)<br>**Tray menu (English)**: quick access to Settings, About, and Exit | ![PuwBar tray menu Vietnamese](assets/screenshots/tray-vi.png)<br>**Tray menu (Vietnamese)**: compact 3-item menu |
+| **Lightweight** | Uses very little memory and almost no CPU when idle. |
+| **Windows features** | Tray icons, hidden icons, right-click menus, Start and window previews work as usual. |
+| **Position** | Follows your Windows settings, on any screen edge, aligned left or center. |
+| **Start with Windows** | Asks for administrator permission once so it can start right at sign-in. If you decline, it still starts, just a little later. |
+| **Exit** | Right-click the tray icon and choose **Exit PuwBar** to get the default taskbar back. If you cannot reach the icon, press `Ctrl+Alt+Shift+X`. |
+| **Uninstall** | Open **Installed apps** in Windows Settings and remove PuwBar. |
 
-### Taskbar styles
+PuwBar works inside Windows Explorer while it is running. It does not replace any Windows files.
 
-Pick a style in Settings (left-click the tray icon).
+## Build
 
-**Floating frosted** (default): a light blur that still lets background shapes show through, with soft shadows and surface sheen.
-
-![Floating frosted style](assets/screenshots/style-frosted.png)
-
-**Crystal clear**: keeps the background sharp, adding a glass rim and surface sheen.
-
-![Crystal clear style](assets/screenshots/style-crystal-clear.png)
-
-**Reflection**: no fill and no border; icons reflect downward as if standing on a glass surface.
-
-![Reflection style](assets/screenshots/style-borderless.png)
-
-**Flat frosted**: clean frosted glass with a thin rim and no drop shadow.
-
-![Flat frosted style](assets/screenshots/style-flat-frosted.png)
-
-**Fully transparent**: keeps the native Windows 11 taskbar layout while removing its background and divider line.
-
-![Fully transparent style](assets/screenshots/style-clear.png)
-
-**Windows 11**: uses the native Windows 11 color following your Light/Dark mode, with soft rounded corners and no transparency.
-
-**Liquid Glass**: curved glass edges that bend the background slightly like a lens, with a rim that picks up colors from behind it. Colors split more where the glass bends more. Darkness, blur, and tone sliders still apply. This style renders on the main monitor and may not appear in some screen recorders such as OBS Display Capture.
-
-## Install & usage
-
-1. If an older copy of PuwBar is running, exit it first (right-click the tray icon and choose **Exit PuwBar**).
-2. Download `puwbar-setup-v<version>-x64.exe` from [Releases](https://github.com/erikpuw/puwbar/releases/latest) and run it.
-3. The installer copies `puwbar.exe` to `%LOCALAPPDATA%\Programs\PuwBar`, adds a Start Menu shortcut, and registers an entry in Windows **Installed apps**.
-4. With **Start with Windows at logon** checked, Windows asks for admin permission once for instant startup; declining still uses normal startup.
-5. Click the PuwBar tray icon to switch styles, toggle glass surfaces, or change language. Pick **Exit PuwBar** to restore the default taskbar without restarting Explorer.
-
-If you use a Windhawk taskbar styling mod (such as `Windows 11 Taskbar Styler`), disable it before running PuwBar to avoid conflicts.
-
-## Building from source
-
-Requires Windows 11 (x64), Rust stable, MSVC Build Tools, and Windows SDK (`10.0.26100.0` or newer).
+Needs Windows 11 (x64), Rust stable, MSVC Build Tools and Windows SDK `10.0.26100.0` or newer.
 
 ```powershell
 cargo test --workspace
@@ -88,12 +104,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 ```
 
-This builds `target\release\puwbar.exe`, packages the installer, and writes `dist\puwbar-setup-v<version>-x64.exe`.
+The installer is written to `dist\puwbar-setup-v<version>-x64.exe`.
 
 ## Support
 
-If PuwBar helps, buy me a coffee ☕ [paypal.me/erikpuw](https://paypal.me/erikpuw). The same button is in Settings, About.
+If you like PuwBar, you can buy me a coffee: [paypal.me/erikpuw](https://paypal.me/erikpuw).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE)
+
+<sub>The pictures are illustrations with sample icons. Your apps keep their own icons.</sub>

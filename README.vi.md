@@ -1,86 +1,102 @@
 <p align="center">
-  <img src="assets/puwbar.png" width="112" alt="Biểu tượng PuwBar">
+  <img src="assets/puwbar.png" width="96" alt="Biểu tượng PuwBar">
 </p>
 
 <h1 align="center">PuwBar</h1>
 
-<p align="center"><b>Taskbar kính mờ nổi cho Windows 11, giữ nguyên mọi tính năng gốc.</b></p>
+<p align="center"><b>Taskbar kính cho Windows 11.</b></p>
 
 <p align="center">
-  Tách thanh taskbar thành các cụm kính nổi bo góc cho ứng dụng, System Tray và Widgets.<br>
-  Bộ cài Windows dưới 1 MB, không cần Windhawk hay cài thêm thư viện ngoài.
+  Biến taskbar Windows thành thanh kính nổi, Start, Quick Settings và các menu cũng đổi theo.<br>
+  Miễn phí, mã nguồn mở. Bộ cài dưới 1 MB.
 </p>
 
-<p align="center"><a href="README.md">English</a> · <b>Tiếng Việt</b> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=B%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t" alt="Bản mới nhất" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Tải cho Windows</b></a> · <a href="README.md">English</a> · <b>Tiếng Việt</b> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=B%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t" alt="Bản mới nhất" valign="middle"></a></p>
 
-> **Chỉ tải từ nguồn của tác giả.** PuwBar chỉ được tác giả (erikpuw) phát hành tại [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Bản tải từ nơi khác không do tác giả kiểm soát và có thể đã bị chỉnh sửa. Hãy chỉ dùng bản trong mục [Releases](https://github.com/erikpuw/puwbar/releases) của kho này.
+<p align="center"><img src="assets/readme/tour.webp" width="100%" alt="Hai màn hình cạnh nhau, bên trái bật Liquid Glass, bên phải tắt kính: trang web cuộn sau taskbar, rồi Quick Settings và Lịch mở ra"></p>
 
-## Tính năng
+<p align="center"><sub>Cùng một taskbar với hai kiểu: bên trái là <b>Liquid Glass</b>, bên phải tắt kính (kiểu <b>Windows 11</b>). Đổi trong <b>Cài đặt → Giao diện</b>.</sub></p>
 
-| Tính năng | Mô tả |
-|---|---|
-| **Kính mờ thời gian thực** | Làm mờ nền phía sau trực tiếp, có viền bắt sáng và bo góc mềm. Hỗ trợ 7 kiểu giao diện, chỉnh nhanh độ tối, độ mờ và chế độ màu (Hệ thống, Sáng, Tối). |
-| **Tương tác kính** | Với Liquid Glass: viền kính bắt sáng nhẹ chỗ gần con trỏ và gợn sáng khi bấm (bật/tắt trong Cài đặt). Hover trên biểu tượng là hover gốc của Windows. |
-| **Gộp & chia ô System Tray** | Tùy chọn gộp System Tray liền với thanh ứng dụng hoặc chia từng nhóm System Tray thành ô riêng. Có thể bật riêng hoặc dùng cùng lúc. |
-| **Giữ nguyên bản gốc** | Không thay thế thanh taskbar của Windows. Vẫn giữ đủ icon động ở khay (RunCat 365, UniKey), menu chuột phải, khay ẩn, Start Menu và xem trước cửa sổ. |
-| **Đủ 4 cạnh & căn lề** | Tự xoay bố cục ngay khi đổi vị trí taskbar (Dưới, Trên, Trái, Phải) hoặc căn lề (Trái, Giữa) trong Windows Settings. |
-| **Bọc kính đồng bộ** | Áp cùng lớp kính cho System Tray, Start Menu, Tìm kiếm, menu chuột phải, Jump List, tooltip, khung xem trước cửa sổ, Quick Settings, Thông báo, Lịch, khay ẩn (`^`, `...`) và nút Widgets. |
-| **Nhẹ và gọn** | Chạy nền khoảng 1,2 MB RAM, gần như không tốn CPU. Cài đặt và gỡ sạch qua Windows Installed apps, thoát ra là taskbar trở về nguyên bản. |
-| **Cài đặt & menu khay** | Bấm chuột trái vào icon PuwBar ở khay để mở Cài đặt; chuột phải để mở nhanh Cài đặt, Giới thiệu hoặc Thoát. Khi khay bị treo, nhấn `Ctrl+Alt+Shift+X` để thoát. |
+> **Chỉ tải từ nguồn của tác giả.** PuwBar chỉ được phát hành tại [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Bản tải từ nơi khác có thể đã bị chỉnh sửa.
 
-Mục **Khởi động cùng Windows** sẽ hỏi quyền quản trị một lần khi bật để chạy ngay lúc đăng nhập. Nếu không cấp quyền, ứng dụng tự chuyển sang cách khởi động thông thường của Windows.
+[Cài đặt](#cài-đặt) · [Kính](#kính) · [Bảy kiểu](#bảy-kiểu) · [Kính đồng bộ](#kính-đồng-bộ) · [System Tray](#system-tray) · [Cần biết](#cần-biết) · [Build](#build)
 
-## Ảnh chụp
+## Cài đặt
+
+1. Tải `puwbar-setup-v*-x64.exe` ở [bản mới nhất](https://github.com/erikpuw/puwbar/releases/latest) rồi chạy.
+2. Bấm vào icon PuwBar ở System Tray để mở **Cài đặt**.
+
+Cần Windows 11 (x64). Nếu đang dùng mod Windhawk để đổi giao diện taskbar, bạn hãy tắt mod đó trước để tránh xung đột.
+
+## Kính
+
+Kiểu mặc định là **Kính mờ nổi**, làm mờ những gì nằm sau taskbar. **Liquid Glass** còn uốn cong hình nền ở mép như thấu kính, viền sáng lên khi chuột đến gần và gợn sóng khi bấm.
+
+<p align="center"><img src="assets/readme/glass.webp" width="100%" alt="Cận cảnh thanh taskbar: dải xanh đậm mờ đi dưới kính mờ ở bên trái và uốn cong ở viền Liquid Glass bên phải"></p>
+
+Bạn có thể chỉnh độ tối, độ mờ và chế độ màu (Hệ thống, Sáng, Tối) riêng cho taskbar và các menu.
+
+## Bảy kiểu
+
+Chọn trong **Cài đặt → Giao diện**, taskbar đổi ngay.
+
+<table>
+<tr>
+<td colspan="2" valign="top"><img src="assets/readme/style-liquid-glass.webp" width="100%" alt="Kiểu Liquid Glass"><br><b>Liquid Glass</b><br>Mép kính uốn cong hình nền và ăn theo màu phía sau. Chỉ hiện trên màn hình chính, một số phần mềm quay màn hình không thu được.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-frosted.webp" alt="Kiểu Kính mờ nổi"><br><b>Kính mờ nổi (mặc định)</b><br>Mờ nhẹ, đổ bóng mềm, mặt kính hơi bóng.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="Kiểu Kính trong suốt"><br><b>Kính trong suốt</b><br>Nền phía sau vẫn rõ nét, chỉ thêm viền kính.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Kiểu Kính mờ phẳng"><br><b>Kính mờ phẳng</b><br>Mờ, viền mảnh, không đổ bóng.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="Kiểu Phản chiếu"><br><b>Phản chiếu</b><br>Không nền, không viền. Icon phản chiếu xuống dưới.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-transparent.webp" alt="Kiểu Trong suốt hoàn toàn"><br><b>Trong suốt hoàn toàn</b><br>Taskbar gốc, bỏ nền và đường viền.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-windows-11.webp" alt="Kiểu Windows 11"><br><b>Windows 11</b><br>Không có kính. Dùng màu của Windows, bo góc.</td>
+</tr>
+</table>
+
+## Kính đồng bộ
+
+Các menu và bảng điều khiển cũng có thể dùng kính mờ. Bật tắt từng phần trong **Cài đặt → Bề mặt kính**.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-start.webp" alt="Start Menu kính"><br><b>Start Menu</b> và Tìm kiếm</td>
+<td width="50%" valign="top"><img src="assets/readme/glass-quick-settings.webp" alt="Quick Settings kính"><br><b>Quick Settings</b></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-calendar.webp" alt="Lịch kính"><br><b>Thông báo</b> và <b>Lịch</b></td>
+<td width="50%" valign="top"><img src="assets/readme/glass-jump-list.webp" alt="Jump List kính"><br><b>Jump List</b>, menu chuột phải, tooltip và khung xem trước cửa sổ</td>
+</tr>
+</table>
+
+## System Tray
+
+Gộp khay vào taskbar, chia khay thành từng nhóm, hoặc dùng cả hai.
+
+<p align="center"><img src="assets/readme/tray.webp" width="100%" alt="Trên: ứng dụng và khay gộp thành một thanh. Dưới: thanh đó chia thành từng nhóm"></p>
+
+<p align="center"><sub>Trên: gộp. Dưới: gộp và chia nhóm.</sub></p>
+
+## Cần biết
 
 | | |
 |---|---|
-| ![Start Menu và Taskbar kính mờ](assets/screenshots/start-menu.jpg)<br>**Start Menu & Taskbar**: kính mờ nổi bo góc, viền mảnh | ![Quick Settings và System Tray](assets/screenshots/control-center.jpg)<br>**Control Center & System Tray**: đồng bộ cùng một lớp kính |
-| ![Thông báo và Lịch](assets/screenshots/notifications-calendar.jpg)<br>**Thông báo & Lịch**: chữ trắng dễ đọc cả trên nền sáng | ![Jump List chuột phải ứng dụng](assets/screenshots/jump-list.jpg)<br>**Jump List**: menu chuột phải trên biểu tượng ứng dụng |
-| ![Menu chuột phải nút Start](assets/screenshots/start-context-menu.jpg)<br>**Menu Win+X**: menu chuột phải nút Start | ![Menu chuột phải System Tray](assets/screenshots/tray-context-menu.png)<br>**Menu System Tray**: giữ nguyên thao tác chuột trái bình thường |
-| ![Bảng cài đặt Tiếng Việt](assets/screenshots/settings-vi.jpg)<br>**Cài đặt (Tiếng Việt)**: chọn kiểu giao diện, khu vực kính, khởi động và ngôn ngữ | ![Bảng cài đặt English](assets/screenshots/settings-en.jpg)<br>**Cài đặt (English)**: hỗ trợ đầy đủ song ngữ Việt và Anh |
-| ![Menu tray Tiếng Việt](assets/screenshots/tray-vi.png)<br>**Menu khay (Tiếng Việt)**: mở nhanh Cài đặt, Giới thiệu hoặc Thoát | ![Menu tray English](assets/screenshots/tray-en.png)<br>**Menu khay (English)**: gọn gàng với 3 mục chính |
+| **Nhẹ** | Tốn rất ít RAM, gần như không dùng CPU khi rảnh. |
+| **Tính năng của Windows** | Icon ở khay, icon ẩn, menu chuột phải, Start và khung xem trước cửa sổ vẫn dùng như thường. |
+| **Vị trí** | Theo cài đặt của Windows, ở cạnh nào của màn hình cũng được, căn trái hoặc căn giữa. |
+| **Khởi động cùng Windows** | Hỏi quyền quản trị một lần để chạy ngay khi đăng nhập. Nếu bạn từ chối, app vẫn tự chạy nhưng chậm hơn một chút. |
+| **Thoát** | Chuột phải vào icon ở khay, chọn **Thoát PuwBar** để trở về taskbar mặc định. Nếu không bấm được icon, nhấn `Ctrl+Alt+Shift+X`. |
+| **Gỡ cài đặt** | Mở **Installed apps** trong Cài đặt Windows rồi gỡ PuwBar. |
 
-### Kiểu taskbar
+PuwBar hoạt động bên trong Windows Explorer khi đang chạy và không thay file nào của Windows.
 
-Chọn trực tiếp trong bảng Cài đặt (bấm chuột trái vào icon ở khay).
+## Build
 
-**Kính mờ nổi** (mặc định): nền mờ nhẹ vẫn thấy hình khối phía sau, có bóng đổ và ánh sáng bề mặt.
-
-![Kiểu Kính mờ nổi](assets/screenshots/style-frosted.png)
-
-**Kính trong suốt**: giữ nguyên độ nét nền phía sau, chỉ có viền kính và ánh bóng bề mặt.
-
-![Kiểu Kính trong suốt](assets/screenshots/style-crystal-clear.png)
-
-**Phản chiếu**: không nền, không viền, biểu tượng phản chiếu xuống dưới như đặt trên mặt kính.
-
-![Kiểu Phản chiếu](assets/screenshots/style-borderless.png)
-
-**Kính mờ phẳng**: viền mảnh gọn, không đổ bóng.
-
-![Kiểu Kính mờ phẳng](assets/screenshots/style-flat-frosted.png)
-
-**Trong suốt hoàn toàn**: giữ nguyên thanh taskbar gốc của Windows 11, chỉ bỏ nền và đường viền ngang.
-
-![Kiểu Trong suốt hoàn toàn](assets/screenshots/style-clear.png)
-
-**Windows 11**: dùng màu gốc của Windows 11 theo chế độ Sáng/Tối hệ thống, bo góc mềm, không trong suốt.
-
-**Liquid Glass**: kiểu kính lỏng với nền uốn cong nhẹ ở viền như qua thấu kính. Chỗ nào uốn cong nhiều thì màu tách ra rõ hơn. Viền trên dưới ăn màu theo hình nền và vẫn chỉnh được độ tối, độ mờ, chế độ màu. Kiểu này hiển thị trên màn hình chính và có thể không xuất hiện trong một số phần mềm quay màn hình như OBS (Display Capture).
-
-## Cài đặt và dùng
-
-1. Nếu đang chạy bản cũ, thoát PuwBar trước khi cài (chuột phải icon ở khay, chọn **Thoát PuwBar**).
-2. Tải bộ cài `puwbar-setup-v<version>-x64.exe` từ mục [Releases](https://github.com/erikpuw/puwbar/releases/latest) và chạy trực tiếp.
-3. Bộ cài đặt ứng dụng vào `%LOCALAPPDATA%\Programs\PuwBar`, tạo lối tắt Start Menu và thêm mục gỡ cài đặt trong **Installed apps**.
-4. Nếu giữ chọn **Chạy cùng Windows khi đăng nhập**, Windows sẽ hỏi quyền quản trị để khởi động ngay khi đăng nhập; từ chối vẫn khởi động bình thường.
-5. Bấm icon PuwBar ở System Tray để đổi kiểu taskbar, bật tắt từng khu vực kính hoặc đổi ngôn ngữ. Chọn **Thoát PuwBar** để trả taskbar về mặc định mà không cần khởi động lại Explorer.
-
-Nếu đang bật mod chỉnh taskbar trong Windhawk (như `Windows 11 Taskbar Styler`), hãy tắt mod đó để tránh xung đột giao diện.
-
-## Build từ mã nguồn
-
-Cần Windows 11 (x64), Rust stable, MSVC Build Tools và Windows SDK (`10.0.26100.0` trở lên).
+Cần Windows 11 (x64), Rust stable, MSVC Build Tools và Windows SDK `10.0.26100.0` trở lên.
 
 ```powershell
 cargo test --workspace
@@ -88,12 +104,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 ```
 
-Lệnh trên biên dịch `target\release\puwbar.exe`, đóng gói bộ cài và xuất ra `dist\puwbar-setup-v<version>-x64.exe`.
+Bộ cài nằm ở `dist\puwbar-setup-v<version>-x64.exe`.
 
 ## Ủng hộ
 
-Nếu PuwBar có ích, mời tôi một ly cà phê ☕ [paypal.me/erikpuw](https://paypal.me/erikpuw). Nút ủng hộ cũng nằm trong Cài đặt, mục Giới thiệu.
+Nếu thích PuwBar, bạn có thể mời mình một ly cà phê: [paypal.me/erikpuw](https://paypal.me/erikpuw).
 
 ## Giấy phép
 
-Phát hành theo giấy phép MIT, xem [LICENSE](LICENSE).
+[MIT](LICENSE)
+
+<sub>Hình minh họa dùng icon mẫu. App trên máy bạn vẫn giữ icon gốc.</sub>
