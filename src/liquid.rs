@@ -39,7 +39,7 @@ use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP
 use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetForegroundWindow, GetWindow, GetWindowRect,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetForegroundWindow, GetWindow, GetWindowRect,
     IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, GW_HWNDNEXT,
     HTTRANSPARENT, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -293,9 +293,20 @@ struct OutputDup {
     rect: (i32, i32, i32, i32),
 }
 
+/// Destroys the glass window with its owner, also when the rest of `Overlay::new` fails.
+struct GlassWindow(HWND);
+
+impl Drop for GlassWindow {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 /// The window under the taskbar, its swap chain and the shader pipeline.
 struct Overlay {
-    hwnd: HWND,
+    factory: IDXGIFactory2,
     d3d: ID3D11Device,
     ctx: ID3D11DeviceContext,
     swap: IDXGISwapChain1,
@@ -333,6 +344,10 @@ struct Overlay {
     reveal_start: Option<Instant>,
     changed_buf: Vec<RECT>,
     moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
+    /// No output of this adapter showed the taskbar when the duplication was last opened.
+    no_output: bool,
+    /// Last field, so everything drawing into the window is released before it is destroyed.
+    window: GlassWindow,
 }
 
 impl Overlay {
@@ -361,6 +376,7 @@ impl Overlay {
             Some(instance.into()),
             None,
         )?;
+        let window = GlassWindow(hwnd);
         // Out of Desktop Duplication only, so screenshots still show the glass; else out of every capture.
         let mut on = 1i32;
         let capture_safe = set_composition_attribute(hwnd, WCA_EXCLUDED_FROM_DDA, &mut on)
@@ -443,7 +459,7 @@ impl Overlay {
         d3d.CreateRasterizerState(&rast_desc, Some(&mut raster))?;
 
         Ok(Overlay {
-            hwnd,
+            factory,
             d3d,
             ctx,
             swap,
@@ -476,7 +492,15 @@ impl Overlay {
             reveal_start: None,
             changed_buf: Vec::new(),
             moves_buf: Vec::new(),
+            no_output: false,
+            window,
         })
+    }
+
+    /// True when this overlay can never draw again and has to be rebuilt: the GPU device is gone (driver reset or
+    /// update), or the adapters changed and the taskbar's monitor is no longer on this one.
+    fn lost(&self) -> bool {
+        unsafe { self.d3d.GetDeviceRemovedReason().is_err() || (self.no_output && !self.factory.IsCurrent().as_bool()) }
     }
 
     fn backdrop_changing(&self) -> bool {
@@ -495,7 +519,7 @@ impl Overlay {
     unsafe fn hide(&mut self) {
         let was_shown = self.shown;
         if self.shown {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = ShowWindow(self.window.0, SW_HIDE);
             self.shown = false;
         }
         self.dup = None;
@@ -519,10 +543,10 @@ impl Overlay {
             self.swap.ResizeBuffers(0, w as u32, h as u32, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             self.size = (w, h);
         }
-        let under_tray = GetWindow(tray, GW_HWNDNEXT).ok() == Some(self.hwnd);
+        let under_tray = GetWindow(tray, GW_HWNDNEXT).ok() == Some(self.window.0);
         if !self.shown || rc != self.placed || !under_tray {
             let flags = if self.shown { SWP_NOACTIVATE } else { SWP_NOACTIVATE | SWP_SHOWWINDOW };
-            SetWindowPos(self.hwnd, Some(tray), rc.left, rc.top, w, h, flags)?;
+            SetWindowPos(self.window.0, Some(tray), rc.left, rc.top, w, h, flags)?;
             self.placed = rc;
             self.shown = true;
         }
@@ -552,6 +576,7 @@ impl Overlay {
         if self.retry_after.is_some_and(|t| Instant::now() < t) {
             return false;
         }
+        let mut no_output = false;
         let created = unsafe {
             (|| -> Result<OutputDup> {
                 let dxgi: IDXGIDevice = self.d3d.cast()?;
@@ -565,9 +590,11 @@ impl Overlay {
                     }
                     i += 1;
                 }
+                no_output = true;
                 Err(fail())
             })()
         };
+        self.no_output = no_output;
         match created {
             Ok(d) => {
                 self.dup = Some(d);
@@ -1019,6 +1046,12 @@ unsafe fn run(bridge: Bridge) {
             continue;
         };
         hide_since = None;
+        if overlay.as_ref().is_some_and(Overlay::lost) {
+            overlay = None;
+            drawn = None;
+            // The driver needs a moment to come back; a device that keeps failing must not be rebuilt in a tight loop.
+            broken_until = Some(Instant::now() + Duration::from_millis(500));
+        }
         if overlay.is_none() && broken_until.is_none_or(|t| Instant::now() >= t) {
             match Overlay::new() {
                 Ok(o) => overlay = Some(o),
@@ -1217,6 +1250,20 @@ mod tests {
     fn precompiled_shaders_are_valid() {
         for (name, bytes) in [("vs_main", VS_BYTECODE), ("ps_blur", PS_BLUR_BYTECODE), ("ps_main", PS_MAIN_BYTECODE)] {
             assert!(bytes.len() > 4 && &bytes[..4] == b"DXBC", "{name} should be valid DXBC bytecode");
+        }
+    }
+
+    #[test]
+    #[ignore = "creates a D3D11 device and a window; run explicitly on the desktop"]
+    fn dropping_the_overlay_destroys_its_window_and_it_can_be_rebuilt() {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        for _ in 0..2 {
+            let overlay = unsafe { Overlay::new() }.expect("overlay");
+            let hwnd = overlay.window.0;
+            assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+            assert!(!overlay.lost());
+            drop(overlay);
+            assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
         }
     }
 

@@ -502,6 +502,19 @@ pub fn activate(hwnd: HWND) {
     }
 }
 
+/// True for a window made to show what lies under it: a colour key, a faded alpha, or per-pixel alpha
+/// (`UpdateLayeredWindow`, which has no attributes to read). Screen overlays are such windows; games and videos are not.
+unsafe fn see_through(hwnd: HWND) -> bool {
+    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+        return false;
+    }
+    let (mut key, mut alpha, mut flags) = (0u32, 255u8, 0u32);
+    GetLayeredWindowAttributes(hwnd, &mut key, &mut alpha, &mut flags) == 0
+        || flags & LWA_COLORKEY != 0
+        || (flags & LWA_ALPHA != 0 && alpha < 255)
+}
+
+/// True when the foreground window hides the whole monitor, as a game or video does.
 pub fn fullscreen(monitor: &RECT) -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -523,12 +536,38 @@ pub fn fullscreen(monitor: &RECT) -> bool {
             && rect.top <= monitor.top
             && rect.right >= monitor.right
             && rect.bottom >= monitor.bottom
+            && !see_through(hwnd)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_layered_windows_that_show_what_is_under_them_are_see_through() {
+        unsafe {
+            let make = |ex: u32| {
+                let hwnd = CreateWindowExW(
+                    ex, wide("Static").as_ptr(), null(), WS_POPUP, 0, 0, 8, 8, null_mut(), null_mut(), null_mut(), null(),
+                );
+                assert!(!hwnd.is_null());
+                hwnd
+            };
+            let plain = make(0);
+            assert!(!see_through(plain));
+            let layered = make(WS_EX_LAYERED);
+            assert!(see_through(layered), "no attributes: per-pixel alpha");
+            SetLayeredWindowAttributes(layered, 0, 255, LWA_ALPHA);
+            assert!(!see_through(layered), "opaque");
+            SetLayeredWindowAttributes(layered, 0, 3, LWA_ALPHA);
+            assert!(see_through(layered), "faded");
+            SetLayeredWindowAttributes(layered, 0, 255, LWA_COLORKEY);
+            assert!(see_through(layered), "colour key");
+            DestroyWindow(plain);
+            DestroyWindow(layered);
+        }
+    }
 
     #[test]
     fn pidl_records_require_whole_items_and_a_terminator() {
