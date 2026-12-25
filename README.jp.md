@@ -32,7 +32,7 @@ Windows 11 (x64) が必要です。タスクバーの見た目を変える Windh
 
 ## ガラス
 
-標準の**フローティング**は、タスクバーの後ろにあるものをぼかします。**Liquid Glass** はさらにレンズのように縁で背景を曲げ、ポインターが近づくと枠が光り、クリックすると波紋が広がります。
+標準の**フローティングすりガラス**は、タスクバーの後ろにあるものをぼかします。**Liquid Glass** はさらにレンズのように縁で背景を曲げ、ポインターが近づくと枠が光り、クリックすると波紋が広がります。
 
 <p align="center"><img src="assets/readme/glass.webp" width="100%" alt="タスクバーの拡大図: 濃い緑の帯が、左のすりガラスの下ではやわらかくぼけ、右の Liquid Glass の縁では曲がる"></p>
 
@@ -47,7 +47,7 @@ Windows 11 (x64) が必要です。タスクバーの見た目を変える Windh
 <td colspan="2" valign="top"><img src="assets/readme/style-liquid-glass.webp" width="100%" alt="Liquid Glass スタイル"><br><b>Liquid Glass</b><br>縁が背景を曲げ、その色を映します。メインモニターにのみ表示され、一部の画面録画ソフトでは録画できません。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-frosted.webp" alt="フローティング スタイル"><br><b>フローティング（標準）</b><br>軽いぼかしに、やわらかな影とほのかな光沢。</td>
+<td width="50%" valign="top"><img src="assets/readme/style-frosted.webp" alt="フローティングすりガラス スタイル"><br><b>フローティングすりガラス（標準）</b><br>軽いぼかしに、やわらかな影とほのかな光沢。</td>
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="クリアガラス スタイル"><br><b>クリアガラス</b><br>背景はくっきりしたまま、ガラスの枠だけが付きます。</td>
 </tr>
 <tr>
