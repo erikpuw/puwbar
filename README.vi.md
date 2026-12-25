@@ -11,7 +11,7 @@
   Miễn phí, mã nguồn mở. Bộ cài dưới 1 MB.
 </p>
 
-<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Tải cho Windows</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=B%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t" alt="Bản mới nhất" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=B%E1%BA%A3n%20m%E1%BB%9Bi%20nh%E1%BA%A5t" alt="Bản mới nhất" valign="middle"></a></p>
 
 <p align="center"><a href="README.md">English</a> · <b>Tiếng Việt</b> · <a href="README.ch.md">简体中文</a> · <a href="README.kr.md">한국어</a> · <a href="README.jp.md">日本語</a> · <a href="README.th.md">ไทย</a></p>
 

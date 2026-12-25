@@ -11,7 +11,7 @@
   무료 오픈 소스이며 설치 파일은 1MB가 되지 않습니다.
 </p>
 
-<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Windows용 다운로드</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=%EC%B5%9C%EC%8B%A0%20%EB%B2%84%EC%A0%84" alt="최신 버전" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=%EC%B5%9C%EC%8B%A0%20%EB%B2%84%EC%A0%84" alt="최신 버전" valign="middle"></a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.ch.md">简体中文</a> · <b>한국어</b> · <a href="README.jp.md">日本語</a> · <a href="README.th.md">ไทย</a></p>
 

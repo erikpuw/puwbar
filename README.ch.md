@@ -11,7 +11,7 @@
   免费开源，安装程序不到 1 MB。
 </p>
 
-<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>下载 Windows 版</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本" valign="middle"></a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.vi.md">Tiếng Việt</a> · <b>简体中文</b> · <a href="README.kr.md">한국어</a> · <a href="README.jp.md">日本語</a> · <a href="README.th.md">ไทย</a></p>
 
