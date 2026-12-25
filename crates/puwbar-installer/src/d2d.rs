@@ -189,9 +189,10 @@ impl Canvas<'_> {
         self.rt.DrawLine(p1, p2, self.brush, 2.0, self.round_stroke);
     }
 
-    /// The Segoe Fluent Icons globe, centred in the box.
-    pub unsafe fn globe(&self, x: f32, y: f32, w: f32, h: f32, size: f32, hex: u32) {
-        self.text_in(w!("Segoe Fluent Icons"), x, y, w, h, "\u{E774}", size, false, hex, 1);
+    /// One Segoe Fluent Icons glyph, centred in the box.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn icon(&self, x: f32, y: f32, w: f32, h: f32, glyph: &str, size: f32, hex: u32) {
+        self.text_in(w!("Segoe Fluent Icons"), x, y, w, h, glyph, size, false, hex, 1);
     }
 
     /// `align`: 0 = left+vcenter, 1 = center+vcenter, 2 = left+top+wrap.

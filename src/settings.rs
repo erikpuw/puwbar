@@ -50,7 +50,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 378.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -58,6 +58,9 @@ fn max_scroll(page: u8) -> f32 {
 const PAD: f32 = 30.0;
 const CX: f32 = NAV_W + PAD;
 const CW: f32 = W - CX - PAD;
+/// Left edge and width of the language button and its list.
+const LANG_W: f32 = 160.0;
+const LANG_X: f32 = CX + CW - 16.0 - LANG_W;
 
 // The window sits on the DWM acrylic backdrop, so every fill is a translucent veil over it.
 const BG: u32 = 0xC20E0E12;
@@ -86,6 +89,8 @@ enum Act {
     TrayLayout(u32),
     InteractiveGlass,
     Autostart,
+    /// Opens or closes the language list.
+    LangList,
     Lang(Lang),
     Reapply,
     Exit,
@@ -104,6 +109,7 @@ struct State {
     hits: Vec<(R, Act)>,
     prefs: tap::Prefs,
     tracking: bool,
+    lang_open: bool,
     scroll: f32,
     /// Animated values keyed by (element, channel): current and target, 0..1. Channel 0 hover, 1 selected/on.
     anims: HashMap<(Act, u8), (f32, f32)>,
@@ -212,6 +218,7 @@ pub fn open(owner: HWND) {
                 hits: Vec::new(),
                 prefs: tap::prefs(),
                 tracking: false,
+                lang_open: false,
                 scroll: 0.0,
                 anims: HashMap::new(),
                 last_tick: Instant::now(),
@@ -391,12 +398,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return 0;
         }
         WM_KEYDOWN if w == VK_ESCAPE as usize => {
-            DestroyWindow(hwnd);
+            let mut list_was_open = false;
+            with_state(|st| list_was_open = std::mem::take(&mut st.lang_open));
+            if list_was_open {
+                InvalidateRect(hwnd, null(), 0);
+            } else {
+                DestroyWindow(hwnd);
+            }
             return 0;
         }
         WM_ACTIVATE if (w & 0xffff) != 0 => {
             // Autostart is changed through an elevated task, so re-read everything when the window is reached again.
             with_state(|st| st.prefs = tap::prefs());
+            InvalidateRect(hwnd, null(), 0);
+        }
+        WM_ACTIVATE => {
+            with_state(|st| st.lang_open = false);
             InvalidateRect(hwnd, null(), 0);
         }
         WM_DESTROY => {
@@ -470,9 +487,11 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 with_state(|st| st.prefs.autostart = next);
             }
         }
+        Act::LangList => with_state(|st| st.lang_open = !st.lang_open),
         Act::Lang(lang) => {
             let mut owner = null_mut();
             with_state(|st| {
+                st.lang_open = false;
                 st.prefs.lang = lang;
                 owner = st.owner;
             });
@@ -497,6 +516,7 @@ struct Pen<'a> {
     hits: Vec<(R, Act)>,
     hover: Option<Act>,
     lang: Lang,
+    lang_open: bool,
     s: &'static Text,
     /// Vertical shift of everything drawn from now on (page scroll and the title offset), so hit areas follow.
     dy: f32,
@@ -718,12 +738,13 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.interactive_glass,
             st.prefs.autostart,
             st.prefs.lang,
+            st.lang_open,
             st.scroll,
             vals,
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, lang, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, lang, lang_open, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -736,7 +757,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.BeginDraw();
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
-        let mut p = Pen { g, k, hits: Vec::new(), hover, lang, s: lang.text(), dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
+        let mut p = Pen { g, k, hits: Vec::new(), hover, lang, lang_open, s: lang.text(), dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
         draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
@@ -896,6 +917,10 @@ unsafe fn draw(
         p.icon((r.0 + 8.0, r.1, 28.0, r.3), NAV_ICONS[i], 16.0, mix(MUTED, ACCENT, sel));
         p.text((r.0 + 42.0, r.1, r.2 - 42.0, r.3), name, 13.0, false, mix(MUTED, TEXT, sel), 0);
         p.hit(r, act);
+    }
+
+    if p.lang_open {
+        lang_list(p);
     }
 
     let close = (W - 44.0, 8.0, 30.0, 30.0);
@@ -1177,28 +1202,43 @@ unsafe fn page_system(p: &mut Pen, autostart: bool) {
     p.switch(row.0 + row.2 - 58.0, row.1 + 17.0, autostart, Act::Autostart);
     p.hit(row, Act::Autostart);
 
-    let row = (CX, 194.0, CW, 94.0);
+    let row = (CX, 194.0, CW, 56.0);
     p.fill(row, 12.0, CARD);
-    p.text((row.0 + 16.0, row.1, 120.0, row.3), p.s.language, 13.5, false, TEXT, 0);
-    for (i, lang) in Lang::ALL.into_iter().enumerate() {
-        let (col, line) = ((i % 3) as f32, (i / 3) as f32);
-        let r = (row.0 + row.2 - 344.0 + col * 112.0, row.1 + 13.0 + line * 38.0, 104.0, 30.0);
-        let act = Act::Lang(lang);
-        let on = p.lang == lang;
-        let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
-        let hov = p.hov(act);
-        p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
-        if sel > 0.01 {
-            p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
-        }
-        p.text(r, lang.name(), 12.5, on, if on { TEXT } else { MUTED }, 1);
-        p.hit(r, act);
-    }
+    p.text((row.0 + 16.0, row.1, 160.0, row.3), p.s.language, 13.5, false, TEXT, 0);
+    let r = (LANG_X, row.1 + 12.0, LANG_W, 32.0);
+    let hot = if p.lang_open { 1.0 } else { p.hov(Act::LangList) };
+    p.fill(r, 8.0, mix(CARD, CARD_HOT, hot));
+    p.stroke(r, 8.0, LINE, 1.0);
+    p.icon((r.0 + 8.0, r.1, 20.0, r.3), "\u{E774}", 15.0, TEXT);
+    p.text((r.0 + 36.0, r.1, r.2 - 66.0, r.3), p.lang.name(), 13.0, true, TEXT, 0);
+    p.icon((r.0 + r.2 - 28.0, r.1, 20.0, r.3), "\u{E70D}", 10.0, MUTED);
+    p.hit(r, Act::LangList);
 
     let label = p.s.reapply;
-    p.button((CX, 310.0, 220.0, 38.0), label, Act::Reapply, false);
+    p.button((CX, 272.0, 220.0, 38.0), label, Act::Reapply, false);
     let label = p.s.exit;
-    p.button((CX + 232.0, 310.0, 170.0, 38.0), label, Act::Exit, true);
+    p.button((CX + 232.0, 272.0, 170.0, 38.0), label, Act::Exit, true);
+}
+
+/// The open language list, in window coordinates. It goes over everything else: a click anywhere outside closes it.
+unsafe fn lang_list(p: &mut Pen) {
+    const ROW_H: f32 = 30.0;
+    p.hit((0.0, 0.0, W, H), Act::LangList);
+    let list = (LANG_X, 230.0, LANG_W, ROW_H * Lang::ALL.len() as f32 + 10.0);
+    p.fill(list, 10.0, 0xFF242429);
+    p.stroke(list, 10.0, 0x33FFFFFF, 1.0);
+    for (i, lang) in Lang::ALL.into_iter().enumerate() {
+        let r = (list.0 + 5.0, list.1 + 5.0 + i as f32 * ROW_H, list.2 - 10.0, ROW_H);
+        let act = Act::Lang(lang);
+        let on = p.lang == lang;
+        let hot = if on { 1.0 } else { p.hov(act) };
+        p.fill(r, 6.0, mix(0x00FFFFFF, CARD_HOT, hot));
+        p.text((r.0 + 10.0, r.1, r.2 - 40.0, r.3), lang.name(), 13.0, false, TEXT, 0);
+        if on {
+            p.icon((r.0 + r.2 - 28.0, r.1, 20.0, r.3), "\u{E73E}", 12.0, TEXT);
+        }
+        p.hit(r, act);
+    }
 }
 
 unsafe fn page_about(p: &mut Pen) {

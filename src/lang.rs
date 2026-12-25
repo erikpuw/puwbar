@@ -18,8 +18,8 @@ pub(crate) enum Lang {
 }
 
 impl Lang {
-    /// Every language, in the order the settings window lists them.
-    pub const ALL: [Lang; 6] = [Lang::Vi, Lang::En, Lang::Zh, Lang::Ja, Lang::Ko, Lang::Th];
+    /// Every language, in the order the language lists show them.
+    pub const ALL: [Lang; 6] = [Lang::Vi, Lang::En, Lang::Zh, Lang::Ko, Lang::Ja, Lang::Th];
 
     /// Registry code.
     pub fn code(self) -> &'static str {

@@ -50,7 +50,7 @@ use windows_sys::Win32::{
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
         Input::KeyboardAndMouse::{
-            EnableWindow, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+            EnableWindow, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
         },
         WindowsAndMessaging::*,
     },
@@ -60,6 +60,8 @@ const ID_EDIT_DIR: isize = 101;
 
 const WIN_W: f32 = 540.0;
 const WIN_H: f32 = 455.0;
+/// Width of the language button and its list.
+const LANG_W: f32 = 140.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -83,7 +85,11 @@ impl Status {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
-    Lang,
+    /// Opens or closes the language list.
+    LangList,
+    Lang(Lang),
+    /// Anywhere outside the open list.
+    Dismiss,
     Browse,
     Primary,
     Cancel,
@@ -177,6 +183,7 @@ fn theme_for(dark: bool) -> Theme {
 struct AppState {
     mode: Mode,
     lang: Lang,
+    lang_open: bool,
     theme: Theme,
     dpi: i32,
     install_dir: String,
@@ -212,6 +219,20 @@ impl AppState {
             if !text.is_empty() {
                 self.install_dir = text;
             }
+        }
+    }
+
+    /// The path box is a child window, which would cover the list: it hides while the list is open and the path is
+    /// painted instead.
+    fn show_lang_list(&mut self, hwnd: HWND, open: bool) {
+        self.read_dir_from_edit();
+        self.lang_open = open;
+        unsafe {
+            if !self.hwnd_edit.is_null() {
+                ShowWindow(self.hwnd_edit, if open { SW_HIDE } else { SW_SHOW });
+            }
+            SetFocus(hwnd);
+            InvalidateRect(hwnd, null(), 0);
         }
     }
 
@@ -351,35 +372,6 @@ unsafe fn pick_install_folder(owner: HWND, current: &str) -> Option<String> {
     result
 }
 
-/// Drops the list of languages under the language button. Returns the picked one.
-unsafe fn pick_language(hwnd: HWND, st: &AppState) -> Option<Lang> {
-    let (button, _) = st.hits.iter().find(|(_, hit)| *hit == Hit::Lang)?;
-    let mut corner = POINT {
-        x: st.s((button.0 + button.2) as i32),
-        y: st.s((button.1 + button.3) as i32 + 4),
-    };
-    ClientToScreen(hwnd, &mut corner);
-    let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return None;
-    }
-    for (i, lang) in Lang::ALL.into_iter().enumerate() {
-        let check = if lang == st.lang { MF_CHECKED } else { MF_UNCHECKED };
-        AppendMenuW(menu, MF_STRING | check, i + 1, wide(lang.name()).as_ptr());
-    }
-    let choice = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
-        corner.x,
-        corner.y,
-        0,
-        hwnd,
-        null(),
-    );
-    DestroyMenu(menu);
-    Lang::ALL.get((choice as usize).checked_sub(1)?).copied()
-}
-
 unsafe fn make_edit_font(dpi: i32) -> HFONT {
     let height = -((10 * dpi + 36) / 72);
     let face = wide("Segoe UI");
@@ -417,6 +409,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
     let theme = st.theme;
     let mode = st.mode;
     let lang = st.lang;
+    let lang_open = st.lang_open;
     let t = lang.text();
     let done = st.status.is_done();
     let message = match &st.status {
@@ -443,24 +436,24 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
             Mode::Install => t.title_install,
             Mode::Uninstall => t.title_uninstall,
         });
-        c.text(pad, 15.0, right - pad - 72.0, 28.0, &title, 20.0, true, theme.text, 0);
+        c.text(pad, 15.0, right - pad - LANG_W - 10.0, 28.0, &title, 20.0, true, theme.text, 0);
 
-        c.text(pad, 45.0, right - pad - 72.0, 20.0, t.subtitle, 12.0, false, theme.muted, 0);
+        c.text(pad, 45.0, right - pad, 20.0, t.subtitle, 12.0, false, theme.muted, 0);
 
-        // Top-right language button: opens the list of languages
-        let lang_r = (right - 58.0, 18.0, 58.0, 28.0);
-        let lang_bg = if pressed == Some(Hit::Lang) {
+        // Top-right language button; its list is painted last, over everything else
+        let lang_r = (right - LANG_W, 13.0, LANG_W, 28.0);
+        let lang_bg = if pressed == Some(Hit::LangList) {
             theme.btn_press
-        } else if hover == Some(Hit::Lang) {
+        } else if lang_open || hover == Some(Hit::LangList) {
             theme.btn_hover
         } else {
             theme.btn_bg
         };
         c.round_box(lang_r.0, lang_r.1, lang_r.2, lang_r.3, 7.0, lang_bg, theme.btn_border);
-        c.globe(lang_r.0 + 7.0, lang_r.1, 20.0, lang_r.3, 15.0, theme.text);
-        let code = lang.code().to_ascii_uppercase();
-        c.text(lang_r.0 + 29.0, lang_r.1, lang_r.2 - 31.0, lang_r.3, &code, 12.5, false, theme.text, 0);
-        hits.push((lang_r, Hit::Lang));
+        c.icon(lang_r.0 + 7.0, lang_r.1, 20.0, lang_r.3, "\u{E774}", 15.0, theme.text);
+        c.text(lang_r.0 + 32.0, lang_r.1, lang_r.2 - 58.0, lang_r.3, lang.name(), 12.5, true, theme.text, 0);
+        c.icon(lang_r.0 + lang_r.2 - 25.0, lang_r.1, 20.0, lang_r.3, "\u{E70D}", 9.0, theme.muted);
+        hits.push((lang_r, Hit::LangList));
 
         // Separator
         c.line(pad, 74.5, right, 74.5, theme.border, 1.0);
@@ -475,6 +468,10 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 let gap = 8.0f32;
                 let edit_w = right - pad - browse_w - gap;
                 c.round_box(pad, y + 24.0, edit_w, 30.0, 6.0, theme.edit_bg, theme.border);
+                if lang_open {
+                    let color = if done { theme.muted } else { theme.text };
+                    c.text(pad + 10.0, y + 24.0, edit_w - 20.0, 30.0, &install_dir, 13.33, false, color, 0);
+                }
 
                 let browse_r = (pad + edit_w + gap, y + 24.0, browse_w, 30.0);
                 let disabled_browse = done;
@@ -651,6 +648,25 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
             1,
         );
         hits.push((primary_r, Hit::Primary));
+
+        if lang_open {
+            let row_h = 28.0f32;
+            hits.push(((0.0, 0.0, w, h), Hit::Dismiss));
+            hits.push((lang_r, Hit::LangList));
+            let (x, y) = (lang_r.0, lang_r.1 + lang_r.3 + 4.0);
+            c.round_box(x, y, LANG_W, row_h * Lang::ALL.len() as f32 + 8.0, 8.0, theme.card, theme.btn_border);
+            for (i, item) in Lang::ALL.into_iter().enumerate() {
+                let r = (x + 4.0, y + 4.0 + i as f32 * row_h, LANG_W - 8.0, row_h);
+                if item == lang || hover == Some(Hit::Lang(item)) {
+                    c.round_box(r.0, r.1, r.2, r.3, 6.0, theme.btn_hover, theme.btn_hover);
+                }
+                c.text(r.0 + 8.0, r.1, r.2 - 34.0, r.3, item.name(), 12.5, false, theme.text, 0);
+                if item == lang {
+                    c.icon(r.0 + r.2 - 25.0, r.1, 20.0, r.3, "\u{E73E}", 11.0, theme.text);
+                }
+                hits.push((r, Hit::Lang(item)));
+            }
+        }
     });
 
     st.hits = hits;
@@ -755,7 +771,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            if (lparam & 0xFFFF) as u32 == HTCLIENT && st.hover.is_some() {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT && st.hover.is_some_and(|h| h != Hit::Dismiss) {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 return 1;
             }
@@ -779,11 +795,11 @@ unsafe extern "system" fn wnd_proc(
             let was = st.pressed.take();
             if was.is_some() && was == target {
                 match target {
-                    Some(Hit::Lang) => {
-                        if let Some(lang) = pick_language(hwnd, st) {
-                            st.lang = lang;
-                        }
-                        InvalidateRect(hwnd, null(), 0);
+                    Some(Hit::LangList) => st.show_lang_list(hwnd, !st.lang_open),
+                    Some(Hit::Dismiss) => st.show_lang_list(hwnd, false),
+                    Some(Hit::Lang(lang)) => {
+                        st.lang = lang;
+                        st.show_lang_list(hwnd, false);
                     }
                     Some(Hit::Browse) if st.mode == Mode::Install && !st.status.is_done() => {
                         st.read_dir_from_edit();
@@ -817,6 +833,10 @@ unsafe extern "system" fn wnd_proc(
             } else if was.is_some() {
                 InvalidateRect(hwnd, null(), 0);
             }
+            0
+        }
+        WM_KEYDOWN if wparam == VK_ESCAPE as usize && st.lang_open => {
+            st.show_lang_list(hwnd, false);
             0
         }
         WM_DESTROY => {
@@ -945,6 +965,7 @@ fn main() {
         let mut state = Box::new(AppState {
             mode,
             lang: initial_lang(),
+            lang_open: false,
             theme,
             dpi,
             install_dir: current_install_dir().display().to_string(),
