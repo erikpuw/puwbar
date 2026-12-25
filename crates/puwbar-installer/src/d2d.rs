@@ -1,6 +1,6 @@
 //! Direct2D + DirectWrite renderer for the PuwBar installer window.
 
-use windows::core::{w, Result};
+use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -90,7 +90,8 @@ impl D2d {
         Ok(())
     }
 
-    pub unsafe fn draw<F>(&mut self, hwnd: HWND, px_w: u32, px_h: u32, dpi: f32, f: F)
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn draw<F>(&mut self, hwnd: HWND, px_w: u32, px_h: u32, dpi: f32, locale: PCWSTR, f: F)
     where
         F: FnOnce(&Canvas<'_>),
     {
@@ -106,6 +107,7 @@ impl D2d {
             dw: &self.dw,
             brush,
             round_stroke: &self.round_stroke,
+            locale,
         };
         f(&canvas);
         if rt.EndDraw(None, None).is_err() {
@@ -120,6 +122,8 @@ pub struct Canvas<'a> {
     dw: &'a IDWriteFactory,
     brush: &'a ID2D1SolidColorBrush,
     round_stroke: &'a ID2D1StrokeStyle,
+    /// Picks the fallback font and Han glyph shapes.
+    locale: PCWSTR,
 }
 
 impl Canvas<'_> {
@@ -185,10 +189,21 @@ impl Canvas<'_> {
         self.rt.DrawLine(p1, p2, self.brush, 2.0, self.round_stroke);
     }
 
+    /// The Segoe Fluent Icons globe, centred in the box.
+    pub unsafe fn globe(&self, x: f32, y: f32, w: f32, h: f32, size: f32, hex: u32) {
+        self.text_in(w!("Segoe Fluent Icons"), x, y, w, h, "\u{E774}", size, false, hex, 1);
+    }
+
     /// `align`: 0 = left+vcenter, 1 = center+vcenter, 2 = left+top+wrap.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn text(
+    pub unsafe fn text(&self, x: f32, y: f32, w: f32, h: f32, s: &str, size: f32, bold: bool, hex: u32, align: u8) {
+        self.text_in(w!("Segoe UI"), x, y, w, h, s, size, bold, hex, align);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text_in(
         &self,
+        family: PCWSTR,
         x: f32,
         y: f32,
         w: f32,
@@ -205,13 +220,13 @@ impl Canvas<'_> {
             DWRITE_FONT_WEIGHT_NORMAL
         };
         let Ok(fmt) = self.dw.CreateTextFormat(
-            w!("Segoe UI"),
+            family,
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             size,
-            w!("vi-VN"),
+            self.locale,
         ) else {
             return;
         };

@@ -8,6 +8,7 @@ mod liquid;
 mod settings;
 mod shell;
 mod tap;
+mod text;
 mod tray;
 mod ui;
 

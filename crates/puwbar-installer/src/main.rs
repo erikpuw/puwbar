@@ -3,19 +3,24 @@
 mod autostart;
 mod d2d;
 mod install;
+#[path = "../../../src/lang.rs"]
+mod lang;
 mod shortcut;
+mod text;
 
 use autostart::{wide, AutostartOutcome};
 use d2d::D2d;
 use install::{
-    current_install_dir, launch_installed_app, perform_install, perform_uninstall, remove_files,
-    write_files, InstallOptions, APP_NAME, APP_VERSION, REMOVE_FILES_ARG, WRITE_FILES_ARG,
+    current_install_dir, initial_lang, launch_installed_app, perform_install, perform_uninstall, remove_files,
+    write_files, InstallError, InstallOptions, APP_NAME, APP_VERSION, REMOVE_FILES_ARG, WRITE_FILES_ARG,
 };
+use lang::Lang;
 use std::{
     mem::size_of,
     path::PathBuf,
     ptr::{null, null_mut},
 };
+use text::with_app;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::System::Com::{
@@ -62,11 +67,18 @@ enum Mode {
     Uninstall,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Kept as data, so the message follows a language change.
 enum Status {
     Ready,
-    Done,
-    Failed,
+    Installed(AutostartOutcome),
+    Uninstalled,
+    Failed(InstallError),
+}
+
+impl Status {
+    fn is_done(&self) -> bool {
+        matches!(self, Status::Installed(_) | Status::Uninstalled)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,7 +176,7 @@ fn theme_for(dark: bool) -> Theme {
 
 struct AppState {
     mode: Mode,
-    is_vi: bool,
+    lang: Lang,
     theme: Theme,
     dpi: i32,
     install_dir: String,
@@ -173,7 +185,6 @@ struct AppState {
     enable_startup_task: bool,
     launch_after_install: bool,
     status: Status,
-    message: String,
     installed_exe: Option<PathBuf>,
     hwnd_edit: HWND,
     font_edit: HFONT,
@@ -213,7 +224,7 @@ impl AppState {
     }
 
     fn run_primary(&mut self, hwnd: HWND) {
-        if self.status == Status::Done {
+        if self.status.is_done() {
             if self.mode == Mode::Install && self.launch_after_install {
                 if let Some(ref exe) = self.installed_exe {
                     launch_installed_app(exe);
@@ -229,6 +240,7 @@ impl AppState {
         match self.mode {
             Mode::Install => {
                 let opts = InstallOptions {
+                    lang: self.lang,
                     install_dir: PathBuf::from(&self.install_dir),
                     create_start_menu: self.create_start_menu,
                     create_desktop: self.create_desktop,
@@ -237,52 +249,19 @@ impl AppState {
                 match perform_install(&opts) {
                     Ok(res) => {
                         self.installed_exe = Some(res.exe_path);
-                        self.status = Status::Done;
-                        self.message = match (res.autostart, self.is_vi) {
-                            (AutostartOutcome::TaskSchedulerElevated, true) => format!(
-                                "Đã cài đặt {APP_NAME} v{APP_VERSION}! Đã bật khởi động tức thì (Task Scheduler + UAC)."
-                            ),
-                            (AutostartOutcome::TaskSchedulerElevated, false) => format!(
-                                "{APP_NAME} v{APP_VERSION} installed! Zero-delay Task Scheduler startup enabled."
-                            ),
-                            (AutostartOutcome::RegistryRunFallback, true) => format!(
-                                "Đã cài đặt {APP_NAME} v{APP_VERSION}! (Từ chối UAC, đã dùng khởi động thường Registry Run.)"
-                            ),
-                            (AutostartOutcome::RegistryRunFallback, false) => format!(
-                                "{APP_NAME} v{APP_VERSION} installed! (UAC declined, fell back to Registry Run.)"
-                            ),
-                            (AutostartOutcome::Disabled, true) => {
-                                format!("Đã cài đặt thành công {APP_NAME} v{APP_VERSION}!")
-                            }
-                            (AutostartOutcome::Disabled, false) => {
-                                format!("{APP_NAME} v{APP_VERSION} installed successfully!")
-                            }
-                        };
+                        self.status = Status::Installed(res.autostart);
                     }
-                    Err(err) => {
-                        self.status = Status::Failed;
-                        self.message = err;
-                    }
+                    Err(err) => self.status = Status::Failed(err),
                 }
             }
             Mode::Uninstall => match perform_uninstall(&PathBuf::from(&self.install_dir)) {
-                Ok(()) => {
-                    self.status = Status::Done;
-                    self.message = if self.is_vi {
-                        "Đã gỡ cài đặt PuwBar và khôi phục taskbar gốc.".into()
-                    } else {
-                        "PuwBar has been uninstalled and the native taskbar restored.".into()
-                    };
-                }
-                Err(err) => {
-                    self.status = Status::Failed;
-                    self.message = err;
-                }
+                Ok(()) => self.status = Status::Uninstalled,
+                Err(err) => self.status = Status::Failed(err),
             },
         }
         unsafe {
             if !self.hwnd_edit.is_null() {
-                EnableWindow(self.hwnd_edit, i32::from(self.status != Status::Done));
+                EnableWindow(self.hwnd_edit, i32::from(!self.status.is_done()));
             }
             InvalidateRect(hwnd, null(), 0);
         }
@@ -372,6 +351,35 @@ unsafe fn pick_install_folder(owner: HWND, current: &str) -> Option<String> {
     result
 }
 
+/// Drops the list of languages under the language button. Returns the picked one.
+unsafe fn pick_language(hwnd: HWND, st: &AppState) -> Option<Lang> {
+    let (button, _) = st.hits.iter().find(|(_, hit)| *hit == Hit::Lang)?;
+    let mut corner = POINT {
+        x: st.s((button.0 + button.2) as i32),
+        y: st.s((button.1 + button.3) as i32 + 4),
+    };
+    ClientToScreen(hwnd, &mut corner);
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return None;
+    }
+    for (i, lang) in Lang::ALL.into_iter().enumerate() {
+        let check = if lang == st.lang { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, MF_STRING | check, i + 1, wide(lang.name()).as_ptr());
+    }
+    let choice = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
+        corner.x,
+        corner.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    Lang::ALL.get((choice as usize).checked_sub(1)?).copied()
+}
+
 unsafe fn make_edit_font(dpi: i32) -> HFONT {
     let height = -((10 * dpi + 36) / 72);
     let face = wide("Segoe UI");
@@ -408,8 +416,15 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
     let right = w - pad;
     let theme = st.theme;
     let mode = st.mode;
-    let is_vi = st.is_vi;
-    let status = st.status;
+    let lang = st.lang;
+    let t = lang.text();
+    let done = st.status.is_done();
+    let message = match &st.status {
+        Status::Ready => None,
+        Status::Installed(autostart) => Some((t.installed(*autostart), theme.ok)),
+        Status::Uninstalled => Some((t.removed.to_owned(), theme.ok)),
+        Status::Failed(err) => Some((t.error(err), theme.err)),
+    };
     let hover = st.hover;
     let pressed = st.pressed;
     let create_start_menu = st.create_start_menu;
@@ -417,31 +432,23 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
     let enable_startup_task = st.enable_startup_task;
     let launch_after_install = st.launch_after_install;
     let install_dir = st.install_dir.clone();
-    let message = st.message.clone();
 
     let mut hits: Vec<(RectF, Hit)> = Vec::with_capacity(8);
 
-    st.d2d.draw(WinHwnd(hwnd), px_w, px_h, dpi, |c| {
+    st.d2d.draw(WinHwnd(hwnd), px_w, px_h, dpi, lang.locale(), |c| {
         c.clear(theme.bg);
 
         // Header title + subtitle
-        let title = match (mode, is_vi) {
-            (Mode::Install, true) => format!("Cài đặt {APP_NAME} v{APP_VERSION}"),
-            (Mode::Install, false) => format!("Install {APP_NAME} v{APP_VERSION}"),
-            (Mode::Uninstall, true) => format!("Gỡ cài đặt {APP_NAME} v{APP_VERSION}"),
-            (Mode::Uninstall, false) => format!("Uninstall {APP_NAME} v{APP_VERSION}"),
-        };
-        c.text(pad, 15.0, right - pad - 54.0, 28.0, &title, 20.0, true, theme.text, 0);
+        let title = with_app(match mode {
+            Mode::Install => t.title_install,
+            Mode::Uninstall => t.title_uninstall,
+        });
+        c.text(pad, 15.0, right - pad - 72.0, 28.0, &title, 20.0, true, theme.text, 0);
 
-        let subtitle = if is_vi {
-            "Thanh taskbar kính mờ nổi cho Windows 11, cài đặt cố định vào máy"
-        } else {
-            "Floating frosted glass taskbar for Windows 11, per-user installation"
-        };
-        c.text(pad, 45.0, right - pad - 54.0, 20.0, subtitle, 12.0, false, theme.muted, 0);
+        c.text(pad, 45.0, right - pad - 72.0, 20.0, t.subtitle, 12.0, false, theme.muted, 0);
 
-        // Top-right language toggle button
-        let lang_r = (right - 44.0, 18.0, 44.0, 28.0);
+        // Top-right language button: opens the list of languages
+        let lang_r = (right - 58.0, 18.0, 58.0, 28.0);
         let lang_bg = if pressed == Some(Hit::Lang) {
             theme.btn_press
         } else if hover == Some(Hit::Lang) {
@@ -450,17 +457,9 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
             theme.btn_bg
         };
         c.round_box(lang_r.0, lang_r.1, lang_r.2, lang_r.3, 7.0, lang_bg, theme.btn_border);
-        c.text(
-            lang_r.0,
-            lang_r.1,
-            lang_r.2,
-            lang_r.3,
-            if is_vi { "EN" } else { "VI" },
-            13.0,
-            false,
-            theme.text,
-            1,
-        );
+        c.globe(lang_r.0 + 7.0, lang_r.1, 20.0, lang_r.3, 15.0, theme.text);
+        let code = lang.code().to_ascii_uppercase();
+        c.text(lang_r.0 + 29.0, lang_r.1, lang_r.2 - 31.0, lang_r.3, &code, 12.5, false, theme.text, 0);
         hits.push((lang_r, Hit::Lang));
 
         // Separator
@@ -469,12 +468,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
         let mut y = 86.0f32;
         match mode {
             Mode::Install => {
-                let dir_label = if is_vi {
-                    "Thư mục cài đặt:"
-                } else {
-                    "Install location:"
-                };
-                c.text(pad, y, right - pad, 20.0, dir_label, 13.0, true, theme.text, 0);
+                c.text(pad, y, right - pad, 20.0, t.location, 13.0, true, theme.text, 0);
 
                 // Smooth Direct2D rounded frame around the editable path box + Browse button
                 let browse_w = 82.0f32;
@@ -483,7 +477,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 c.round_box(pad, y + 24.0, edit_w, 30.0, 6.0, theme.edit_bg, theme.border);
 
                 let browse_r = (pad + edit_w + gap, y + 24.0, browse_w, 30.0);
-                let disabled_browse = status == Status::Done;
+                let disabled_browse = done;
                 let b_bg = if disabled_browse {
                     theme.card
                 } else if pressed == Some(Hit::Browse) {
@@ -507,7 +501,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                     browse_r.1,
                     browse_r.2,
                     browse_r.3,
-                    if is_vi { "Chọn..." } else { "Browse..." },
+                    t.browse,
                     12.5,
                     false,
                     if disabled_browse { theme.muted } else { theme.text },
@@ -518,22 +512,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 }
                 y += 66.0;
 
-                let disabled = status == Status::Done;
-                let labels = if is_vi {
-                    [
-                        "Tạo shortcut trong Start Menu",
-                        "Tạo shortcut ngoài Desktop",
-                        "Chạy cùng Windows khi đăng nhập (xin quyền Quản trị viên UAC)",
-                        "Mở PuwBar ngay sau khi cài xong",
-                    ]
-                } else {
-                    [
-                        "Create Start Menu shortcut",
-                        "Create Desktop shortcut",
-                        "Start with Windows at logon (requests Administrator UAC)",
-                        "Launch PuwBar after installation",
-                    ]
-                };
+                let disabled = done;
                 let checked = [
                     create_start_menu,
                     create_desktop,
@@ -567,7 +546,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                         row.1,
                         row.2 - box_sz - 9.0,
                         row.3,
-                        labels[idx],
+                        t.options[idx],
                         13.0,
                         false,
                         if disabled { theme.muted } else { theme.text },
@@ -587,12 +566,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                     y += 2.0;
                     let box_h = 60.0f32;
                     c.round_box(pad, y, right - pad, box_h, 8.0, theme.uac_bg, theme.uac_border);
-                    let uac_note = if is_vi {
-                        "Windows sẽ hiện hộp thoại UAC xin quyền Quản trị viên để đăng ký tác vụ khởi động tức thì (Task Scheduler, độ trễ 0 giây). Nếu từ chối UAC, PuwBar sẽ tự chuyển sang khởi động thường (Registry Run)."
-                    } else {
-                        "Windows will show a UAC prompt to register a zero-delay Task Scheduler logon task (HighestAvailable). If declined, PuwBar falls back to standard Registry Run."
-                    };
-                    c.text(pad + 10.0, y + 7.0, right - pad - 20.0, box_h - 12.0, uac_note, 11.5, false, theme.uac_text, 2);
+                    c.text(pad + 10.0, y + 7.0, right - pad - 20.0, box_h - 12.0, t.uac_note, 11.5, false, theme.uac_text, 2);
                     y += box_h + 6.0;
                 }
 
@@ -600,37 +574,19 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 y += 30.0;
             }
             Mode::Uninstall => {
-                let desc = if is_vi {
-                    format!(
-                        "Gỡ cài đặt sẽ dừng PuwBar (khôi phục taskbar gốc Windows 11), xóa tác vụ khởi động cùng Windows (có thể hỏi UAC), xóa shortcut và thư mục:\n\n{install_dir}"
-                    )
-                } else {
-                    format!(
-                        "Uninstalling will stop PuwBar (restoring the native Windows 11 taskbar), remove startup tasks (may prompt UAC), shortcuts, and:\n\n{install_dir}"
-                    )
-                };
+                let desc = t.uninstall_note.replace("{dir}", &install_dir);
                 c.text(pad, y + 4.0, right - pad, 110.0, &desc, 13.0, false, theme.text, 2);
                 y += 120.0;
             }
         }
 
         // Official source notice
-        let notice = if is_vi {
-            "Bản cài đặt chưa có chữ ký số (Unsigned) · Chỉ tải từ github.com/erikpuw/puwbar"
-        } else {
-            "Unsigned installer build · Download only from github.com/erikpuw/puwbar"
-        };
-        c.text(pad, y, right - pad, 18.0, notice, 11.5, false, theme.muted, 0);
+        c.text(pad, y, right - pad, 18.0, t.source_note, 11.5, false, theme.muted, 0);
         y += 22.0;
 
         // Status message
-        if !message.is_empty() {
-            let color = match status {
-                Status::Done => theme.ok,
-                Status::Failed => theme.err,
-                Status::Ready => theme.accent,
-            };
-            c.text(pad, y, right - pad, (h - 58.0 - y).max(20.0), &message, 12.5, true, color, 2);
+        if let Some((message, color)) = &message {
+            c.text(pad, y, right - pad, (h - 58.0 - y).max(20.0), message, 12.5, true, *color, 2);
         }
 
         // Bottom buttons
@@ -639,7 +595,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
         let cancel_w = 92.0f32;
         let primary_w = 138.0f32;
 
-        if status != Status::Done {
+        if !done {
             let cancel_r = (right - cancel_w, btn_y, cancel_w, btn_h);
             let c_bg = if pressed == Some(Hit::Cancel) {
                 theme.btn_press
@@ -654,7 +610,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
                 cancel_r.1,
                 cancel_r.2,
                 cancel_r.3,
-                if is_vi { "Đóng" } else { "Cancel" },
+                t.close,
                 13.0,
                 false,
                 theme.text,
@@ -663,7 +619,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
             hits.push((cancel_r, Hit::Cancel));
         }
 
-        let primary_x = if status == Status::Done {
+        let primary_x = if done {
             right - primary_w
         } else {
             right - cancel_w - 10.0 - primary_w
@@ -676,17 +632,11 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
         } else {
             theme.accent
         };
-        let primary_txt = if status == Status::Done {
-            if is_vi { "Hoàn tất" } else { "Finish" }
-        } else {
-            match (mode, is_vi, enable_startup_task) {
-                (Mode::Install, true, true) => "Cài đặt (UAC)",
-                (Mode::Install, true, false) => "Cài đặt",
-                (Mode::Install, false, true) => "Install (UAC)",
-                (Mode::Install, false, false) => "Install",
-                (Mode::Uninstall, true, _) => "Gỡ cài đặt",
-                (Mode::Uninstall, false, _) => "Uninstall",
-            }
+        let primary_txt = match mode {
+            _ if done => t.finish.to_owned(),
+            Mode::Install if enable_startup_task => format!("{} (UAC)", t.install),
+            Mode::Install => t.install.to_owned(),
+            Mode::Uninstall => t.uninstall.to_owned(),
         };
         c.round_box(primary_r.0, primary_r.1, primary_r.2, primary_r.3, 7.0, p_bg, p_bg);
         c.text(
@@ -694,7 +644,7 @@ unsafe fn paint_window(hwnd: HWND, st: &mut AppState) {
             primary_r.1,
             primary_r.2,
             primary_r.3,
-            primary_txt,
+            &primary_txt,
             13.0,
             true,
             0xFFFFFF,
@@ -830,10 +780,12 @@ unsafe extern "system" fn wnd_proc(
             if was.is_some() && was == target {
                 match target {
                     Some(Hit::Lang) => {
-                        st.is_vi = !st.is_vi;
+                        if let Some(lang) = pick_language(hwnd, st) {
+                            st.lang = lang;
+                        }
                         InvalidateRect(hwnd, null(), 0);
                     }
-                    Some(Hit::Browse) if st.mode == Mode::Install && st.status != Status::Done => {
+                    Some(Hit::Browse) if st.mode == Mode::Install && !st.status.is_done() => {
                         st.read_dir_from_edit();
                         if let Some(new_dir) = pick_install_folder(hwnd, &st.install_dir) {
                             st.install_dir = new_dir;
@@ -850,7 +802,7 @@ unsafe extern "system" fn wnd_proc(
                     Some(Hit::Cancel) => {
                         DestroyWindow(hwnd);
                     }
-                    Some(Hit::Check(i)) if st.mode == Mode::Install && st.status != Status::Done => {
+                    Some(Hit::Check(i)) if st.mode == Mode::Install && !st.status.is_done() => {
                         match i {
                             0 => st.create_start_menu = !st.create_start_menu,
                             1 => st.create_desktop = !st.create_desktop,
@@ -896,6 +848,7 @@ fn main() {
 
     if args.iter().any(|a| a == "--silent-install" || a == "/S") {
         let opts = InstallOptions {
+            lang: initial_lang(),
             install_dir: current_install_dir(),
             create_start_menu: true,
             create_desktop: false,
@@ -991,7 +944,7 @@ fn main() {
 
         let mut state = Box::new(AppState {
             mode,
-            is_vi: true,
+            lang: initial_lang(),
             theme,
             dpi,
             install_dir: current_install_dir().display().to_string(),
@@ -1000,7 +953,6 @@ fn main() {
             enable_startup_task: true,
             launch_after_install: true,
             status: Status::Ready,
-            message: String::new(),
             installed_exe: None,
             hwnd_edit: null_mut(),
             font_edit: make_edit_font(dpi),

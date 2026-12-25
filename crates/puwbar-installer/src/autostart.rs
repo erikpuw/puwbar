@@ -1,3 +1,4 @@
+use crate::install::InstallError;
 use std::{
     mem::size_of,
     path::{Path, PathBuf},
@@ -83,7 +84,7 @@ fn wait_session_end(mutex_name: &str, timeout: Duration) -> bool {
 
 /// Makes any running `puwbar.exe` restore the native taskbar and exit before its binary is overwritten or removed.
 /// Fails while the old session is alive: it holds the session lock, so a newly installed PuwBar would exit at once.
-pub fn stop_running_puwbar(target_exe: &Path) -> Result<(), String> {
+pub fn stop_running_puwbar(target_exe: &Path) -> Result<(), InstallError> {
     if session_running(SESSION_MUTEX_NAME) {
         if !request_close() {
             signal_stop_event();
@@ -95,7 +96,7 @@ pub fn stop_running_puwbar(target_exe: &Path) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(500));
             run_as_admin("taskkill.exe", "/F /IM puwbar.exe");
             if !wait_session_end(SESSION_MUTEX_NAME, Duration::from_secs(3)) {
-                return Err("PuwBar cũ vẫn đang chạy. Hãy thoát PuwBar (Ctrl+Alt+Shift+X) rồi thử lại.".into());
+                return Err(InstallError::StillRunning);
             }
         }
     }

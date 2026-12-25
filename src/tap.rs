@@ -40,7 +40,6 @@ const CMD_SETTINGS: u32 = 1007;
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "PuwBar";
 const APP_KEY: &str = "Software\\PuwBar";
-const LANG_VALUE: &str = "Language";
 const SURFACES_VALUE: &str = "Surfaces";
 const STYLE_VALUE: &str = "Style";
 const THEME_VALUE: &str = "GlassTheme";
@@ -83,51 +82,9 @@ const AUXILIARY_HOSTS: [&str; 4] = [
     "SearchHost.exe",
 ];
 
-unsafe fn read_lang() -> Lang {
-    let mut buf = [0u16; 32];
-    let mut bytes = (buf.len() * size_of::<u16>()) as u32;
-    let ok = RegGetValueW(
-        HKEY_CURRENT_USER,
-        wide(APP_KEY).as_ptr(),
-        wide(LANG_VALUE).as_ptr(),
-        RRF_RT_REG_SZ,
-        null_mut(),
-        buf.as_mut_ptr().cast(),
-        &mut bytes,
-    ) == 0;
-    if !ok || bytes <= 2 {
-        return Lang::Vi;
-    }
-    let s = String::from_utf16_lossy(&buf[..(bytes as usize / 2).saturating_sub(1)]);
-    Lang::parse(&s)
-}
-
-unsafe fn save_lang(lang: Lang) {
-    let mut hkey = null_mut();
-    if RegCreateKeyExW(
-        HKEY_CURRENT_USER,
-        wide(APP_KEY).as_ptr(),
-        0,
-        null(),
-        0,
-        KEY_SET_VALUE,
-        null(),
-        &mut hkey,
-        null_mut(),
-    ) != 0
-    {
-        return;
-    }
-    let val = wide(lang.code());
-    RegSetValueExW(
-        hkey,
-        wide(LANG_VALUE).as_ptr(),
-        0,
-        REG_SZ,
-        val.as_ptr().cast(),
-        (val.len() * size_of::<u16>()) as u32,
-    );
-    RegCloseKey(hkey);
+/// The saved UI language; Vietnamese until one is chosen.
+fn read_lang() -> Lang {
+    Lang::saved().unwrap_or(Lang::Vi)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,7 +453,7 @@ pub(crate) fn apply_autostart(enable: bool) {
 
 pub(crate) fn apply_language(hwnd: HWND, lang: Lang) {
     unsafe {
-        save_lang(lang);
+        lang.save();
         let icon = TRAY_ICON_HANDLE.with(|h| h.get()) as HICON;
         if !icon.is_null() {
             update_tray_icon(hwnd, icon, lang, NIM_MODIFY);

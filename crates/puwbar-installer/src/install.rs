@@ -2,6 +2,7 @@ use crate::autostart::{
     configure_autostart, remove_autostart, run_as_admin, stop_running_puwbar, wide,
     AutostartOutcome,
 };
+use crate::lang::Lang;
 use crate::shortcut::create_shortcut;
 use flate2::read::GzDecoder;
 use std::fs;
@@ -10,6 +11,7 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
+    Globalization::GetUserDefaultUILanguage,
     System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
@@ -37,7 +39,24 @@ const UNINSTALLER_NAME: &str = "puwbar-uninstall.exe";
 pub const WRITE_FILES_ARG: &str = "--write-files";
 pub const REMOVE_FILES_ARG: &str = "--remove-files";
 
+/// Why an install or uninstall failed. The window turns it into text in the chosen language.
+pub enum InstallError {
+    StillRunning,
+    NeedsAdmin(PathBuf),
+    Folder(PathBuf, String),
+    /// Technical detail, shown as is.
+    Other(String),
+}
+
+impl From<String> for InstallError {
+    fn from(detail: String) -> Self {
+        InstallError::Other(detail)
+    }
+}
+
 pub struct InstallOptions {
+    /// Saved as PuwBar's own language.
+    pub lang: Lang,
     pub install_dir: PathBuf,
     pub create_start_menu: bool,
     pub create_desktop: bool,
@@ -95,6 +114,30 @@ fn registered_install_dir() -> Option<PathBuf> {
     dir.join(EXE_NAME).exists().then_some(dir)
 }
 
+/// The language to open in: the saved one, else Windows' display language. A PuwBar installed without a saved
+/// language has been running in Vietnamese, so updating it stays in Vietnamese.
+pub fn initial_lang() -> Lang {
+    Lang::saved().unwrap_or_else(|| {
+        if registered_install_dir().is_some() {
+            Lang::Vi
+        } else {
+            lang_from_langid(unsafe { GetUserDefaultUILanguage() })
+        }
+    })
+}
+
+/// English for display languages PuwBar is not translated to. The low 10 bits are the language, the rest the region.
+fn lang_from_langid(langid: u16) -> Lang {
+    match langid & 0x3FF {
+        0x04 => Lang::Zh,
+        0x11 => Lang::Ja,
+        0x12 => Lang::Ko,
+        0x1E => Lang::Th,
+        0x2A => Lang::Vi,
+        _ => Lang::En,
+    }
+}
+
 pub fn start_menu_shortcut_path() -> Option<PathBuf> {
     std::env::var("APPDATA").ok().map(|appdata| {
         PathBuf::from(appdata)
@@ -117,14 +160,14 @@ pub fn decompress_payload() -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     decoder
         .read_to_end(&mut out)
-        .map_err(|e| format!("Giải nén gói cài đặt thất bại: {e}"))?;
+        .map_err(|e| format!("cannot unpack the embedded files: {e}"))?;
     if out.is_empty() {
-        return Err("Gói cài đặt đang trống. Hãy build `puwbar` ở chế độ release trước.".into());
+        return Err("the installer holds no program files (build `puwbar` in release mode first)".into());
     }
     Ok(out)
 }
 
-pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
+pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, InstallError> {
     let target_exe = opts.install_dir.join(EXE_NAME);
     let target_ico = opts.install_dir.join(ICON_NAME);
     let uninstaller_exe = opts.install_dir.join(UNINSTALLER_NAME);
@@ -161,6 +204,7 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
     let estimated_kb = (exe_size / 1024).max(1) as u32;
     register_uninstall_entry(&opts.install_dir, &target_ico, &uninstaller_exe, estimated_kb)?;
 
+    opts.lang.save();
     let autostart = configure_autostart(opts.enable_startup_task, &target_exe);
 
     Ok(InstallResult {
@@ -169,7 +213,7 @@ pub fn perform_install(opts: &InstallOptions) -> Result<InstallResult, String> {
     })
 }
 
-pub fn perform_uninstall(install_dir: &Path) -> Result<(), String> {
+pub fn perform_uninstall(install_dir: &Path) -> Result<(), InstallError> {
     stop_running_puwbar(&install_dir.join(EXE_NAME))?;
     with_elevation(remove_files(install_dir), REMOVE_FILES_ARG, install_dir)?;
     remove_autostart();
@@ -226,7 +270,7 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
 
 /// When `result` was denied (Program Files and the like), redoes the same step in an elevated copy of this exe.
 /// Only the file step is elevated: shortcuts and registry entries must stay with the user who runs the installer.
-fn with_elevation(result: io::Result<()>, step_arg: &str, dir: &Path) -> Result<(), String> {
+fn with_elevation(result: io::Result<()>, step_arg: &str, dir: &Path) -> Result<(), InstallError> {
     match result {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             let elevated = std::env::current_exe().is_ok_and(|exe| {
@@ -235,10 +279,10 @@ fn with_elevation(result: io::Result<()>, step_arg: &str, dir: &Path) -> Result<
             if elevated {
                 Ok(())
             } else {
-                Err(format!("Cần quyền quản trị viên để thay đổi thư mục {}.", dir.display()))
+                Err(InstallError::NeedsAdmin(dir.to_path_buf()))
             }
         }
-        other => other.map_err(|e| format!("Lỗi với thư mục {}: {e}", dir.display())),
+        other => other.map_err(|e| InstallError::Folder(dir.to_path_buf(), e.to_string())),
     }
 }
 
@@ -365,6 +409,23 @@ mod tests {
     fn default_install_dir_ends_with_puwbar() {
         let dir = default_install_dir();
         assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("PuwBar"));
+    }
+
+    #[test]
+    fn windows_display_language_picks_the_installer_language() {
+        for (langid, lang) in [
+            (0x042A, Lang::Vi),
+            (0x0409, Lang::En),
+            (0x0809, Lang::En),
+            (0x0804, Lang::Zh),
+            (0x0404, Lang::Zh),
+            (0x0411, Lang::Ja),
+            (0x0412, Lang::Ko),
+            (0x041E, Lang::Th),
+            (0x040C, Lang::En),
+        ] {
+            assert_eq!(lang_from_langid(langid), lang, "{langid:#06x}");
+        }
     }
 
     #[test]

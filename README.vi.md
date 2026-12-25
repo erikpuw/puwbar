@@ -88,7 +88,7 @@ Gộp khay vào taskbar, chia khay thành từng nhóm, hoặc dùng cả hai.
 | **Nhẹ** | Tốn rất ít RAM, gần như không dùng CPU khi rảnh. |
 | **Tính năng của Windows** | Icon ở khay, icon ẩn, menu chuột phải, Start và khung xem trước cửa sổ vẫn dùng như thường. |
 | **Vị trí** | Theo cài đặt của Windows, ở cạnh nào của màn hình cũng được, căn trái hoặc căn giữa. |
-| **Ngôn ngữ** | Tiếng Việt, Anh, Trung (giản thể), Nhật, Hàn và Thái. Đổi trong **Cài đặt → Hệ thống**. |
+| **Ngôn ngữ** | Tiếng Việt, Anh, Trung (giản thể), Nhật, Hàn và Thái. Khi cài mới, app dùng ngôn ngữ của Windows. Đổi trong **Cài đặt → Hệ thống**. |
 | **Khởi động cùng Windows** | Hỏi quyền quản trị một lần để chạy ngay khi đăng nhập. Nếu bạn từ chối, app vẫn tự chạy nhưng chậm hơn một chút. |
 | **Thoát** | Chuột phải vào icon ở khay, chọn **Thoát PuwBar** để trở về taskbar mặc định. Nếu không bấm được icon, nhấn `Ctrl+Alt+Shift+X`. |
 | **Gỡ cài đặt** | Mở **Installed apps** trong Cài đặt Windows rồi gỡ PuwBar. |

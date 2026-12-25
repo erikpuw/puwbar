@@ -4,8 +4,9 @@
 use crate::{
     desktop::wide,
     gfx::{color, Gfx},
-    lang::{self, Lang, Text},
+    lang::Lang,
     tap,
+    text::{self, Text},
 };
 use std::{
     cell::RefCell,
@@ -928,7 +929,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool,
     let total = tap::SURFACE_BITS.len();
     p.text((big.0 + 18.0, big.1 + 12.0, big.2 - 36.0, 18.0), p.s.look, 12.0, false, MUTED, 0);
     p.text((big.0 + 18.0, big.1 + 34.0, big.2 - 36.0, 32.0), style_name, 20.0, true, TEXT, 0);
-    let status = lang::count(p.s.surfaces_on, on_count, total);
+    let status = text::count(p.s.surfaces_on, on_count, total);
     p.text((big.0 + 18.0, big.1 + 74.0, big.2 - 36.0, 22.0), &status, 12.0, false, ACCENT, 0);
 
     let sx = CX + big_w + 12.0;
@@ -936,7 +937,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool,
     let c1 = (sx, 128.0, sw, 50.0);
     card(p, c1, Act::Nav(2));
     p.text((c1.0 + 16.0, c1.1 + 5.0, sw - 24.0, 18.0), p.s.surfaces_card, 11.0, false, MUTED, 0);
-    let val = lang::count(p.s.surfaces_count, on_count, total);
+    let val = text::count(p.s.surfaces_count, on_count, total);
     p.text((c1.0 + 16.0, c1.1 + 23.0, sw - 24.0, 22.0), &val, 13.5, true, TEXT, 0);
     let c2 = (sx, 190.0, sw, 50.0);
     card(p, c2, Act::Nav(3));
