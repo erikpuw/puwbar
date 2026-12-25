@@ -54,6 +54,10 @@ const PILL_TRACK_STEP: f32 = 8.0;
 const PILL_TRACK_PAUSE: Duration = Duration::from_millis(60);
 const SHARED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidPills");
 const CHANGED_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidChanged");
+/// Set once the glass is on screen: until then the tap keeps the stock taskbar background, so the icons never show bare.
+const READY_NAME: windows::core::PCWSTR = w!("Local\\PuwBar.LiquidReady");
+/// How long an overlay built ahead of the first pills is kept; as long as the tap is given to attach to Explorer.
+const PREBUILT_KEEP: Duration = Duration::from_secs(30);
 /// Everyone may open them, at any integrity level: Explorer writes while PuwBar may run elevated.
 const OPEN_SDDL: windows::core::PCWSTR = w!("D:(A;;GA;;;WD)S:(ML;;NW;;;LW)");
 
@@ -145,6 +149,7 @@ fn fail() -> windows::core::Error {
 pub struct Bridge {
     view: *const Shared,
     changed: HANDLE,
+    ready: HANDLE,
 }
 
 // The view and the event are process-wide kernel objects; the render thread only reads through the view.
@@ -163,9 +168,10 @@ impl Bridge {
             };
             let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Shared>());
             let changed = CreateEventW(Some(&sa), false, false, CHANGED_NAME);
+            let ready = CreateEventW(Some(&sa), true, false, READY_NAME);
             let _ = LocalFree(Some(HLOCAL(sd.0)));
-            let changed = changed.ok()?;
-            (!view.Value.is_null()).then_some(Bridge { view: view.Value as *const Shared, changed })
+            let (changed, ready) = (changed.ok()?, ready.ok()?);
+            (!view.Value.is_null()).then_some(Bridge { view: view.Value as *const Shared, changed, ready })
         }
     }
 
@@ -192,12 +198,13 @@ impl Bridge {
     }
 }
 
-/// Starts the Liquid Glass thread; it stays idle (window hidden, no capture) until the tap publishes pills.
-pub fn spawn() {
+/// Starts the Liquid Glass thread; it stays idle (window hidden, no capture) until the tap publishes pills. `prebuild`
+/// creates the device and the window right away instead of on the first pills.
+pub fn spawn(prebuild: bool) {
     let Some(bridge) = Bridge::create() else {
         return;
     };
-    let _ = std::thread::Builder::new().name("liquid".into()).spawn(move || unsafe { run(bridge) });
+    let _ = std::thread::Builder::new().name("liquid".into()).spawn(move || unsafe { run(bridge, prebuild) });
 }
 
 fn smooth_progress(start: Option<Instant>, span: Duration) -> f32 {
@@ -342,6 +349,8 @@ struct Overlay {
     /// CPU-readable copies used to tell a taskbar redraw from a real change behind the bar.
     probe: Option<Probe>,
     reveal_start: Option<Instant>,
+    /// The glass has been on screen: only from then on does it fade in when it returns.
+    presented: bool,
     changed_buf: Vec<RECT>,
     moves_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
     /// No output of this adapter showed the taskbar when the duplication was last opened.
@@ -490,6 +499,7 @@ impl Overlay {
             capture_safe,
             probe: None,
             reveal_start: None,
+            presented: false,
             changed_buf: Vec::new(),
             moves_buf: Vec::new(),
             no_output: false,
@@ -706,7 +716,7 @@ impl Overlay {
         self.under_pending = false;
         self.last_report = Instant::now();
         if !self.has_frame {
-            self.reveal_start = Some(Instant::now());
+            self.reveal_start = self.presented.then(Instant::now);
         }
         self.has_frame = true;
         Capture::Updated
@@ -985,10 +995,11 @@ unsafe fn pump() {
     }
 }
 
-unsafe fn run(bridge: Bridge) {
+unsafe fn run(bridge: Bridge, prebuild: bool) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    // Lazily initialize D3D11 only when Liquid Glass actually publishes pills.
-    let mut overlay: Option<Overlay> = None;
+    // D3D11 is initialized only for Liquid Glass: ahead of the pills when it is the saved style, else on the first ones.
+    let mut overlay: Option<Overlay> = if prebuild { Overlay::new().ok() } else { None };
+    let prebuilt_until = Instant::now() + PREBUILT_KEEP;
     let mut broken_until: Option<Instant> = None;
     let mut drawn: Option<DrawnState> = None;
     let mut last_shared: Option<Shared> = None;
@@ -1036,7 +1047,7 @@ unsafe fn run(bridge: Bridge) {
             if let Some(o) = overlay.as_mut() {
                 o.hide();
             }
-            if last_shared.is_none_or(|s| s.count == 0) && overlay.is_some() {
+            if last_shared.is_none_or(|s| s.count == 0) && overlay.is_some() && Instant::now() >= prebuilt_until {
                 overlay = None;
                 crate::tap::trim_memory();
             }
@@ -1216,6 +1227,10 @@ unsafe fn run(bridge: Bridge) {
         let rendered = (moving || captured == Capture::Updated || state_changed) && o.render(render_pills, &frame).is_ok();
         if rendered {
             drawn = Some(state);
+            if !o.presented {
+                o.presented = true;
+                let _ = SetEvent(bridge.ready);
+            }
         }
         // Only the bar itself counts as activity: what changes behind the glass is followed on its own and must not
         // hold off the memory trim.

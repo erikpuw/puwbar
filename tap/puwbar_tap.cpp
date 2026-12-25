@@ -1044,6 +1044,44 @@ static void ScheduleLiquidPublish(int frames = 2) {
     }
 }
 
+// Liquid Glass comes from another process, a moment after the icons. On the first styling the stock background stays until
+// puwbar.exe reports its glass on screen (or kGlassHoldMs passes), so the icons are never seen without anything behind.
+static constexpr ULONGLONG kGlassHoldMs = 2000;
+static std::vector<std::function<void()>> g_heldBackgrounds; // each collapses one stock background part
+static ULONGLONG g_glassHoldUntil = 0;
+static bool g_firstStyling = true;
+
+static bool LiquidGlassPending() {
+    HANDLE ready = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\PuwBar.LiquidReady");
+    if (!ready) return false;
+    bool pending = WaitForSingleObject(ready, 0) == WAIT_TIMEOUT;
+    CloseHandle(ready);
+    return pending;
+}
+
+static void HoldBackground(std::function<void()> collapse) {
+    if (g_heldBackgrounds.empty()) g_glassHoldUntil = GetTickCount64() + kGlassHoldMs;
+    g_heldBackgrounds.push_back(std::move(collapse));
+    ScheduleLiquidPublish();
+}
+
+// Checked every frame while something is held; without a frame callback to check from, nothing is held.
+static void ReleaseHeldBackgrounds() {
+    if (g_heldBackgrounds.empty()) return;
+    if (g_liquidRenderHooked && GetTickCount64() < g_glassHoldUntil && LiquidGlassPending()) {
+        ScheduleLiquidPublish();
+        return;
+    }
+    std::vector<std::function<void()>> held;
+    held.swap(g_heldBackgrounds);
+    for (auto const& collapse : held) {
+        try {
+            collapse();
+        } catch (...) {
+        }
+    }
+}
+
 // The merged dock slides its frames instead of jumping them (see SlideRenderShift); the glass publishes every frame
 // until g_shiftSlideUntil.
 struct ShiftSlide {
@@ -1882,6 +1920,7 @@ static void AlignOverflowPopupToChevron() {
 
 // Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
 static void PublishLiquidPills() {
+    ReleaseHeldBackgrounds();
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
     GlassConfig cfg = ReadGlassConfig();
     bool shiftChanged = (!cfg.stop && SyncMergedDockShift(cfg));
@@ -3295,7 +3334,16 @@ private:
                     g_nativeBackgroundFill = winrt::make_weak(sh);
                 }
             }
-            SaveAndSet(obj, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+            auto collapse = [this, weak = winrt::make_weak(obj)]() {
+                if (auto part = weak.get()) {
+                    SaveAndSet(part, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
+                }
+            };
+            if (g_firstStyling && UsesD3dOverlay(ReadGlassConfig().style) && LiquidGlassPending()) {
+                HoldBackground(collapse);
+            } else {
+                collapse();
+            }
             return;
         }
 
@@ -3728,6 +3776,8 @@ private:
 
     void RestoreAllOnUiThread(bool forExit = true) {
         m_restoring.store(true);
+        g_heldBackgrounds.clear();
+        g_firstStyling = forExit; // PuwBar started again in this Explorer styles from the stock look once more
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<SavedSizeCallback> layoutCallbacks;
