@@ -1,4 +1,5 @@
 use crate::desktop::wide;
+use crate::lang::Lang;
 use std::{
     mem::size_of,
     os::windows::process::CommandExt,
@@ -82,20 +83,6 @@ const AUXILIARY_HOSTS: [&str; 4] = [
     "SearchHost.exe",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lang {
-    Vi,
-    En,
-}
-
-fn parse_lang(code: &str) -> Lang {
-    if code.trim().eq_ignore_ascii_case("en") {
-        Lang::En
-    } else {
-        Lang::Vi
-    }
-}
-
 unsafe fn read_lang() -> Lang {
     let mut buf = [0u16; 32];
     let mut bytes = (buf.len() * size_of::<u16>()) as u32;
@@ -112,7 +99,7 @@ unsafe fn read_lang() -> Lang {
         return Lang::Vi;
     }
     let s = String::from_utf16_lossy(&buf[..(bytes as usize / 2).saturating_sub(1)]);
-    parse_lang(&s)
+    Lang::parse(&s)
 }
 
 unsafe fn save_lang(lang: Lang) {
@@ -131,10 +118,7 @@ unsafe fn save_lang(lang: Lang) {
     {
         return;
     }
-    let val = wide(match lang {
-        Lang::Vi => "vi",
-        Lang::En => "en",
-    });
+    let val = wide(lang.code());
     RegSetValueExW(
         hkey,
         wide(LANG_VALUE).as_ptr(),
@@ -396,7 +380,7 @@ pub(crate) struct Prefs {
     pub tray_layout: u32,
     pub interactive_glass: bool,
     pub autostart: bool,
-    pub english: bool,
+    pub lang: Lang,
 }
 
 pub(crate) const SURFACE_BITS: [u32; 8] = [
@@ -424,7 +408,7 @@ pub(crate) fn prefs() -> Prefs {
             tray_layout: read_tray_layout(),
             interactive_glass: read_interactive_glass(),
             autostart: is_autostart_enabled(),
-            english: read_lang() == Lang::En,
+            lang: read_lang(),
         }
     }
 }
@@ -510,9 +494,8 @@ pub(crate) fn apply_autostart(enable: bool) {
     unsafe { set_autostart(enable) }
 }
 
-pub(crate) fn apply_language(hwnd: HWND, english: bool) {
+pub(crate) fn apply_language(hwnd: HWND, lang: Lang) {
     unsafe {
-        let lang = if english { Lang::En } else { Lang::Vi };
         save_lang(lang);
         let icon = TRAY_ICON_HANDLE.with(|h| h.get()) as HICON;
         if !icon.is_null() {
@@ -1065,10 +1048,7 @@ unsafe fn update_tray_icon(hwnd: HWND, icon: HICON, lang: Lang, action: u32) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = TRAY_CALLBACK;
     nid.hIcon = icon;
-    let tip = wide(match lang {
-        Lang::Vi => "PuwBar — Taskbar kính mờ",
-        Lang::En => "PuwBar — Frosted glass taskbar",
-    });
+    let tip = wide(lang.text().tray_tip);
     let count = tip.len().min(nid.szTip.len());
     nid.szTip[..count].copy_from_slice(&tip[..count]);
     Shell_NotifyIconW(action, &nid);
@@ -1087,31 +1067,17 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
 }
 
 unsafe fn show_about_dialog(hwnd: HWND, lang: Lang) {
-    let version = env!("CARGO_PKG_VERSION");
-    let (title, body) = match lang {
-        Lang::Vi => (
-            "Giới thiệu PuwBar",
-            format!(
-                "PuwBar v{version}\n\n\
-Tùy biến thanh taskbar gốc Windows 11 thành các cụm kính mờ nổi, giữ nguyên toàn bộ tính năng và system tray gốc.\n\n\
-Tác giả: erikpuw\n\
-GitHub: https://github.com/erikpuw/puwbar"
-            ),
-        ),
-        Lang::En => (
-            "About PuwBar",
-            format!(
-                "PuwBar v{version}\n\n\
-Styles the native Windows 11 taskbar into floating frosted glass pills while keeping all native taskbar and system tray features.\n\n\
-Author: erikpuw\n\
-GitHub: https://github.com/erikpuw/puwbar"
-            ),
-        ),
-    };
+    let t = lang.text();
+    let body = format!(
+        "PuwBar v{}\n\n{}\n\n{}: erikpuw\nGitHub: https://github.com/erikpuw/puwbar",
+        env!("CARGO_PKG_VERSION"),
+        t.about_body,
+        t.author
+    );
     MessageBoxW(
         hwnd,
         wide(&body).as_ptr(),
-        wide(title).as_ptr(),
+        wide(t.about_title).as_ptr(),
         MB_OK | MB_ICONINFORMATION,
     );
 }
@@ -1122,14 +1088,11 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         return;
     }
     let lang = read_lang();
-    let (lbl_settings, lbl_about, lbl_exit) = match lang {
-        Lang::Vi => ("Cài đặt PuwBar...", "Giới thiệu PuwBar", "Thoát PuwBar"),
-        Lang::En => ("PuwBar settings...", "About PuwBar", "Exit PuwBar"),
-    };
-    AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, wide(lbl_settings).as_ptr());
-    AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, wide(lbl_about).as_ptr());
+    let t = lang.text();
+    AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, wide(t.menu_settings).as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_ABOUT as usize, wide(t.about_title).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, wide(lbl_exit).as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, wide(t.exit).as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -1402,14 +1365,6 @@ mod tests {
             DestroyWindow(hwnd);
             CloseHandle(stop);
         }
-    }
-
-    #[test]
-    fn language_parsing_defaults_to_vietnamese() {
-        assert_eq!(parse_lang("en"), Lang::En);
-        assert_eq!(parse_lang("EN"), Lang::En);
-        assert_eq!(parse_lang("vi"), Lang::Vi);
-        assert_eq!(parse_lang(""), Lang::Vi);
     }
 
     #[test]

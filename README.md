@@ -88,6 +88,7 @@ Merge the tray with the taskbar, split it into groups, or do both.
 | **Lightweight** | Uses very little memory and almost no CPU when idle. |
 | **Windows features** | Tray icons, hidden icons, right-click menus, Start and window previews work as usual. |
 | **Position** | Follows your Windows settings, on any screen edge, aligned left or center. |
+| **Languages** | Vietnamese, English, Simplified Chinese, Japanese, Korean and Thai. Switch in **Settings → System**. |
 | **Start with Windows** | Asks for administrator permission once so it can start right at sign-in. If you decline, it still starts, just a little later. |
 | **Exit** | Right-click the tray icon and choose **Exit PuwBar** to get the default taskbar back. If you cannot reach the icon, press `Ctrl+Alt+Shift+X`. |
 | **Uninstall** | Open **Installed apps** in Windows Settings and remove PuwBar. |

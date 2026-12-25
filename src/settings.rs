@@ -4,6 +4,7 @@
 use crate::{
     desktop::wide,
     gfx::{color, Gfx},
+    lang::{self, Lang, Text},
     tap,
 };
 use std::{
@@ -48,7 +49,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 378.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -84,7 +85,7 @@ enum Act {
     TrayLayout(u32),
     InteractiveGlass,
     Autostart,
-    Lang(bool),
+    Lang(Lang),
     Reapply,
     Exit,
     Close,
@@ -468,13 +469,13 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 with_state(|st| st.prefs.autostart = next);
             }
         }
-        Act::Lang(en) => {
+        Act::Lang(lang) => {
             let mut owner = null_mut();
             with_state(|st| {
-                st.prefs.english = en;
+                st.prefs.lang = lang;
                 owner = st.owner;
             });
-            tap::apply_language(owner, en);
+            tap::apply_language(owner, lang);
         }
         Act::Reapply => tap::reapply(),
         Act::Github => {
@@ -494,7 +495,8 @@ struct Pen<'a> {
     k: f32,
     hits: Vec<(R, Act)>,
     hover: Option<Act>,
-    en: bool,
+    lang: Lang,
+    s: &'static Text,
     /// Vertical shift of everything drawn from now on (page scroll and the title offset), so hit areas follow.
     dy: f32,
     /// Hit areas above this screen y are cut off (scrolled out from under the fixed title).
@@ -533,14 +535,6 @@ fn pt(x: f32, y: f32) -> Vector2 {
 }
 
 impl Pen<'_> {
-    fn t(&self, vi: &'static str, en: &'static str) -> &'static str {
-        if self.en {
-            en
-        } else {
-            vi
-        }
-    }
-
     unsafe fn fill(&self, r: R, rad: f32, c: u32) {
         self.g.set_color(c);
         if rad <= 0.0 {
@@ -588,7 +582,7 @@ impl Pen<'_> {
     unsafe fn text_in(&self, font: (PCWSTR, f32, bool), r: R, s: &str, c: u32, align: usize) {
         let (family, size, bold) = font;
         let weight = if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-        let Ok(fmt) = self.g.dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("vi-VN")) else {
+        let Ok(fmt) = self.g.dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, self.lang.locale()) else {
             return;
         };
         let (horizontal, wrap) = match align {
@@ -722,13 +716,13 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.tray_layout,
             st.prefs.interactive_glass,
             st.prefs.autostart,
-            st.prefs.english,
+            st.prefs.lang,
             st.scroll,
             vals,
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, english, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, lang, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -741,7 +735,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.BeginDraw();
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
-        let mut p = Pen { g, k, hits: Vec::new(), hover, en: english, dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
+        let mut p = Pen { g, k, hits: Vec::new(), hover, lang, s: lang.text(), dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
         draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
@@ -800,15 +794,9 @@ unsafe fn icon_pixels() -> Option<(Vec<u8>, u32, u32)> {
     Some((px, SIZE as u32, SIZE as u32))
 }
 
-const STYLES: [(&str, &str, &str, &str); 7] = [
-    ("Kính mờ nổi", "Floating frosted", "Kính nổi có blur và ánh sáng bề mặt.", "Floating glass with blur and surface sheen."),
-    ("Kính trong suốt", "Crystal clear", "Kính nổi không blur, có ánh sáng bề mặt.", "Floating glass without blur, lit surface."),
-    ("Phản chiếu", "Reflection", "Không nền, không viền, icon phản chiếu.", "No fill, no rim, icons reflect on the floor."),
-    ("Kính mờ phẳng", "Flat frosted", "Kính phẳng, viền mảnh, không bóng đổ.", "Flat glass, hairline rim, no shadow."),
-    ("Trong suốt hoàn toàn", "Fully transparent", "Taskbar gốc Windows, bỏ nền và viền.", "Native Windows taskbar, no fill or border."),
-    ("Windows 11", "Windows 11", "Màu Windows 11 gốc, bo góc mềm, không trong suốt.", "Native Windows 11 color, soft rounded pill."),
-    ("Liquid Glass", "Liquid Glass", "Kính lỏng, nền khúc xạ ở viền.", "Liquid glass, the backdrop bends at the rim."),
-];
+fn version_label(s: &Text) -> String {
+    format!("{} {}", s.version, env!("CARGO_PKG_VERSION"))
+}
 
 /// Segoe Fluent Icons glyphs for the five pages.
 const NAV_ICONS: [&str; 5] = ["\u{E80F}", "\u{E790}", "\u{E71D}", "\u{E713}", "\u{E946}"];
@@ -850,11 +838,11 @@ unsafe fn draw(
     p.g.alpha.set(p.fade);
     p.g.rt.SetTransform(&Matrix3x2 { M32: (-12.0 + p.slide) * k, ..base });
     let (title, hint) = match page {
-        0 => (p.t("Tổng quan", "Overview"), p.t("Tình trạng hiện tại của PuwBar. Bấm một thẻ để chỉnh phần đó.", "How PuwBar is set up now. Click a card to change that part.")),
-        1 => (p.t("Giao diện", "Look"), p.t("Chọn kiểu taskbar. Áp dụng ngay, không cần khởi động lại.", "Pick the taskbar style. It applies at once, no restart.")),
-        2 => (p.t("Bề mặt kính", "Glass surfaces"), p.t("Chọn các cửa sổ hệ thống được phủ kính.", "Choose which system windows get the glass.")),
-        3 => (p.t("Hệ thống", "System"), p.t("Cách PuwBar chạy trên máy này.", "How PuwBar runs on this PC.")),
-        _ => (p.t("Giới thiệu", "About"), ""),
+        0 => (p.s.overview, p.s.overview_hint),
+        1 => (p.s.look, p.s.look_hint),
+        2 => (p.s.surfaces, p.s.surfaces_hint),
+        3 => (p.s.system, p.s.system_hint),
+        _ => (p.s.about, ""),
     };
     p.title((CX, 58.0, CW, 32.0), title);
     p.text((CX, 90.0, CW, 22.0), hint, 12.0, false, MUTED, 0);
@@ -887,13 +875,13 @@ unsafe fn draw(
     // Navigation
     logo(p, 18.0, 20.0, 30.0);
     p.text((58.0, 19.0, NAV_W - 70.0, 18.0), "PuwBar", 14.0, true, TEXT, 0);
-    p.text((58.0, 36.0, NAV_W - 70.0, 16.0), p.t(concat!("Phiên bản ", env!("CARGO_PKG_VERSION")), concat!("Version ", env!("CARGO_PKG_VERSION"))), 11.0, false, MUTED, 0);
+    p.text((58.0, 36.0, NAV_W - 70.0, 16.0), &version_label(p.s), 11.0, false, MUTED, 0);
     let pages = [
-        p.t("Tổng quan", "Overview"),
-        p.t("Giao diện", "Look"),
-        p.t("Bề mặt kính", "Glass surfaces"),
-        p.t("Hệ thống", "System"),
-        p.t("Giới thiệu", "About"),
+        p.s.overview,
+        p.s.look,
+        p.s.surfaces,
+        p.s.system,
+        p.s.about,
     ];
     for (i, name) in pages.iter().enumerate() {
         let r = (12.0, 78.0 + i as f32 * 38.0, NAV_W - 24.0, 36.0);
@@ -935,36 +923,36 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool,
     let big_w = (CW - 12.0) * 0.6;
     let big = (CX, 128.0, big_w, 112.0);
     card(p, big, Act::Nav(1));
-    let (vi, en, _, _) = STYLES[(style as usize).min(STYLES.len() - 1)];
+    let (style_name, _) = p.s.styles[(style as usize).min(p.s.styles.len() - 1)];
     let on_count = tap::SURFACE_BITS.iter().filter(|b| surfaces & **b != 0).count();
     let total = tap::SURFACE_BITS.len();
-    p.text((big.0 + 18.0, big.1 + 12.0, big.2 - 36.0, 18.0), p.t("Giao diện", "Look"), 12.0, false, MUTED, 0);
-    p.text((big.0 + 18.0, big.1 + 34.0, big.2 - 36.0, 32.0), if p.en { en } else { vi }, 20.0, true, TEXT, 0);
-    let status = if p.en { format!("{on_count} of {total} glass surfaces on") } else { format!("{on_count} trên {total} khu vực kính đang bật") };
+    p.text((big.0 + 18.0, big.1 + 12.0, big.2 - 36.0, 18.0), p.s.look, 12.0, false, MUTED, 0);
+    p.text((big.0 + 18.0, big.1 + 34.0, big.2 - 36.0, 32.0), style_name, 20.0, true, TEXT, 0);
+    let status = lang::count(p.s.surfaces_on, on_count, total);
     p.text((big.0 + 18.0, big.1 + 74.0, big.2 - 36.0, 22.0), &status, 12.0, false, ACCENT, 0);
 
     let sx = CX + big_w + 12.0;
     let sw = CW - big_w - 12.0;
     let c1 = (sx, 128.0, sw, 50.0);
     card(p, c1, Act::Nav(2));
-    p.text((c1.0 + 16.0, c1.1 + 5.0, sw - 24.0, 18.0), p.t("Khu vực kính", "Glass surfaces"), 11.0, false, MUTED, 0);
-    let val = if p.en { format!("{on_count} of {total}") } else { format!("{on_count} trên {total}") };
+    p.text((c1.0 + 16.0, c1.1 + 5.0, sw - 24.0, 18.0), p.s.surfaces_card, 11.0, false, MUTED, 0);
+    let val = lang::count(p.s.surfaces_count, on_count, total);
     p.text((c1.0 + 16.0, c1.1 + 23.0, sw - 24.0, 22.0), &val, 13.5, true, TEXT, 0);
     let c2 = (sx, 190.0, sw, 50.0);
     card(p, c2, Act::Nav(3));
-    p.text((c2.0 + 16.0, c2.1 + 5.0, sw - 24.0, 18.0), p.t("Ngôn ngữ", "Language"), 11.0, false, MUTED, 0);
-    p.text((c2.0 + 16.0, c2.1 + 23.0, sw - 24.0, 22.0), if p.en { "English" } else { "Tiếng Việt" }, 13.5, true, TEXT, 0);
+    p.text((c2.0 + 16.0, c2.1 + 5.0, sw - 24.0, 18.0), p.s.language, 11.0, false, MUTED, 0);
+    p.text((c2.0 + 16.0, c2.1 + 23.0, sw - 24.0, 22.0), p.lang.name(), 13.5, true, TEXT, 0);
 
-    p.text((CX + 4.0, 258.0, CW, 20.0), p.t("Bật nhanh", "Quick toggles"), 12.0, false, MUTED, 0);
+    p.text((CX + 4.0, 258.0, CW, 20.0), p.s.quick_toggles, 12.0, false, MUTED, 0);
     let group = (CX, 284.0, CW, 184.0);
     p.fill(group, 14.0, CARD);
     p.stroke(group, 14.0, LINE, 1.0);
     let interactive_enabled = style == 6;
     let rows = [
-        (p.t("Khởi động cùng Windows", "Start with Windows"), Act::Autostart, autostart, true),
-        (p.t("Kính cho Start Menu", "Glass for Start Menu"), Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0, true),
-        (p.t("Kính cho Control Center", "Glass for Control Center"), Act::Surface(tap::SURF_CONTROL_CENTER), surfaces & tap::SURF_CONTROL_CENTER != 0, true),
-        (p.t("Hiệu ứng tương tác kính", "Interactive glass effects"), Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
+        (p.s.autostart, Act::Autostart, autostart, true),
+        (p.s.glass_start, Act::Surface(tap::SURF_START_MENU), surfaces & tap::SURF_START_MENU != 0, true),
+        (p.s.glass_control_center, Act::Surface(tap::SURF_CONTROL_CENTER), surfaces & tap::SURF_CONTROL_CENTER != 0, true),
+        (p.s.interactive, Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
     ];
     for (i, (label, act, on, enabled)) in rows.into_iter().enumerate() {
         let r = (group.0, group.1 + i as f32 * 46.0, group.2, 46.0);
@@ -1000,18 +988,18 @@ unsafe fn glass_effects_section(
     tint_enabled: bool,
     blur_enabled: bool,
 ) {
-    p.text((CX + 4.0, top_y, CW, 20.0), p.t("Hiệu ứng kính", "Glass effects"), 12.0, false, MUTED, 0);
+    p.text((CX + 4.0, top_y, CW, 20.0), p.s.glass_effects, 12.0, false, MUTED, 0);
     let card = (CX, top_y + 24.0, CW, 168.0);
     p.fill(card, 12.0, CARD);
     p.stroke(card, 12.0, LINE, 1.0);
 
     // Row 1: Glass tone (System / Light / Dark)
     let tfg = if theme_enabled { TEXT } else { MUTED };
-    p.text((card.0 + 16.0, card.1, 150.0, 48.0), p.t("Chế độ màu", "Glass tone"), 13.0, false, tfg, 0);
+    p.text((card.0 + 16.0, card.1, 150.0, 48.0), p.s.tone, 13.0, false, tfg, 0);
     let modes = [
-        (p.t("Hệ thống", "System"), 0u32),
-        (p.t("Sáng", "Light"), 1u32),
-        (p.t("Tối", "Dark"), 2u32),
+        (p.s.tone_system, 0u32),
+        (p.s.tone_light, 1u32),
+        (p.s.tone_dark, 2u32),
     ];
     for (i, (label, val)) in modes.into_iter().enumerate() {
         let r = (card.0 + card.2 - 270.0 + i as f32 * 86.0, card.1 + 9.0, 80.0, 30.0);
@@ -1035,7 +1023,7 @@ unsafe fn glass_effects_section(
     let tint_val_col = if tint_enabled { ACCENT } else { MUTED };
 
     // Row 2: Glass darkness (0-100%)
-    p.text((card.0 + 16.0, card.1 + 56.0, CW - 84.0, 20.0), p.t("Độ tối kính", "Glass darkness"), 13.0, false, tint_fg, 0);
+    p.text((card.0 + 16.0, card.1 + 56.0, CW - 84.0, 20.0), p.s.darkness, 13.0, false, tint_fg, 0);
     let tint_lbl = format!("{tint}%");
     p.text((card.0 + CW - 68.0, card.1 + 56.0, 52.0, 20.0), &tint_lbl, 12.5, true, tint_val_col, 2);
     p.slider((card.0 + 10.0, card.1 + 78.0, CW - 20.0, 24.0), tint, 100, tint_act, tint_enabled);
@@ -1046,7 +1034,7 @@ unsafe fn glass_effects_section(
     let blur_val_col = if blur_enabled { ACCENT } else { MUTED };
 
     // Row 3: Glass blur (0-30 px)
-    p.text((card.0 + 16.0, card.1 + 116.0, CW - 84.0, 20.0), p.t("Độ mờ kính", "Glass blur"), 13.0, false, blur_fg, 0);
+    p.text((card.0 + 16.0, card.1 + 116.0, CW - 84.0, 20.0), p.s.blur, 13.0, false, blur_fg, 0);
     let blur_lbl = format!("{blur} px");
     p.text((card.0 + CW - 68.0, card.1 + 116.0, 52.0, 20.0), &blur_lbl, 12.5, true, blur_val_col, 2);
     p.slider((card.0 + 10.0, card.1 + 138.0, CW - 20.0, 24.0), blur, 30, blur_act, blur_enabled);
@@ -1054,7 +1042,7 @@ unsafe fn glass_effects_section(
 
 unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, taskbar_blur: u32, tray_layout: u32, interactive_glass: bool) {
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 88.0, 12.0);
-    for (i, (vi, en, dvi, den)) in STYLES.iter().enumerate() {
+    for (i, (name, desc)) in p.s.styles.iter().enumerate() {
         let (col, row) = ((i % 2) as f32, (i / 2) as f32);
         let r = (CX + col * (cw + gap), 128.0 + row * (ch + gap), cw, ch);
         let act = Act::Style(i as u32);
@@ -1066,7 +1054,6 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         let thumb = (r.0 + 12.0, r.1 + 12.0, 64.0, ch - 24.0);
         p.gradient(thumb, 8.0, 0xFF4A7BD6, 0xFF8A5BD0);
         pill_art(p, (thumb.0 + 5.0, thumb.1 + thumb.3 - 24.0, 54.0, 16.0), i, 3);
-        let (name, desc) = if p.en { (en, den) } else { (vi, dvi) };
         p.text((r.0 + 84.0, r.1 + 13.0, cw - 92.0, 20.0), name, 13.0, true, TEXT, 0);
         p.text((r.0 + 84.0, r.1 + 37.0, cw - 92.0, 40.0), desc, 11.0, false, MUTED, 3);
         p.hit(r, act);
@@ -1089,15 +1076,15 @@ unsafe fn page_look(p: &mut Pen, style: u32, theme: u32, taskbar_tint: u32, task
         blur_enabled,
     );
 
-    p.text((CX + 4.0, 742.0, CW, 20.0), p.t("Tính năng thêm", "Extra features"), 12.0, false, MUTED, 0);
+    p.text((CX + 4.0, 742.0, CW, 20.0), p.s.extras, 12.0, false, MUTED, 0);
     let tr = (CX, 766.0, CW, 144.0);
     p.fill(tr, 12.0, CARD);
     p.stroke(tr, 12.0, LINE, 1.0);
     let interactive_enabled = style == 6;
     let tray_rows = [
-        (p.t("Gộp System Tray vào taskbar", "Merge System Tray into taskbar"), Act::TrayLayout(1), tray_layout & 1 != 0, true),
-        (p.t("Chia từng ô System Tray", "Split System Tray into pills"), Act::TrayLayout(2), tray_layout & 2 != 0, true),
-        (p.t("Hiệu ứng tương tác kính", "Interactive glass effects"), Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
+        (p.s.merge_tray, Act::TrayLayout(1), tray_layout & 1 != 0, true),
+        (p.s.split_tray, Act::TrayLayout(2), tray_layout & 2 != 0, true),
+        (p.s.interactive, Act::InteractiveGlass, interactive_glass && interactive_enabled, interactive_enabled),
     ];
     for (i, (label, act, on, enabled)) in tray_rows.into_iter().enumerate() {
         let ry = tr.1 + i as f32 * 48.0;
@@ -1168,18 +1155,8 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
         true,
     );
 
-    p.text((CX + 4.0, 332.0, CW, 20.0), p.t("Cửa sổ hệ thống", "System windows"), 12.0, false, MUTED, 0);
-    let names = [
-        "Start Menu",
-        p.t("Tìm kiếm", "Search"),
-        "Control Center",
-        p.t("Thông báo", "Notifications"),
-        p.t("Lịch", "Calendar"),
-        "Jump List",
-        "Tooltip",
-        p.t("Xem trước cửa sổ", "Window previews"),
-    ];
-    for (i, (name, bit)) in names.iter().zip(tap::SURFACE_BITS).enumerate() {
+    p.text((CX + 4.0, 332.0, CW, 20.0), p.s.system_windows, 12.0, false, MUTED, 0);
+    for (i, (name, bit)) in p.s.surface_names.iter().zip(tap::SURFACE_BITS).enumerate() {
         let r = (CX, 358.0 + i as f32 * 49.0, CW, 42.0);
         let act = Act::Surface(bit);
         let hov = p.hov(act);
@@ -1194,71 +1171,63 @@ unsafe fn page_system(p: &mut Pen, autostart: bool) {
     let row = (CX, 128.0, CW, 56.0);
     let row_hot = p.hov(Act::Autostart);
     p.fill(row, 12.0, mix(CARD, CARD_HOT, row_hot));
-    p.text((row.0 + 16.0, row.1 + 8.0, row.2 - 90.0, 20.0), p.t("Khởi động cùng Windows", "Start with Windows"), 13.5, false, TEXT, 0);
-    p.text((row.0 + 16.0, row.1 + 29.0, row.2 - 90.0, 18.0), p.t("Cần quyền quản trị một lần để tạo tác vụ.", "Needs admin rights once to create the task."), 11.0, false, MUTED, 0);
+    p.text((row.0 + 16.0, row.1 + 8.0, row.2 - 90.0, 20.0), p.s.autostart, 13.5, false, TEXT, 0);
+    p.text((row.0 + 16.0, row.1 + 29.0, row.2 - 90.0, 18.0), p.s.autostart_hint, 11.0, false, MUTED, 0);
     p.switch(row.0 + row.2 - 58.0, row.1 + 17.0, autostart, Act::Autostart);
     p.hit(row, Act::Autostart);
 
-    let lang = (CX, 194.0, CW, 56.0);
-    p.fill(lang, 12.0, CARD);
-    p.text((lang.0 + 16.0, lang.1, 160.0, lang.3), p.t("Ngôn ngữ", "Language"), 13.5, false, TEXT, 0);
-    let en = p.en;
-    for (i, (label, is_en)) in [("Tiếng Việt", false), ("English", true)].iter().enumerate() {
-        let r = (lang.0 + lang.2 - 232.0 + i as f32 * 112.0, lang.1 + 13.0, 104.0, 30.0);
-        let act = Act::Lang(*is_en);
-        let on = en == *is_en;
+    let row = (CX, 194.0, CW, 94.0);
+    p.fill(row, 12.0, CARD);
+    p.text((row.0 + 16.0, row.1, 120.0, row.3), p.s.language, 13.5, false, TEXT, 0);
+    for (i, lang) in Lang::ALL.into_iter().enumerate() {
+        let (col, line) = ((i % 3) as f32, (i / 3) as f32);
+        let r = (row.0 + row.2 - 344.0 + col * 112.0, row.1 + 13.0 + line * 38.0, 104.0, 30.0);
+        let act = Act::Lang(lang);
+        let on = p.lang == lang;
         let sel = p.anim((act, 1), if on { 1.0 } else { 0.0 });
         let hov = p.hov(act);
         p.fill(r, 8.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
         if sel > 0.01 {
             p.stroke(r, 8.0, mix(ACCENT & 0x00FFFFFF, ACCENT, sel), 1.2);
         }
-        p.text(r, label, 12.5, on, if on { TEXT } else { MUTED }, 1);
+        p.text(r, lang.name(), 12.5, on, if on { TEXT } else { MUTED }, 1);
         p.hit(r, act);
     }
 
-    let label = p.t("Áp dụng lại giao diện", "Reapply taskbar glass");
-    p.button((CX, 272.0, 220.0, 38.0), label, Act::Reapply, false);
-    let label = p.t("Thoát PuwBar", "Exit PuwBar");
-    p.button((CX + 232.0, 272.0, 170.0, 38.0), label, Act::Exit, true);
+    let label = p.s.reapply;
+    p.button((CX, 310.0, 220.0, 38.0), label, Act::Reapply, false);
+    let label = p.s.exit;
+    p.button((CX + 232.0, 310.0, 170.0, 38.0), label, Act::Exit, true);
 }
 
 unsafe fn page_about(p: &mut Pen) {
     let mid = CX + CW / 2.0;
     logo(p, mid - 34.0, 124.0, 68.0);
     p.text((CX, 204.0, CW, 32.0), "PuwBar", 22.0, true, TEXT, 1);
-    p.text((CX, 234.0, CW, 20.0), p.t(concat!("Phiên bản ", env!("CARGO_PKG_VERSION")), concat!("Version ", env!("CARGO_PKG_VERSION"))), 12.0, false, MUTED, 1);
+    p.text((CX, 234.0, CW, 20.0), &version_label(p.s), 12.0, false, MUTED, 1);
 
-    let bullets = [
-        p.t("Chia taskbar thành các cụm kính nổi, giữ nguyên chức năng gốc", "Splits the taskbar into floating glass pills, native features kept"),
-        p.t("Sáu kiểu giao diện, từ kính mờ tới Windows 11 gốc", "Six styles, from frosted glass to native Windows 11"),
-        p.t("Phủ kính cho Start, Quick Settings, Thông báo, Lịch, Jump List", "Glass on Start, Quick Settings, Notifications, Calendar, Jump List"),
-        p.t("Taskbar ngang hoặc dọc, căn giữa hoặc căn trái", "Horizontal or vertical taskbar, centered or left-aligned"),
-        p.t("Thoát PuwBar là taskbar trở về nguyên bản", "Quit PuwBar and the taskbar goes back to stock"),
-        p.t("Nhẹ, viết bằng Rust và C++, không WebView", "Light, written in Rust and C++, no WebView"),
-    ];
-    for (i, line) in bullets.iter().enumerate() {
+    for (i, line) in p.s.bullets.iter().enumerate() {
         let y = 270.0 + i as f32 * 24.0;
         p.circle(CX + 44.0, y + 11.0, 2.5, ACCENT);
         p.text((CX + 58.0, y, CW - 80.0, 22.0), line, 12.5, false, 0xFFD9DBE2, 0);
     }
-    p.text((CX, 424.0, CW, 20.0), p.t("Thấy PuwBar có ích thì mời tác giả một ly cà phê.", "If PuwBar helps, buy the author a coffee."), 11.5, false, MUTED, 1);
+    p.text((CX, 424.0, CW, 20.0), p.s.coffee, 11.5, false, MUTED, 1);
 
     let gh = (mid - 235.0, 456.0, 130.0, 38.0);
     let gh_hot = p.hov(Act::Github);
     p.fill(gh, 19.0, mix(ACCENT, 0xFF4BE07A, gh_hot));
-    p.text(gh, p.t("Mở GitHub", "Open GitHub"), 13.0, true, 0xFF0B1A10, 1);
+    p.text(gh, p.s.open_github, 13.0, true, 0xFF0B1A10, 1);
     p.hit(gh, Act::Github);
     let dn = (mid - 95.0, 456.0, 150.0, 38.0);
     let dn_hot = p.hov(Act::Donate);
     p.fill(dn, 19.0, mix(0x00FFFFFF, CARD_HOT, dn_hot));
     p.stroke(dn, 19.0, 0x66FFFFFF, 1.0);
-    p.text(dn, p.t("Ủng hộ PayPal", "Donate (PayPal)"), 13.0, false, TEXT, 1);
+    p.text(dn, p.s.donate, 13.0, false, TEXT, 1);
     p.hit(dn, Act::Donate);
     let ex = (mid + 65.0, 456.0, 170.0, 38.0);
     let ex_hot = p.hov(Act::Exit);
     p.fill(ex, 19.0, mix(0x00FFFFFF, CARD_HOT, ex_hot));
     p.stroke(ex, 19.0, 0x66FFFFFF, 1.0);
-    p.text(ex, p.t("Thoát PuwBar", "Exit PuwBar"), 13.0, false, TEXT, 1);
+    p.text(ex, p.s.exit, 13.0, false, TEXT, 1);
     p.hit(ex, Act::Exit);
 }
