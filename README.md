@@ -11,7 +11,9 @@
   Free and open source. The installer is under 1 MB.
 </p>
 
-<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Download for Windows</b></a> · <b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="Latest release" valign="middle"></a></p>
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>Download for Windows</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="Latest release" valign="middle"></a></p>
+
+<p align="center"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <a href="README.th.md">ไทย</a></p>
 
 <p align="center"><img src="assets/readme/tour.webp" width="100%" alt="Two desktops side by side, Liquid Glass on the left and glass off on the right: a page scrolls behind the taskbar, then Quick Settings and Calendar open"></p>
 

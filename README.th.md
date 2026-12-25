@@ -1,0 +1,120 @@
+<p align="center">
+  <img src="assets/puwbar.png" width="96" alt="ไอคอน PuwBar">
+</p>
+
+<h1 align="center">PuwBar</h1>
+
+<p align="center"><b>แถบงานกระจกสำหรับ Windows 11</b></p>
+
+<p align="center">
+  เปลี่ยนแถบงานของ Windows ให้เป็นกระจกลอย พร้อมเมนูเริ่ม การตั้งค่าด่วน และเมนูต่าง ๆ ที่เข้าชุดกัน<br>
+  ฟรีและโอเพนซอร์ส ตัวติดตั้งมีขนาดไม่ถึง 1 MB
+</p>
+
+<p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>ดาวน์โหลดสำหรับ Windows</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="เวอร์ชันล่าสุด" valign="middle"></a></p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <b>ไทย</b></p>
+
+<p align="center"><img src="assets/readme/tour.webp" width="100%" alt="เดสก์ท็อปสองจอวางคู่กัน ซ้ายเป็น Liquid Glass ขวาปิดกระจก: หน้าเว็บเลื่อนอยู่หลังแถบงาน จากนั้นการตั้งค่าด่วนและปฏิทินเปิดขึ้น"></p>
+
+<p align="center"><sub>แถบงานเดียวกันในสองรูปแบบ ซ้ายคือ <b>Liquid Glass</b> ขวาคือปิดกระจก (สไตล์ <b>Windows 11</b>) เปลี่ยนได้ที่ <b>การตั้งค่า → รูปลักษณ์</b></sub></p>
+
+> **ดาวน์โหลดจากแหล่งของผู้พัฒนาเท่านั้น** PuwBar เผยแพร่ที่ [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar) เพียงแห่งเดียว ไฟล์จากเว็บอื่นอาจถูกดัดแปลง
+
+[ติดตั้ง](#ติดตั้ง) · [กระจก](#กระจก) · [เจ็ดสไตล์](#เจ็ดสไตล์) · [กระจกที่เข้าชุดกัน](#กระจกที่เข้าชุดกัน) · [ถาดระบบ](#ถาดระบบ) · [ควรรู้](#ควรรู้) · [บิลด์](#บิลด์)
+
+## ติดตั้ง
+
+1. ดาวน์โหลด `puwbar-setup-v*-x64.exe` จาก[เวอร์ชันล่าสุด](https://github.com/erikpuw/puwbar/releases/latest) แล้วเปิดใช้งาน
+2. คลิกไอคอน PuwBar ในถาดระบบเพื่อเปิด**การตั้งค่า**
+
+ต้องใช้ Windows 11 (x64) หากใช้ม็อด Windhawk ที่ปรับแต่งแถบงานอยู่ ให้ปิดก่อน ไม่เช่นนั้นจะทำงานขัดกัน
+
+## กระจก
+
+สไตล์เริ่มต้น **กระจกฝ้าลอย** จะเบลอสิ่งที่อยู่หลังแถบงาน ส่วน **Liquid Glass** ยังทำให้พื้นหลังโค้งที่ขอบเหมือนมองผ่านเลนส์ ขอบจะสว่างขึ้นเมื่อเมาส์เข้าใกล้และเกิดระลอกเมื่อคลิก
+
+<p align="center"><img src="assets/readme/glass.webp" width="100%" alt="ภาพระยะใกล้ของแถบงาน: แถบสีเขียวเข้มดูนุ่มลงใต้กระจกฝ้าทางซ้าย และโค้งที่ขอบของ Liquid Glass ทางขวา"></p>
+
+ปรับความเข้ม ความเบลอ และโหมดสี (ตามระบบ สว่าง หรือมืด) ของแถบงานและเมนูแยกกันได้
+
+## เจ็ดสไตล์
+
+เลือกได้ที่ **การตั้งค่า → รูปลักษณ์** มีผลทันที
+
+<table>
+<tr>
+<td colspan="2" valign="top"><img src="assets/readme/style-liquid-glass.webp" width="100%" alt="สไตล์ Liquid Glass"><br><b>Liquid Glass</b><br>ขอบกระจกทำให้พื้นหลังโค้งและรับสีจากพื้นหลัง แสดงบนจอหลักเท่านั้น และโปรแกรมอัดหน้าจอบางตัวจับภาพไม่ได้</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-frosted.webp" alt="สไตล์กระจกฝ้าลอย"><br><b>กระจกฝ้าลอย (ค่าเริ่มต้น)</b><br>เบลอเล็กน้อย มีเงานุ่มและประกายบาง ๆ</td>
+<td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="สไตล์กระจกใส"><br><b>กระจกใส</b><br>พื้นหลังยังคมชัด มีเพียงขอบกระจก</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="สไตล์กระจกฝ้าเรียบ"><br><b>กระจกฝ้าเรียบ</b><br>เบลอ ขอบบาง ไม่มีเงา</td>
+<td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="สไตล์เงาสะท้อน"><br><b>เงาสะท้อน</b><br>ไม่มีพื้นหลังและขอบ ไอคอนสะท้อนอยู่ด้านล่าง</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/style-transparent.webp" alt="สไตล์โปร่งใสทั้งหมด"><br><b>โปร่งใสทั้งหมด</b><br>แถบงานเดิมที่ไม่มีพื้นหลังและเส้นแบ่ง</td>
+<td width="50%" valign="top"><img src="assets/readme/style-windows-11.webp" alt="สไตล์ Windows 11"><br><b>Windows 11</b><br>ไม่มีกระจก ใช้สีของ Windows และมุมโค้งมน</td>
+</tr>
+</table>
+
+## กระจกที่เข้าชุดกัน
+
+เมนูและแผงต่าง ๆ ก็ใช้กระจกฝ้าได้ เปิดหรือปิดทีละส่วนได้ที่ **การตั้งค่า → พื้นผิวกระจก**
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-start.webp" alt="เมนูเริ่มแบบกระจก"><br><b>เมนูเริ่ม</b>และการค้นหา</td>
+<td width="50%" valign="top"><img src="assets/readme/glass-quick-settings.webp" alt="การตั้งค่าด่วนแบบกระจก"><br><b>การตั้งค่าด่วน</b></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="assets/readme/glass-calendar.webp" alt="ปฏิทินแบบกระจก"><br><b>การแจ้งเตือน</b>และ<b>ปฏิทิน</b></td>
+<td width="50%" valign="top"><img src="assets/readme/glass-jump-list.webp" alt="รายการทางลัดแบบกระจก"><br><b>รายการทางลัด</b> เมนูคลิกขวา คำแนะนำเครื่องมือ และตัวอย่างหน้าต่าง</td>
+</tr>
+</table>
+
+## ถาดระบบ
+
+รวมถาดเข้ากับแถบงาน แยกเป็นกลุ่ม หรือใช้ทั้งสองอย่างพร้อมกัน
+
+<p align="center"><img src="assets/readme/tray.webp" width="100%" alt="บน: แอปและถาดรวมเป็นแถบเดียว ล่าง: แถบเดียวกันแยกเป็นกลุ่ม"></p>
+
+<p align="center"><sub>บน: รวม ล่าง: รวมและแยกกลุ่ม</sub></p>
+
+## ควรรู้
+
+| | |
+|---|---|
+| **เบา** | ใช้หน่วยความจำน้อยมาก และแทบไม่ใช้ CPU เมื่อไม่ได้ใช้งาน |
+| **ฟีเจอร์ของ Windows** | ไอคอนในถาด ไอคอนที่ซ่อนอยู่ เมนูคลิกขวา เมนูเริ่ม และตัวอย่างหน้าต่างใช้งานได้ตามปกติ |
+| **ตำแหน่ง** | เป็นไปตามการตั้งค่าของ Windows อยู่ขอบจอด้านใดก็ได้ จัดชิดซ้ายหรือกึ่งกลาง |
+| **ภาษา** | เวียดนาม อังกฤษ จีนตัวย่อ ญี่ปุ่น เกาหลี และไทย เมื่อติดตั้งใหม่จะใช้ภาษาที่แสดงของ Windows เปลี่ยนได้ที่ **การตั้งค่า → ระบบ** |
+| **เริ่มพร้อม Windows** | ขอสิทธิ์ผู้ดูแลระบบหนึ่งครั้งเพื่อให้เริ่มได้ทันทีเมื่อลงชื่อเข้าใช้ หากปฏิเสธก็ยังเริ่มเองได้ แค่ช้ากว่าเล็กน้อย |
+| **ออก** | คลิกขวาที่ไอคอนในถาดแล้วเลือก **ออกจาก PuwBar** เพื่อกลับไปใช้แถบงานเดิม หากคลิกไอคอนไม่ได้ ให้กด `Ctrl+Alt+Shift+X` |
+| **ถอนการติดตั้ง** | เปิด **แอปที่ติดตั้ง** ในการตั้งค่า Windows แล้วลบ PuwBar |
+
+PuwBar ทำงานอยู่ภายใน Windows Explorer ขณะเปิดใช้งาน และไม่แทนที่ไฟล์ใด ๆ ของ Windows
+
+## บิลด์
+
+ต้องใช้ Windows 11 (x64), Rust stable, MSVC Build Tools และ Windows SDK `10.0.26100.0` ขึ้นไป
+
+```powershell
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
+```
+
+ตัวติดตั้งจะอยู่ที่ `dist\puwbar-setup-v<version>-x64.exe`
+
+## สนับสนุน
+
+ถ้าชอบ PuwBar เลี้ยงกาแฟผู้พัฒนาสักแก้วได้ที่ [paypal.me/erikpuw](https://paypal.me/erikpuw)
+
+## สัญญาอนุญาต
+
+[MIT](LICENSE)
+
+<sub>ภาพทั้งหมดเป็นภาพประกอบที่ใช้ไอคอนตัวอย่าง แอปของคุณยังใช้ไอคอนเดิม</sub>
