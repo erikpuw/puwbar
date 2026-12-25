@@ -13,7 +13,7 @@
 
 <p align="center"><a href="https://github.com/erikpuw/puwbar/releases/latest"><b>ดาวน์โหลดสำหรับ Windows</b></a> · <a href="https://github.com/erikpuw/puwbar/releases/latest"><img src="https://img.shields.io/github/v/release/erikpuw/puwbar?label=Latest" alt="เวอร์ชันล่าสุด" valign="middle"></a></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.zh.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <b>ไทย</b></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.ch.md">简体中文</a> · <a href="README.kr.md">한국어</a> · <a href="README.jp.md">日本語</a> · <b>ไทย</b></p>
 
 <p align="center"><img src="assets/readme/tour.webp" width="100%" alt="เดสก์ท็อปสองจอวางคู่กัน ซ้ายเป็น Liquid Glass ขวาปิดกระจก: หน้าเว็บเลื่อนอยู่หลังแถบงาน จากนั้นการตั้งค่าด่วนและปฏิทินเปิดขึ้น"></p>
 
