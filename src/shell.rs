@@ -502,16 +502,19 @@ pub fn activate(hwnd: HWND) {
     }
 }
 
+/// True for a tool window that only holds composed content. Windows' own snipping overlay is one: it has no layer.
+unsafe fn composed_tool(hwnd: HWND) -> bool {
+    const STYLE: u32 = WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+    GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & STYLE == STYLE
+}
+
 /// True for a window made to show what lies under it: a colour key, a faded alpha, or per-pixel alpha
 /// (`UpdateLayeredWindow`, which has no attributes to read). Screen overlays are such windows; games and videos are not.
-/// Windows' own snipping overlay has no layer: it is a tool window that only holds composed content.
 unsafe fn see_through(hwnd: HWND) -> bool {
-    const COMPOSED_TOOL: u32 = WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
-    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    if ex & COMPOSED_TOOL == COMPOSED_TOOL {
+    if composed_tool(hwnd) {
         return true;
     }
-    if ex & WS_EX_LAYERED == 0 {
+    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
         return false;
     }
     let (mut key, mut alpha, mut flags) = (0u32, 255u8, 0u32);
@@ -522,28 +525,33 @@ unsafe fn see_through(hwnd: HWND) -> bool {
 
 /// True when the foreground window hides the whole monitor, as a game or video does.
 pub fn fullscreen(monitor: &RECT) -> bool {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        // XamlExplorerHostIslandWindow is Explorer's transparent, monitor-sized host for taskbar flyouts (the
-        // overflow "..." list): it takes the foreground while open but is not a game or video.
-        if hwnd.is_null()
-            || matches!(
-                class_name(hwnd).as_str(),
-                "Progman" | "WorkerW" | "PuwBar.Window" | "XamlExplorerHostIslandWindow"
-            )
-        {
-            return false;
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return false;
-        }
-        rect.left <= monitor.left
-            && rect.top <= monitor.top
-            && rect.right >= monitor.right
-            && rect.bottom >= monitor.bottom
-            && !see_through(hwnd)
+    unsafe { foreground_over(monitor).is_some_and(|hwnd| !see_through(hwnd)) }
+}
+
+/// True while Windows' snipping overlay dims `area`. It takes the foreground a few frames before it is drawn.
+pub fn snipping(area: &RECT) -> bool {
+    unsafe { foreground_over(area).is_some_and(|hwnd| composed_tool(hwnd)) }
+}
+
+/// The foreground window, if it covers all of `area` and is not part of the desktop or the taskbar.
+unsafe fn foreground_over(area: &RECT) -> Option<HWND> {
+    let hwnd = GetForegroundWindow();
+    // XamlExplorerHostIslandWindow is Explorer's transparent, monitor-sized host for taskbar flyouts (the
+    // overflow "..." list): it takes the foreground while open but is not a game or video.
+    if hwnd.is_null()
+        || matches!(
+            class_name(hwnd).as_str(),
+            "Progman" | "WorkerW" | "PuwBar.Window" | "XamlExplorerHostIslandWindow"
+        )
+    {
+        return None;
     }
+    let mut rect: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return None;
+    }
+    let covers = rect.left <= area.left && rect.top <= area.top && rect.right >= area.right && rect.bottom >= area.bottom;
+    covers.then_some(hwnd)
 }
 
 #[cfg(test)]

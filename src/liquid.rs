@@ -79,7 +79,7 @@ const FOLLOW_FRAME_WAIT_MS: u32 = 20;
 const PROBE_W: u32 = 128;
 const PROBE_H: u32 = 64;
 const MAX_PROBE_RECTS: usize = 8;
-/// Wait after a permission prompt or the lock screen closes: the first frames can still be dark, and Windows drops a
+/// Wait after a permission prompt, the lock screen or the snipping overlay closes: the first frames can still be dark, and Windows drops a
 /// duplication opened that early within milliseconds, which left the glass black until the next retry.
 const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
@@ -444,6 +444,8 @@ struct Overlay {
     retry_after: Option<Instant>,
     /// Windows was showing another desktop when the duplication was last needed.
     away: bool,
+    /// When Windows' snipping overlay was last seen over the bar.
+    snipping_at: Option<Instant>,
     has_frame: bool,
     /// A new duplication was opened: copy its first real frame whatever the dirty rects say.
     need_full: bool,
@@ -601,6 +603,7 @@ impl Overlay {
             dup: None,
             retry_after: None,
             away: false,
+            snipping_at: None,
             has_frame: false,
             need_full: false,
             under_pending: false,
@@ -736,6 +739,20 @@ impl Overlay {
         }
     }
 
+    /// Keeps the backdrop from before the snipping overlay while it dims the screen and until it is gone for good, then
+    /// has the whole bar copied afresh: the overlay's own picture must not end up in the glass.
+    fn hold_backdrop(&mut self, snipping: bool) -> bool {
+        if snipping {
+            self.snipping_at = Some(Instant::now());
+        }
+        let hold = self.has_frame && self.snipping_at.is_some_and(|t| t.elapsed() < DESKTOP_SETTLE);
+        if hold {
+            self.need_full = true;
+            self.backdrop_change_at = None;
+        }
+        hold
+    }
+
     /// Takes the taskbar rectangle out of new desktop frames, waiting up to `wait_ms` for the first one. Every change
     /// under the bar is copied and reported for rendering at once. Only when the glass shows up in the duplication
     /// (`capture_safe` false) are changes entirely behind the bar held to `UNDER_BAR_REFRESH`.
@@ -743,6 +760,9 @@ impl Overlay {
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if w <= 0 || h <= 0 || self.ensure_textures(w as u32, h as u32).is_err() {
             return Capture::Unavailable;
+        }
+        if self.hold_backdrop(snipping_over(&rc)) {
+            return Capture::Reused;
         }
         if !self.ensure_duplication(rc.left + w / 2, rc.top + h / 2) {
             return if self.has_frame { Capture::Reused } else { Capture::Unavailable };
@@ -755,6 +775,7 @@ impl Overlay {
         let mut copied = false;
         let mut lost = None;
         let mut left = false;
+        let mut snipped = false;
         let mut timeout = wait_ms;
         loop {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -812,7 +833,8 @@ impl Overlay {
             }
             // Checked after the frame arrived, so one of a permission prompt's desktop never becomes the backdrop.
             left = touched && !on_input_desktop();
-            if touched && !left {
+            snipped |= touched && self.has_frame && snipping_over(&rc);
+            if touched && !left && !snipped {
                 if let Some(r) = &res {
                     copied |= copy_region(&self.ctx, r, &backdrop.tex, ox, oy, w, h);
                 }
@@ -828,12 +850,15 @@ impl Overlay {
             self.dup = None;
             self.away = true;
         }
+        if snipped {
+            self.hold_backdrop(true);
+        }
         if let Some(code) = lost {
             self.dup = None;
             self.retry_after = Some(Instant::now() + Duration::from_millis(if code == DXGI_ERROR_ACCESS_LOST { 500 } else { 1500 }));
         }
         if copied {
-            self.need_full = false;
+            self.need_full = snipped;
             if wanted || self.capture_safe {
                 self.backdrop_change_at = Some(Instant::now());
             }
@@ -1120,6 +1145,11 @@ unsafe fn fullscreen_over(tray: HWND) -> bool {
     let m = mi.rcMonitor;
     crate::shell::fullscreen(&windows_sys::Win32::Foundation::RECT { left: m.left, top: m.top, right: m.right, bottom: m.bottom })
         && GetForegroundWindow() != tray
+}
+
+/// True while Windows' snipping overlay covers the bar at `rc`.
+fn snipping_over(rc: &RECT) -> bool {
+    crate::shell::snipping(&windows_sys::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom })
 }
 
 unsafe fn pump() {
@@ -1467,6 +1497,23 @@ mod tests {
             std::thread::sleep(DESKTOP_SETTLE + Duration::from_millis(20));
             assert!(o.ensure_duplication(cx, cy));
         }
+    }
+
+    #[test]
+    #[ignore = "creates a D3D11 device and a window; run explicitly on the desktop"]
+    fn the_backdrop_is_held_while_snipping_and_shortly_after() {
+        let mut o = unsafe { Overlay::new() }.expect("overlay");
+        assert!(!o.hold_backdrop(true), "nothing to hold before the first frame");
+        o.snipping_at = None;
+        o.has_frame = true;
+        o.need_full = false;
+        assert!(!o.hold_backdrop(false));
+        assert!(!o.need_full);
+        assert!(o.hold_backdrop(true));
+        assert!(o.hold_backdrop(false), "the overlay may still be on screen");
+        std::thread::sleep(DESKTOP_SETTLE + Duration::from_millis(20));
+        assert!(!o.hold_backdrop(false));
+        assert!(o.need_full, "the whole bar is copied afresh");
     }
 
     /// Closing the last app, as measured: the right edge jumps to its final place, and 200 ms later the left one slides in.
