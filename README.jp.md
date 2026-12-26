@@ -49,7 +49,7 @@ Windows 11 (x64) が必要です。タスクバーの見た目を変える Windh
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="クリアガラス スタイル"><br><b>クリアガラス</b><br>背景はくっきりしたまま、ガラスの枠だけが付きます。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="フラットすりガラス スタイル"><br><b>フラットすりガラス</b><br>ぼかしに細い枠、影なし。</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="フラットすりガラス スタイル"><br><b>フラットすりガラス</b><br>ぼかしに細い枠と細い影。</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="リフレクション スタイル"><br><b>リフレクション</b><br>背景も枠もなく、アイコンが下に映り込みます。</td>
 </tr>
 <tr>

@@ -49,7 +49,7 @@ Pick one in **Settings → Look**. It changes right away.
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="Crystal clear style"><br><b>Crystal clear</b><br>The background stays sharp under a glass rim.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Flat frosted style"><br><b>Flat frosted</b><br>Blur with a thin rim and no shadow.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Flat frosted style"><br><b>Flat frosted</b><br>Blur with a thin rim and a thin shadow.</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="Reflection style"><br><b>Reflection</b><br>No background or rim. Icons are mirrored below.</td>
 </tr>
 <tr>

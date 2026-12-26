@@ -49,7 +49,7 @@
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="透明玻璃样式"><br><b>透明玻璃</b><br>背景保持清晰，外加一圈玻璃边框。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="平面毛玻璃样式"><br><b>平面毛玻璃</b><br>模糊，细边框，无阴影。</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="平面毛玻璃样式"><br><b>平面毛玻璃</b><br>模糊，细边框，细阴影。</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="倒影样式"><br><b>倒影</b><br>无背景、无边框，图标下方带倒影。</td>
 </tr>
 <tr>

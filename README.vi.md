@@ -49,7 +49,7 @@ Chọn trong **Cài đặt → Giao diện**, taskbar đổi ngay.
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="Kiểu Kính trong suốt"><br><b>Kính trong suốt</b><br>Nền phía sau vẫn rõ nét, chỉ thêm viền kính.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Kiểu Kính mờ phẳng"><br><b>Kính mờ phẳng</b><br>Mờ, viền mảnh, không đổ bóng.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="Kiểu Kính mờ phẳng"><br><b>Kính mờ phẳng</b><br>Mờ, viền mảnh, bóng mỏng.</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="Kiểu Phản chiếu"><br><b>Phản chiếu</b><br>Không nền, không viền. Icon phản chiếu xuống dưới.</td>
 </tr>
 <tr>

@@ -17,6 +17,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.Numerics.h>
 #include <winrt/Windows.Graphics.Effects.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Core.h>
@@ -25,6 +26,7 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
+#include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
 
 #include <algorithm>
@@ -68,7 +70,7 @@ static constexpr uint32_t SURF_ALL            = 0xFFu;
 static constexpr int STYLE_FROSTED_GLASS = 0; // Default frosted glass
 static constexpr int STYLE_CRYSTAL_CLEAR = 1; // Transparent glass with glossy reflection
 static constexpr int STYLE_ICON_REFLECT  = 2; // Completely borderless/transparent + real icon reflection
-static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim, no shadow
+static constexpr int STYLE_FLAT_FROSTED  = 3; // v1.0.7 look: popup glass, 0.65px catch-light rim
 static constexpr int STYLE_CLEAR         = 4; // Fully transparent pills: no fill, no blur, no rim, no shadow, no reflection
 static constexpr int STYLE_WIN11         = 5; // Native Windows 11 Acrylic color, soft rounded pill (no transparent glass)
 static constexpr int STYLE_LIQUID_GLASS  = 6; // Clear pills; puwbar.exe draws the PUW Notch Liquid Glass shader under them
@@ -721,13 +723,21 @@ static winrt::weak_ref<xaml::FrameworkElement> g_overlayTrayGrid;
 // Native Windows Composition pill layer for styles 0, 1, 3, and 5 (UI thread only).
 static winrt::weak_ref<controls::Panel> g_nativePillHost;
 static controls::Canvas g_nativePillCanvas{nullptr};
-static std::vector<controls::Border> g_nativePillBorders;
+struct NativePill {
+    controls::Canvas root;  // placed and slid as one (BindPillEdges)
+    controls::Image shadow; // hollow, so see-through glass stays clean (PaintPillShadow)
+    controls::Border glass;
+    bool inTray = false;
+    int shadowRadius = -1; // what the shadow picture was painted for
+    int shadowLarge = -1;
+    double shadowScale = 0.0;
+};
+static std::vector<NativePill> g_nativePills;
 // The canvas sits in RootGrid, inside the apps frame, so it already moves with the merged dock's apps shift. The tray
 // pills sit in g_nativeTrayLayer, whose transform repeats the tray frame's shift (set and slid together with it),
 // so they stay on the tray through every slide.
 static controls::Canvas g_nativeTrayLayer{nullptr};
 static media::TranslateTransform g_nativeTrayFollow{nullptr};
-static std::vector<bool> g_nativePillInTray;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
 static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
@@ -735,7 +745,7 @@ static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredLast;
 static winrt::Windows::UI::Composition::CompositionPropertySet g_nativeEdgeBase{nullptr};
 static bool g_liquidD3dActive = false;
 
-static void ClearPillEdgeBinding(controls::Border const& b) {
+static void ClearPillEdgeBinding(xaml::UIElement const& b) {
     try {
         if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(b)) {
             for (auto prop : {L"Translation.X", L"Translation.Y", L"Scale.X", L"Scale.Y"}) visual.StopAnimation(prop);
@@ -769,7 +779,7 @@ static bool FinalPosInParent(xaml::UIElement const& el, float& x);
 // the distance its end icon still has to travel (animated Offset minus final position, re-read on each sync): Translation
 // moves the Start side, Scale (anchored at the Start side) stretches the far side, along X or, on a vertical bar, Y. Edges never come in past their final
 // place (maxLeft, minRight), so the pill does not shrink and grow back while Windows gathers and recentres the icons.
-static void BindPillEdges(controls::Border const& b, xaml::UIElement const& startEl, xaml::UIElement const& lastEl,
+static void BindPillEdges(xaml::UIElement const& b, xaml::UIElement const& startEl, xaml::UIElement const& lastEl,
                           float width, float maxLeft, float cut) {
     if (!startEl || !lastEl || width < 1.0f) return;
     try {
@@ -833,8 +843,7 @@ static void ClearNativePillOverlay() {
         }
     } catch (...) {
     }
-    g_nativePillBorders.clear();
-    g_nativePillInTray.clear();
+    g_nativePills.clear();
     g_nativePillCanvas = nullptr;
     g_nativeTrayLayer = nullptr;
     g_nativeTrayFollow = nullptr;
@@ -912,6 +921,57 @@ static void StyleNativePillBorder(controls::Border const& b, int style, bool dar
     }
 }
 
+// The Liquid Glass shadow (liquid.hlsl) for the pills Windows draws: same width, drop and strength by pill size. The
+// backdrop's brightness is not known here, so its dimming is fixed at the shader's middle value.
+static constexpr double kPillShadowDim = 0.8;
+
+static void PaintPillShadow(NativePill& pill, LiquidPillRect const& r, double scale) {
+    int radius = static_cast<int>(std::lround((std::min)(r.r, (std::min)(r.w, r.h) * 0.5f)));
+    int margin = static_cast<int>(std::ceil(8.0 * scale));
+    double t = std::clamp((std::sqrt(static_cast<double>(r.w) * r.h) / scale - 40.0) / 110.0, 0.0, 1.0);
+    int largeStep = static_cast<int>(std::lround(t * t * (3.0 - 2.0 * t) * 32.0));
+    if (radius != pill.shadowRadius || largeStep != pill.shadowLarge || scale != pill.shadowScale) {
+        double large = largeStep / 32.0;
+        double thick = 0.7 + 0.6 * large;
+        double strength = (0.14 + 0.32 * large) * kPillShadowDim;
+        // Corners plus a one-pixel middle that the nine-grid stretches along the pill.
+        int side = 2 * (margin + radius) + 1;
+        double half = radius + 0.5, centre = side * 0.5;
+        auto outside = [&](double x, double y) {
+            double qx = std::abs(x - centre) - half + radius, qy = std::abs(y - centre) - half + radius;
+            return std::hypot((std::max)(qx, 0.0), (std::max)(qy, 0.0)) + (std::min)((std::max)(qx, qy), 0.0) - radius;
+        };
+        media::Imaging::WriteableBitmap bmp(side, side);
+        uint8_t* px = bmp.PixelBuffer().data();
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                double cx = x + 0.5, cy = y + 0.5;
+                double open = 1.0 - std::clamp(0.5 - outside(cx, cy), 0.0, 1.0);
+                double away = (std::max)(outside(cx, cy - 0.75 * thick * scale), 0.0);
+                uint8_t* c = px + (static_cast<size_t>(y) * side + x) * 4;
+                c[0] = c[1] = c[2] = 0;
+                c[3] = static_cast<uint8_t>(std::lround(255.0 * open * strength * std::exp(-away / (1.2 * thick * scale))));
+            }
+        }
+        bmp.Invalidate();
+        double edge = margin + radius;
+        pill.shadow.Source(bmp);
+        pill.shadow.NineGrid(xaml::Thickness{edge, edge, edge, edge});
+        // The picture is in screen pixels.
+        media::ScaleTransform toDip;
+        toDip.ScaleX(1.0 / scale);
+        toDip.ScaleY(1.0 / scale);
+        pill.shadow.RenderTransform(toDip);
+        controls::Canvas::SetLeft(pill.shadow, -margin / scale);
+        controls::Canvas::SetTop(pill.shadow, -margin / scale);
+        pill.shadowRadius = radius;
+        pill.shadowLarge = largeStep;
+        pill.shadowScale = scale;
+    }
+    pill.shadow.Width(r.w + 2.0 * margin);
+    pill.shadow.Height(r.h + 2.0 * margin);
+}
+
 static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& el, winrt::Windows::Foundation::Rect r);
 
 static void SyncNativePillOverlay(
@@ -941,14 +1001,16 @@ static void SyncNativePillOverlay(
         }
         bool dark = IsEffectiveDark(cfg, true);
         bool restyle = (g_nativePillStyle != cfg.style || g_nativePillDark != dark);
-        while (g_nativePillBorders.size() < rects.size()) {
-            controls::Border b;
-            b.IsHitTestVisible(false);
-            b.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
-            g_nativePillCanvas.Children().Append(b);
-            StyleNativePillBorder(b, cfg.style, dark);
-            g_nativePillBorders.push_back(b);
-            g_nativePillInTray.push_back(false);
+        while (g_nativePills.size() < rects.size()) {
+            NativePill pill;
+            pill.root.IsHitTestVisible(false);
+            pill.shadow.Stretch(media::Stretch::Fill);
+            pill.glass.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
+            pill.root.Children().Append(pill.shadow);
+            pill.root.Children().Append(pill.glass);
+            g_nativePillCanvas.Children().Append(pill.root);
+            StyleNativePillBorder(pill.glass, cfg.style, dark);
+            g_nativePills.push_back(pill);
         }
         // Outside a slide the layer simply holds the tray frame's shift (a slide sets it itself, see SlideRenderShift).
         if (!trayShiftSliding) {
@@ -956,21 +1018,22 @@ static void SyncNativePillOverlay(
             g_nativeTrayFollow.Y(vertical ? trayShift : 0.0);
         }
         if (restyle) {
-            for (auto const& b : g_nativePillBorders) {
-                StyleNativePillBorder(b, cfg.style, dark);
+            for (auto const& pill : g_nativePills) {
+                StyleNativePillBorder(pill.glass, cfg.style, dark);
             }
             g_nativePillStyle = cfg.style;
             g_nativePillDark = dark;
         }
-        for (size_t i = 0; i < g_nativePillBorders.size(); ++i) {
-            auto const& b = g_nativePillBorders[i];
+        for (size_t i = 0; i < g_nativePills.size(); ++i) {
+            auto& pill = g_nativePills[i];
+            auto const& b = pill.root;
             bool inTray = i >= trayBegin && i < trayEnd && i < rects.size();
-            if (inTray != g_nativePillInTray[i]) {
+            if (inTray != pill.inTray) {
                 uint32_t idx = 0;
                 auto from = inTray ? g_nativePillCanvas.Children() : g_nativeTrayLayer.Children();
                 if (from.IndexOf(b, idx)) from.RemoveAt(idx);
                 (inTray ? g_nativeTrayLayer.Children() : g_nativePillCanvas.Children()).Append(b);
-                g_nativePillInTray[i] = inTray;
+                pill.inTray = inTray;
             }
             if (i < rects.size()) {
                 auto const& r = rects[i];
@@ -981,9 +1044,10 @@ static void SyncNativePillOverlay(
                 b.Visibility(xaml::Visibility::Visible);
                 controls::Canvas::SetLeft(b, r.x / scale - baseRect.X - followX);
                 controls::Canvas::SetTop(b, r.y / scale - baseRect.Y - followY);
-                b.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
-                b.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
-                b.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
+                pill.glass.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
+                pill.glass.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
+                pill.glass.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
+                PaintPillShadow(pill, r, scale);
                 if (i == 0) {
                     if (firstAppEl && lastAppEl) {
                         BindPillEdges(b, firstAppEl, lastAppEl, static_cast<float>((vertical ? r.h : r.w) / scale),
@@ -3303,6 +3367,12 @@ private:
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 if (IsMainTaskbarElement(fe)) {
                     g_overlayRootGrid = winrt::make_weak(fe);
+                    {
+                        // Reloads and teardown must run on the thread that owns the taskbar: Explorer has other XAML
+                        // threads, and from those the pill layer cannot be removed and stays over every later style.
+                        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                        m_dispatcher = fe.Dispatcher();
+                    }
                     ClipToGlassBand(fe);
                 }
                 try {
@@ -3801,16 +3871,6 @@ private:
             m_trayFrame = {};
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
-            g_glassHitClips.clear();
-            int curStyle = ReadGlassConfig().style;
-            bool keepLiquid = !forExit && UsesOverlayPills(curStyle);
-            if (forExit) {
-                g_nativeBackgroundFill = {};
-            }
-            if (forExit || !UsesNativeGlassPills(curStyle)) {
-                ClearNativePillOverlay();
-            }
-            ClearLiquidPills(!keepLiquid);
             translations.swap(m_savedTranslations);
             underlays.swap(m_underlays);
             callbacks.swap(m_propCallbacks);
@@ -3820,6 +3880,16 @@ private:
             implicits.swap(m_implicitTargets);
             items.swap(m_saved);
         }
+        // Outside the lock: removing elements calls back into OnVisualTreeChange, which takes it on other threads too.
+        g_glassHitClips.clear();
+        int curStyle = ReadGlassConfig().style;
+        if (forExit) {
+            g_nativeBackgroundFill = {};
+        }
+        if (forExit || !UsesNativeGlassPills(curStyle)) {
+            ClearNativePillOverlay();
+        }
+        ClearLiquidPills(forExit || !UsesOverlayPills(curStyle));
         // A reload that keeps the dock merged (another glass, split switched) leaves the frames where they are: the
         // re-apply moves them only if their place changed. Unmerging slides them back; leaving puts them back at once.
         GlassConfig reloadCfg = ReadGlassConfig();
@@ -4086,10 +4156,7 @@ private:
             return;
         }
         struct BatchGuard {
-            bool active = true;
-            ~BatchGuard() {
-                if (active) g_liquidBatching = false;
-            }
+            ~BatchGuard() { g_liquidBatching = false; }
         } batchGuard;
         g_liquidBatching = true;
 
@@ -4119,48 +4186,37 @@ private:
             } catch (...) {
             }
         }
-        xaml::DependencyObject anchor{nullptr};
+        // The first styled element of this thread leads to the taskbar's root; one of another thread must not be touched.
+        xaml::UIElement content{nullptr};
         for (auto& t : alive) {
-            if (auto o = t.target.get()) {
-                anchor = o;
+            try {
+                auto fe = t.target.get().try_as<xaml::FrameworkElement>();
+                if (!fe || !fe.Dispatcher().HasThreadAccess()) continue;
+                if (auto root = fe.XamlRoot()) content = root.Content();
                 break;
+            } catch (...) {
             }
         }
-        if (anchor) {
-            AddRef();
-            RunOnObjectThread(anchor, [this, anchor]() {
-                auto updateRootLayout = [&]() {
-                    try {
-                        if (auto rootFe = anchor.try_as<xaml::FrameworkElement>()) {
-                            if (auto root = rootFe.XamlRoot()) {
-                                if (auto contentFe = root.Content().try_as<xaml::FrameworkElement>()) {
-                                    contentFe.UpdateLayout();
-                                }
-                            }
-                        }
-                    } catch (...) {
-                    }
-                };
-                updateRootLayout();
-                UpdateMergedDockLayout();
-                updateRootLayout();
-                g_liquidBatching = false;
-                auto reloadEndCfg = ReadGlassConfig();
-                if (!UsesOverlayPills(reloadEndCfg.style) && (reloadEndCfg.trayLayout & TRAY_MERGED) == 0) {
-                    ClearLiquidPills(true);
-                } else {
-                    {
-                        std::lock_guard<std::mutex> lock(g_liquidMutex);
-                        g_liquidPublishedParams = false;
-                    }
-                    ScheduleLiquidPublish();
-                }
-                Release();
-            });
+        auto updateRootLayout = [&]() {
+            try {
+                if (content) content.UpdateLayout();
+            } catch (...) {
+            }
+        };
+        updateRootLayout();
+        UpdateMergedDockLayout();
+        updateRootLayout();
+        g_liquidBatching = false;
+        auto reloadEndCfg = ReadGlassConfig();
+        if (!UsesOverlayPills(reloadEndCfg.style) && (reloadEndCfg.trayLayout & TRAY_MERGED) == 0) {
+            ClearLiquidPills(true);
         } else {
-            g_liquidBatching = false;
+            {
+                std::lock_guard<std::mutex> lock(g_liquidMutex);
+                g_liquidPublishedParams = false;
+            }
+            ScheduleLiquidPublish();
         }
-        batchGuard.active = false;
     }
 
     void DispatchReload() {

@@ -49,7 +49,7 @@
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="สไตล์กระจกใส"><br><b>กระจกใส</b><br>พื้นหลังยังคมชัด มีเพียงขอบกระจก</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="สไตล์กระจกฝ้าเรียบ"><br><b>กระจกฝ้าเรียบ</b><br>เบลอ ขอบบาง ไม่มีเงา</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="สไตล์กระจกฝ้าเรียบ"><br><b>กระจกฝ้าเรียบ</b><br>เบลอ ขอบบาง เงาบาง</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="สไตล์เงาสะท้อน"><br><b>เงาสะท้อน</b><br>ไม่มีพื้นหลังและขอบ ไอคอนสะท้อนอยู่ด้านล่าง</td>
 </tr>
 <tr>

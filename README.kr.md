@@ -49,7 +49,7 @@ Windows 11(x64)이 필요합니다. 작업 표시줄 모양을 바꾸는 Windhaw
 <td width="50%" valign="top"><img src="assets/readme/style-clear.webp" alt="투명 유리 스타일"><br><b>투명 유리</b><br>배경은 선명하게 두고 유리 테두리만 더합니다.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="평면 반투명 유리 스타일"><br><b>평면 반투명 유리</b><br>흐림에 얇은 테두리, 그림자 없음.</td>
+<td width="50%" valign="top"><img src="assets/readme/style-flat.webp" alt="평면 반투명 유리 스타일"><br><b>평면 반투명 유리</b><br>흐림에 얇은 테두리와 얇은 그림자.</td>
 <td width="50%" valign="top"><img src="assets/readme/style-reflection.webp" alt="반사 스타일"><br><b>반사</b><br>배경과 테두리가 없고 아이콘이 아래에 비칩니다.</td>
 </tr>
 <tr>
