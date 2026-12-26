@@ -83,7 +83,7 @@ const MAX_PROBE_RECTS: usize = 8;
 /// duplication opened that early within milliseconds, which left the glass black until the next retry.
 const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
-/// Speed of a pill edge (96 dpi px/s) at which the rim's highlight leans fully towards the motion.
+/// Speed of a pill (96 dpi px/s) at which the rim's highlight leans fully towards the motion.
 const PILL_MOTION_FULL: f32 = 80.0;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -275,16 +275,14 @@ fn ease_pill(cur: &mut PillRect, dst: &PillRect, prev: &PillRect, step: &mut [f3
     settling
 }
 
-/// How fast the quicker edge of a pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more), negative
-/// towards the left or the top. A pill growing at both ends counts as moving to the right or the bottom.
+/// How fast a whole pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more), negative towards the left
+/// or the top. A pill that only grows or shrinks, as when an app opens or closes, stays at 0: its edges move one after
+/// the other in opposite directions, which made the highlight swing back and forth like a blink.
 fn pill_speed(before: &PillRect, now: &PillRect, dt: f32, scale: f32) -> f32 {
-    let edges = [
-        now.x + now.w - before.x - before.w,
-        now.y + now.h - before.y - before.h,
-        now.x - before.x,
-        now.y - before.y,
-    ];
-    let moved = edges.into_iter().fold(0.0f32, |m, e| if e.abs() > m.abs() * 1.5 { e } else { m });
+    let along = |start: f32, end: f32| if start * end > 0.0 { start.signum() * start.abs().min(end.abs()) } else { 0.0 };
+    let x = along(now.x - before.x, now.x + now.w - before.x - before.w);
+    let y = along(now.y - before.y, now.y + now.h - before.y - before.h);
+    let moved = if x.abs() >= y.abs() { x } else { y };
     (moved / (dt * scale * PILL_MOTION_FULL)).clamp(-1.0, 1.0)
 }
 
@@ -1265,11 +1263,11 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
             {
                 pills_settling |= ease_pill(cur, dst, prev, step, pk);
             }
-            // The highlight of a moving Liquid Glass pill leans with it at once and swings back once it rests.
+            // The highlight of a moving Liquid Glass pill leans with it smoothly and swings back once it rests.
             let leans = shared.style == 6 && SOLID.load(Ordering::Relaxed) == 0 && !REDUCE_MOTION.load(Ordering::Relaxed);
             for ((m, was), is) in pill_motion[..count].iter_mut().zip(&before).zip(&smooth_pills) {
                 let speed = if leans { pill_speed(was, is, dt, scale) } else { 0.0 };
-                *m += (speed - *m) * (1.0 - (-dt * if speed.abs() > m.abs() { 18.0 } else { 4.0 }).exp());
+                *m += (speed - *m) * (1.0 - (-dt * 5.0).exp());
                 if m.abs() < 0.01 {
                     *m = 0.0;
                 }
@@ -1541,17 +1539,18 @@ mod tests {
     }
 
     #[test]
-    fn pill_speed_follows_the_faster_edge_and_the_scale() {
+    fn pill_speed_follows_a_moving_pill_and_ignores_a_resizing_one() {
         let rest = PillRect { x: 100.0, y: 4.0, w: 200.0, h: 40.0, r: 12.0 };
-        assert_eq!(pill_speed(&rest, &rest, 0.01, 1.0), 0.0);
-        // The dock growing to the right: only its right edge moves.
-        let grown = PillRect { w: 200.4, ..rest };
-        assert!((pill_speed(&rest, &grown, 0.01, 1.0) - 0.5).abs() < 0.01);
-        assert!((pill_speed(&rest, &grown, 0.01, 2.0) - 0.25).abs() < 0.01);
-        assert_eq!(pill_speed(&rest, &PillRect { x: 150.0, ..rest }, 0.01, 1.0), 1.0);
-        assert_eq!(pill_speed(&rest, &PillRect { x: 50.0, ..rest }, 0.01, 1.0), -1.0);
-        let both = PillRect { x: 99.6, w: 200.8, ..rest };
-        assert!((pill_speed(&rest, &both, 0.01, 1.0) - 0.5).abs() < 0.01);
+        let speed = |now: PillRect, scale: f32| pill_speed(&rest, &now, 0.01, scale);
+        assert_eq!(speed(rest, 1.0), 0.0);
+        assert!((speed(PillRect { x: 100.4, ..rest }, 1.0) - 0.5).abs() < 0.01);
+        assert!((speed(PillRect { x: 100.4, ..rest }, 2.0) - 0.25).abs() < 0.01);
+        assert_eq!(speed(PillRect { x: 50.0, ..rest }, 1.0), -1.0);
+        assert_eq!(speed(PillRect { y: 14.0, ..rest }, 1.0), 1.0);
+        // Apps opening and closing: one edge moves, or both do in opposite directions.
+        for resized in [PillRect { w: 222.0, ..rest }, PillRect { x: 122.0, w: 178.0, ..rest }, PillRect { x: 90.0, w: 220.0, ..rest }] {
+            assert_eq!(speed(resized, 1.0), 0.0);
+        }
     }
 
     /// Draws a small and a large Liquid Glass pill over `backdrop` (BGRA, 720 x 48) and returns the pixels.
