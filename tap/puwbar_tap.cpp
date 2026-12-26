@@ -925,7 +925,9 @@ static void StyleNativePillBorder(controls::Border const& b, int style, bool dar
 // backdrop's brightness is not known here, so its dimming is fixed at the shader's middle value.
 static constexpr double kPillShadowDim = 0.8;
 
-static void PaintPillShadow(NativePill& pill, LiquidPillRect const& r, double scale) {
+// It ends halfway to the next pill, so split tray pills keep their own rims clean.
+static void PaintPillShadow(NativePill& pill, size_t index, std::vector<LiquidPillRect> const& rects, double scale) {
+    auto const& r = rects[index];
     int radius = static_cast<int>(std::lround((std::min)(r.r, (std::min)(r.w, r.h) * 0.5f)));
     int margin = static_cast<int>(std::ceil(8.0 * scale));
     double t = std::clamp((std::sqrt(static_cast<double>(r.w) * r.h) / scale - 40.0) / 110.0, 0.0, 1.0);
@@ -970,6 +972,18 @@ static void PaintPillShadow(NativePill& pill, LiquidPillRect const& r, double sc
     }
     pill.shadow.Width(r.w + 2.0 * margin);
     pill.shadow.Height(r.h + 2.0 * margin);
+    float left = static_cast<float>(margin), top = left, right = left, bottom = left; // room on each side
+    for (size_t i = 0; i < rects.size(); ++i) {
+        if (i == index) continue;
+        auto const& o = rects[i];
+        if (o.x >= r.x + r.w) right = (std::min)(right, (o.x - r.x - r.w) * 0.5f);
+        else if (o.x + o.w <= r.x) left = (std::min)(left, (r.x - o.x - o.w) * 0.5f);
+        else if (o.y >= r.y + r.h) bottom = (std::min)(bottom, (o.y - r.y - r.h) * 0.5f);
+        else if (o.y + o.h <= r.y) top = (std::min)(top, (r.y - o.y - o.h) * 0.5f);
+    }
+    media::RectangleGeometry room;
+    room.Rect(winrt::Windows::Foundation::Rect{margin - left, margin - top, r.w + left + right, r.h + top + bottom});
+    pill.shadow.Clip(room);
 }
 
 static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& el, winrt::Windows::Foundation::Rect r);
@@ -1006,8 +1020,9 @@ static void SyncNativePillOverlay(
             pill.root.IsHitTestVisible(false);
             pill.shadow.Stretch(media::Stretch::Fill);
             pill.glass.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
-            pill.root.Children().Append(pill.shadow);
+            // The shadow comes after the glass: the blur reads what is drawn before it and would smear the shadow inside.
             pill.root.Children().Append(pill.glass);
+            pill.root.Children().Append(pill.shadow);
             g_nativePillCanvas.Children().Append(pill.root);
             StyleNativePillBorder(pill.glass, cfg.style, dark);
             g_nativePills.push_back(pill);
@@ -1047,7 +1062,7 @@ static void SyncNativePillOverlay(
                 pill.glass.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 pill.glass.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
                 pill.glass.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
-                PaintPillShadow(pill, r, scale);
+                PaintPillShadow(pill, i, rects, scale);
                 if (i == 0) {
                     if (firstAppEl && lastAppEl) {
                         BindPillEdges(b, firstAppEl, lastAppEl, static_cast<float>((vertical ? r.h : r.w) / scale),
