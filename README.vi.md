@@ -30,7 +30,7 @@ Cần Windows 11 (x64). Nếu đang dùng mod Windhawk để đổi giao diện 
 
 ## Kính
 
-Kiểu mặc định là **Kính mờ nổi**, làm mờ những gì nằm sau taskbar. **Liquid Glass** còn uốn cong hình nền ở mép như thấu kính, viền sáng lên khi chuột đến gần và gợn sóng khi bấm. Mảng kính càng rộng trông càng dày, viền sáng theo màu nền phía sau. Tắt hiệu ứng trong suốt của Windows thì Liquid Glass chuyển sang màu đặc.
+Kiểu mặc định là **Kính mờ nổi**, làm mờ những gì nằm sau taskbar. **Liquid Glass** còn uốn cong hình nền ở mép như thấu kính, viền sáng lên khi chuột đến gần và gợn sóng khi bấm. Mảng kính càng rộng trông càng dày, vệt sáng trên viền đổi hướng theo hình nền và chuyển động. Tắt hiệu ứng trong suốt của Windows thì Liquid Glass chuyển sang màu đặc.
 
 <p align="center"><img src="assets/readme/glass.webp" width="100%" alt="Cận cảnh thanh taskbar: dải xanh đậm mờ đi dưới kính mờ ở bên trái và uốn cong ở viền Liquid Glass bên phải"></p>
 

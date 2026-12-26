@@ -83,7 +83,7 @@ const MAX_PROBE_RECTS: usize = 8;
 /// duplication opened that early within milliseconds, which left the glass black until the next retry.
 const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
-/// Speed of a pill edge (96 dpi px/s) at which the rim's motion light is at its brightest.
+/// Speed of a pill edge (96 dpi px/s) at which the rim's highlight leans fully towards the motion.
 const PILL_MOTION_FULL: f32 = 80.0;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
@@ -245,16 +245,17 @@ fn smooth_progress(start: Option<Instant>, span: Duration) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How fast the quicker edge of a pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more).
+/// How fast the quicker edge of a pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more), negative
+/// towards the left or the top. A pill growing at both ends counts as moving to the right or the bottom.
 fn pill_speed(before: &PillRect, now: &PillRect, dt: f32, scale: f32) -> f32 {
     let edges = [
-        now.x - before.x,
-        now.y - before.y,
         now.x + now.w - before.x - before.w,
         now.y + now.h - before.y - before.h,
+        now.x - before.x,
+        now.y - before.y,
     ];
-    let moved = edges.into_iter().fold(0.0f32, |m, e| m.max(e.abs()));
-    (moved / (dt * scale * PILL_MOTION_FULL)).min(1.0)
+    let moved = edges.into_iter().fold(0.0f32, |m, e| if e.abs() > m.abs() * 1.5 { e } else { m });
+    (moved / (dt * scale * PILL_MOTION_FULL)).clamp(-1.0, 1.0)
 }
 
 /// False while Windows shows another desktop, such as a permission prompt or the lock screen.
@@ -1227,12 +1228,12 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
                     }
                 }
             }
-            // The ends of a moving Liquid Glass pill light up at once and fade out once it rests.
-            let lit = shared.style == 6 && SOLID.load(Ordering::Relaxed) == 0 && !REDUCE_MOTION.load(Ordering::Relaxed);
+            // The highlight of a moving Liquid Glass pill leans with it at once and swings back once it rests.
+            let leans = shared.style == 6 && SOLID.load(Ordering::Relaxed) == 0 && !REDUCE_MOTION.load(Ordering::Relaxed);
             for ((m, was), is) in pill_motion[..count].iter_mut().zip(&before).zip(&smooth_pills) {
-                let speed = if lit { pill_speed(was, is, dt, scale) } else { 0.0 };
-                *m += (speed - *m) * (1.0 - (-dt * if speed > *m { 18.0 } else { 4.0 }).exp());
-                if *m < 0.01 {
+                let speed = if leans { pill_speed(was, is, dt, scale) } else { 0.0 };
+                *m += (speed - *m) * (1.0 - (-dt * if speed.abs() > m.abs() { 18.0 } else { 4.0 }).exp());
+                if m.abs() < 0.01 {
                     *m = 0.0;
                 }
             }
@@ -1309,7 +1310,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         let moving = o.revealing()
             || pills_settling
             || style_fading
-            || pill_motion[..count].iter().any(|m| *m > 0.0)
+            || pill_motion[..count].iter().any(|m| *m != 0.0)
             || (interactive_on && (cursor_alpha > 0.005 || pulse_start.is_some()));
 
         if o.place(tray, rc).is_err() {
@@ -1470,6 +1471,9 @@ mod tests {
         assert!((pill_speed(&rest, &grown, 0.01, 1.0) - 0.5).abs() < 0.01);
         assert!((pill_speed(&rest, &grown, 0.01, 2.0) - 0.25).abs() < 0.01);
         assert_eq!(pill_speed(&rest, &PillRect { x: 150.0, ..rest }, 0.01, 1.0), 1.0);
+        assert_eq!(pill_speed(&rest, &PillRect { x: 50.0, ..rest }, 0.01, 1.0), -1.0);
+        let both = PillRect { x: 99.6, w: 200.8, ..rest };
+        assert!((pill_speed(&rest, &both, 0.01, 1.0) - 0.5).abs() < 0.01);
     }
 
     /// Draws a small and a large Liquid Glass pill over `backdrop` (BGRA, 720 x 48) and returns the pixels.
@@ -1520,7 +1524,7 @@ mod tests {
 
     #[test]
     #[ignore = "creates a D3D11 device and a window; run explicitly on the desktop"]
-    fn liquid_glass_thickens_lights_up_and_turns_solid() {
+    fn liquid_glass_thickens_moves_its_highlight_and_turns_solid() {
         let mut o = unsafe { Overlay::new() }.expect("overlay");
         let at = |px: &[u32], x: usize, y: usize| px[y * 720 + x];
         let alpha = |c: u32| c >> 24;
@@ -1530,10 +1534,18 @@ mod tests {
         let rest = draw_liquid(&mut o, &ramp, 0, 0.0);
         assert_eq!(alpha(at(&rest, 400, 24)), 255);
         assert!(alpha(at(&rest, 400, 45)) > alpha(at(&rest, 42, 45)), "the larger pill drops the stronger shadow");
-        assert!(green(at(&rest, 679, 24)) > green(at(&rest, 120, 24)) + 0x30, "the rim is lit from the brighter side");
-        let moving = draw_liquid(&mut o, &ramp, 0, 1.0);
-        assert!(green(at(&moving, 120, 24)) > green(at(&rest, 120, 24)), "the ends of a moving pill light up");
-        assert_eq!(at(&moving, 20, 24), at(&rest, 20, 24), "a resting pill does not");
+        let flat = vec![0xff30_3030u32; 48 * 720];
+        let still = draw_liquid(&mut o, &flat, 0, 0.0);
+        let ends = |px: &[u32]| (green(at(px, 120, 24)), green(at(px, 679, 24)));
+        let brightest = |px: &[u32]| (0..48).flat_map(|y| (120..680).map(move |x| (x, y))).map(|(x, y)| green(at(px, x, y))).max();
+        assert!(ends(&still).0 > ends(&still).1, "at rest the light comes from the upper left");
+        for motion in [-1.0, 1.0] {
+            let moving = draw_liquid(&mut o, &flat, 0, motion);
+            let (left, right) = ends(&moving);
+            assert_eq!(right > left, motion > 0.0, "the highlight leans the way the pill moves");
+            assert!(brightest(&moving) <= brightest(&still).map(|b| b + 1), "without getting brighter");
+            assert_eq!(at(&moving, 20, 24), at(&still, 20, 24), "a resting pill keeps its light");
+        }
         for (solid, grey) in [(1, 0x21), (2, 0xed)] {
             let plain = draw_liquid(&mut o, &ramp, solid, 0.0);
             assert_eq!(at(&plain, 200, 24), at(&plain, 600, 24), "nothing shows through");

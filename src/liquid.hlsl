@@ -104,9 +104,10 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
-// Light on the Liquid Glass rim (x: strength, y: extra light on the ends of a moving pill). It comes from the brighter
-// side of what is behind the pill, lights the edges facing it and, weaker, the ones opposite.
-float2 rimLight(float2 p, float2 nrm, int pill, bool vertical) {
+// Light on the Liquid Glass rim. It comes from the brighter side of what is behind the pill and leans the way the pill
+// moves, lights the edges facing it and, weaker, the ones opposite. The highlight travels but never gets brighter:
+// only the pointer adds light.
+float rimLight(float2 p, float2 nrm, int pill, bool vertical) {
     float2 h = pills[pill].zw * 0.5;
     float2 centre = pills[pill].xy + h;
     float2 side = 0.0;
@@ -116,14 +117,14 @@ float2 rimLight(float2 p, float2 nrm, int pill, bool vertical) {
         side.x += luminance(frostAt(centre + float2(off.x, 0.0))) - luminance(frostAt(centre - float2(off.x, 0.0)));
         side.y += luminance(frostAt(centre + float2(0.0, off.y))) - luminance(frostAt(centre - float2(0.0, off.y)));
     }
-    float2 light = normalize(float2(-0.35, -0.62) + side * 0.6);
+    float2 travel = (vertical ? float2(0.0, 1.0) : float2(1.0, 0.0)) * motion[pill >> 2][pill & 3];
+    float2 light = normalize(float2(-0.35, -0.62) + side * 0.6 + travel);
     float facing = dot(nrm, light);
     float lobe = facing * facing * (facing > 0.0 ? 1.0 : 0.5);
     float2 at = (p - centre) / h;
     float along = vertical ? at.y : at.x;
     float lean = 0.5 + 0.5 * clamp(along * (vertical ? light.y : light.x) * 1.4, -1.0, 1.0);
-    float moving = motion[pill >> 2][pill & 3] * smoothstep(0.45, 1.0, abs(along)) * 0.6;
-    return float2(lerp(0.2, 1.35, lobe) * lerp(0.65, 1.2, lean), moving);
+    return min(lerp(0.2, 1.35, lobe) * lerp(0.65, 1.2, lean), 1.2);
 }
 
 float4 glass_px(VSOut inp) {
@@ -192,15 +193,16 @@ float4 glass_px(VSOut inp) {
         }
 
         float3 rim_src = frostAt(p + nrm * 3.0 * scale);
-        float rim_lum = luminance(rim_src);
         float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
-        float2 rim_on = float2(0.35, 0.0);
+        // The backdrop colours the rim without making it brighter.
+        rim_col = saturate(rim_col * 0.9 / luminance(rim_col));
+        float rim_on = 0.35;
         if (solid < 0.5 && sdf > -5.5 * scale) {
             rim_on = rimLight(p, nrm, pill, vertical);
         }
         float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
-        col = lerp(col, rim_col, saturate(halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * (rim_on.x + rim_on.y)));
-        col = lerp(col, rim_col, saturate(fresnel * ((0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on.x + rim_on.y)));
+        col = lerp(col, rim_col, saturate(halo * halo * (1.0 - fresnel) * (0.06 + 0.02 * top_bias) * rim_on));
+        col = lerp(col, rim_col, saturate(fresnel * (0.26 + 0.04 * top_bias) * rim_on));
     } else if (st == 5) {
         // Windows 11 Acrylic: blurred backdrop blended with native Light/Dark surface + subtle border.
         float3 base = frostAt(p);
