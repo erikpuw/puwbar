@@ -1460,7 +1460,7 @@ mod tests {
         let alpha = |c: u32| c >> 24;
         let green = |c: u32| (c >> 8) & 0xff;
         // Darker on the left, brighter on the right.
-        let ramp: Vec<u32> = (0..48 * 720).map(|i| 0xff00_0000 | (0x20 + (i % 720) * 0x80 / 720) as u32 * 0x01_0101).collect();
+        let ramp: Vec<u32> = (0..48 * 720).map(|i| 0xff00_0000 | ((0x20 + (i % 720) * 0x80 / 720) as u32 * 0x01_0101)).collect();
         let rest = draw_liquid(&mut o, &ramp, 0, 0.0);
         assert_eq!(alpha(at(&rest, 400, 24)), 255);
         assert!(alpha(at(&rest, 400, 45)) > alpha(at(&rest, 42, 45)), "the larger pill drops the stronger shadow");
