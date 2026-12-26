@@ -504,8 +504,14 @@ pub fn activate(hwnd: HWND) {
 
 /// True for a window made to show what lies under it: a colour key, a faded alpha, or per-pixel alpha
 /// (`UpdateLayeredWindow`, which has no attributes to read). Screen overlays are such windows; games and videos are not.
+/// Windows' own snipping overlay has no layer: it is a tool window that only holds composed content.
 unsafe fn see_through(hwnd: HWND) -> bool {
-    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+    const COMPOSED_TOOL: u32 = WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & COMPOSED_TOOL == COMPOSED_TOOL {
+        return true;
+    }
+    if ex & WS_EX_LAYERED == 0 {
         return false;
     }
     let (mut key, mut alpha, mut flags) = (0u32, 255u8, 0u32);
@@ -545,7 +551,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_layered_windows_that_show_what_is_under_them_are_see_through() {
+    fn only_windows_that_show_what_is_under_them_are_see_through() {
         unsafe {
             let make = |ex: u32| {
                 let hwnd = CreateWindowExW(
@@ -564,8 +570,13 @@ mod tests {
             assert!(see_through(layered), "faded");
             SetLayeredWindowAttributes(layered, 0, 255, LWA_COLORKEY);
             assert!(see_through(layered), "colour key");
-            DestroyWindow(plain);
-            DestroyWindow(layered);
+            let composed = make(WS_EX_NOREDIRECTIONBITMAP);
+            assert!(!see_through(composed), "a browser or a game");
+            let snipping = make(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW);
+            assert!(see_through(snipping), "the snipping overlay");
+            for hwnd in [plain, layered, composed, snipping] {
+                DestroyWindow(hwnd);
+            }
         }
     }
 
