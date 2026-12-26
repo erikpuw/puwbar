@@ -79,6 +79,9 @@ const FOLLOW_FRAME_WAIT_MS: u32 = 20;
 const PROBE_W: u32 = 128;
 const PROBE_H: u32 = 64;
 const MAX_PROBE_RECTS: usize = 8;
+/// Wait after a permission prompt or the lock screen closes: the first frames can still be dark, and Windows drops a
+/// duplication opened that early within milliseconds, which left the glass black until the next retry.
+const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 /// Speed of a pill edge (96 dpi px/s) at which the rim's motion light is at its brightest.
 const PILL_MOTION_FULL: f32 = 80.0;
@@ -254,6 +257,29 @@ fn pill_speed(before: &PillRect, now: &PillRect, dt: f32, scale: f32) -> f32 {
     (moved / (dt * scale * PILL_MOTION_FULL)).min(1.0)
 }
 
+/// False while Windows shows another desktop, such as a permission prompt or the lock screen.
+fn on_input_desktop() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    let name = |desktop| {
+        let mut buf = [0u16; 64];
+        let ok = unsafe { GetUserObjectInformationW(desktop, UOI_NAME, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, std::ptr::null_mut()) };
+        (ok != 0).then_some(buf)
+    };
+    unsafe {
+        // Refused for a desktop of the system; an elevated PuwBar may be let in, so the name decides.
+        let input = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if input.is_null() {
+            return false;
+        }
+        let shown = name(input);
+        CloseDesktop(input);
+        shown.is_some() && shown == name(GetThreadDesktop(GetCurrentThreadId()))
+    }
+}
+
 fn set_composition_attribute(hwnd: HWND, attr: u32, value: &mut i32) -> bool {
     #[repr(C)]
     struct Data {
@@ -385,6 +411,8 @@ struct Overlay {
     tex_size: (u32, u32),
     dup: Option<OutputDup>,
     retry_after: Option<Instant>,
+    /// Windows was showing another desktop when the duplication was last needed.
+    away: bool,
     has_frame: bool,
     /// A new duplication was opened: copy its first real frame whatever the dirty rects say.
     need_full: bool,
@@ -541,6 +569,7 @@ impl Overlay {
             tex_size: (0, 0),
             dup: None,
             retry_after: None,
+            away: false,
             has_frame: false,
             need_full: false,
             under_pending: false,
@@ -633,6 +662,13 @@ impl Overlay {
             self.dup = None;
             self.has_frame = false;
         }
+        if !on_input_desktop() {
+            self.away = true;
+            return false;
+        }
+        if std::mem::take(&mut self.away) {
+            self.retry_after = Some(Instant::now() + DESKTOP_SETTLE);
+        }
         if self.retry_after.is_some_and(|t| Instant::now() < t) {
             return false;
         }
@@ -687,6 +723,7 @@ impl Overlay {
         let mut wanted = !self.has_frame || self.need_full;
         let mut copied = false;
         let mut lost = None;
+        let mut left = false;
         let mut timeout = wait_ms;
         loop {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -742,7 +779,9 @@ impl Overlay {
                     }
                 }
             }
-            if touched {
+            // Checked after the frame arrived, so one of a permission prompt's desktop never becomes the backdrop.
+            left = touched && !on_input_desktop();
+            if touched && !left {
                 if let Some(r) = &res {
                     copied |= copy_region(&self.ctx, r, &backdrop.tex, ox, oy, w, h);
                 }
@@ -750,6 +789,13 @@ impl Overlay {
             unsafe {
                 let _ = out.dup.ReleaseFrame();
             }
+            if left {
+                break;
+            }
+        }
+        if left {
+            self.dup = None;
+            self.away = true;
         }
         if let Some(code) = lost {
             self.dup = None;
@@ -1275,7 +1321,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on, solid);
         // While something changes behind the glass, block on the next desktop frame instead of sleeping: a 16 ms sleep
         // lands on 15.6 or 31 ms timer ticks, which beats against the display and makes the backdrop judder.
-        let follow = o.has_frame && !moving && o.backdrop_changing();
+        let follow = o.has_frame && o.dup.is_some() && !moving && o.backdrop_changing();
         let first_wait = if !o.has_frame { 50 } else if follow { FOLLOW_FRAME_WAIT_MS } else { 0 };
         let captured = o.capture(rc, first_wait);
         if captured == Capture::Unavailable {
@@ -1392,6 +1438,26 @@ mod tests {
                 }
                 assert!(o.has_frame && !o.need_full, "no real frame arrived");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "duplicates the live desktop; run explicitly on the desktop"]
+    fn coming_back_from_another_desktop_waits_for_it_to_settle() {
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let tray = FindWindowW(w!("Shell_TrayWnd"), None).expect("taskbar");
+            let mut rc = RECT::default();
+            GetWindowRect(tray, &mut rc).expect("taskbar rect");
+            let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+            assert!(on_input_desktop());
+            let mut o = Overlay::new().expect("overlay");
+            // As a retry still pending from the switch: it must neither open early nor hold the return up.
+            o.away = true;
+            o.retry_after = Some(Instant::now() + Duration::from_secs(5));
+            assert!(!o.ensure_duplication(cx, cy));
+            std::thread::sleep(DESKTOP_SETTLE + Duration::from_millis(20));
+            assert!(o.ensure_duplication(cx, cy));
         }
     }
 
