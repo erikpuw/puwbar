@@ -17,9 +17,11 @@ cbuffer Params : register(b0) {
     float cursor_alpha;
     float pulse_age;
     float2 pulse_pos;
-    float2 _pad1;
+    float solid;
+    float _pad1;
     float4 pills[16];
     float4 radii[4];
+    float4 motion[4];
 };
 
 struct VSOut {
@@ -68,8 +70,29 @@ float sdAll(float2 p) {
     return d;
 }
 
+int nearestPill(float2 p) {
+    float d = 1e5;
+    int best = 0;
+    [loop]
+    for (int i = 0; i < 16; ++i) {
+        if (i >= (int)count) {
+            break;
+        }
+        float di = sdPill(p, i);
+        if (di < d) {
+            d = di;
+            best = i;
+        }
+    }
+    return best;
+}
+
+float luminance(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
 float3 saturateColor(float3 c, float sat) {
-    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float luma = luminance(c);
     return saturate(lerp(float3(luma, luma, luma), c, sat));
 }
 
@@ -81,6 +104,28 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
+// Light on the Liquid Glass rim (x: strength, y: extra light on the ends of a moving pill). It comes from the brighter
+// side of what is behind the pill, lights the edges facing it and, weaker, the ones opposite.
+float2 rimLight(float2 p, float2 nrm, int pill, bool vertical) {
+    float2 h = pills[pill].zw * 0.5;
+    float2 centre = pills[pill].xy + h;
+    float2 side = 0.0;
+    [unroll]
+    for (int i = 0; i < 3; ++i) {
+        float2 off = h * (0.5 + 0.2 * i);
+        side.x += luminance(frostAt(centre + float2(off.x, 0.0))) - luminance(frostAt(centre - float2(off.x, 0.0)));
+        side.y += luminance(frostAt(centre + float2(0.0, off.y))) - luminance(frostAt(centre - float2(0.0, off.y)));
+    }
+    float2 light = normalize(float2(-0.35, -0.62) + side * 0.6);
+    float facing = dot(nrm, light);
+    float lobe = facing * facing * (facing > 0.0 ? 1.0 : 0.5);
+    float2 at = (p - centre) / h;
+    float along = vertical ? at.y : at.x;
+    float lean = 0.5 + 0.5 * clamp(along * (vertical ? light.y : light.x) * 1.4, -1.0, 1.0);
+    float moving = motion[pill >> 2][pill & 3] * smoothstep(0.45, 1.0, abs(along)) * 0.6;
+    return float2(lerp(0.2, 1.35, lobe) * lerp(0.65, 1.2, lean), moving);
+}
+
 float4 glass_px(VSOut inp) {
     float2 p = inp.uv * canvas_size;
     float sdf = sdAll(p);
@@ -88,8 +133,21 @@ float4 glass_px(VSOut inp) {
     float mask = saturate(0.5 - sdf);
     int st = (int)(style_id + 0.5);
 
+    // Liquid Glass: the larger the pill, the thicker the glass. It bends more and drops a stronger shadow.
+    int pill = 0;
+    float thick = 1.0;
+    float shadow = 0.0;
+    if (st == 6 && sdf < 14.0 * scale) {
+        pill = nearestPill(p);
+        float large = smoothstep(40.0, 150.0, sqrt(pills[pill].z * pills[pill].w) / scale);
+        thick = lerp(0.7, 1.3, large);
+        if (solid < 0.5 && mask < 1.0) {
+            float away = max(sdAll(p - float2(0.0, 1.5 * thick * scale)), 0.0);
+            shadow = lerp(0.14, 0.46, large) * exp(-away / (2.6 * thick * scale)) * lerp(1.0, 0.6, luminance(frostAt(p)));
+        }
+    }
     if (mask <= 0.0001) {
-        return float4(0.0, 0.0, 0.0, 0.0);
+        return float4(0.0, 0.0, 0.0, shadow);
     }
 
     float eps = max(0.75 * scale, 0.75);
@@ -107,12 +165,12 @@ float4 glass_px(VSOut inp) {
     float3 col = float3(0.0, 0.0, 0.0);
 
     if (st == 6) {
-        // Liquid Glass: curved meniscus refraction, RGB prism, saturation lift, adaptive rim & inner halo.
-        float meniscus = saturate(max(-sdf, 0.0) / (22.0 * scale));
+        // Liquid Glass: curved meniscus refraction, RGB prism, saturation lift, light-following rim & inner halo.
+        float meniscus = saturate(max(-sdf, 0.0) / (22.0 * thick * scale));
         float height = sqrt(max(0.0, 1.0 - (1.0 - meniscus) * (1.0 - meniscus)));
         float rim_f = 1.0 - height;
         float bend = pow(rim_f, 1.85);
-        float2 refr = nrm * bend * 24.0 * scale;
+        float2 refr = nrm * bend * 24.0 * thick * scale;
         float2 q = p - refr;
 
         // Dispersion: red bends less and blue more, in proportion to the refraction itself.
@@ -128,14 +186,21 @@ float4 glass_px(VSOut inp) {
         float glass_lift = 0.035 * (1.0 - saturate(tint_alpha));
         col = lerp(col, float3(1.0, 1.0, 1.0), glass_lift);
         col = lerp(col, float3(0.0, 0.0, 0.0), saturate(tint_alpha));
+        // Windows' transparency effects are off: a plain surface in the taskbar's own theme.
+        if (solid > 0.5) {
+            col = (solid > 1.5) ? float3(0.93, 0.93, 0.93) : float3(0.13, 0.13, 0.13);
+        }
 
         float3 rim_src = frostAt(p + nrm * 3.0 * scale);
-        float rim_lum = dot(rim_src, float3(0.2126, 0.7152, 0.0722));
+        float rim_lum = luminance(rim_src);
         float3 rim_col = lerp(float3(1.0, 1.0, 1.0), saturateColor(rim_src, 1.65), 0.35);
-        float rim_on = lerp(0.22, lerp(0.78, 1.0, top_bias), smoothstep(0.15, 0.85, long_axis));
+        float2 rim_on = float2(0.35, 0.0);
+        if (solid < 0.5 && sdf > -5.5 * scale) {
+            rim_on = rimLight(p, nrm, pill, vertical);
+        }
         float halo = smoothstep(-5.5 * scale, -0.5 * scale, sdf);
-        col = lerp(col, rim_col, halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * rim_on);
-        col = lerp(col, rim_col, fresnel * (0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on);
+        col = lerp(col, rim_col, saturate(halo * halo * (1.0 - fresnel) * (0.03 + 0.02 * top_bias + 0.16 * rim_lum) * (rim_on.x + rim_on.y)));
+        col = lerp(col, rim_col, saturate(fresnel * ((0.14 + 0.04 * top_bias + 0.52 * rim_lum) * rim_on.x + rim_on.y)));
     } else if (st == 5) {
         // Windows 11 Acrylic: blurred backdrop blended with native Light/Dark surface + subtle border.
         float3 base = frostAt(p);
@@ -198,7 +263,7 @@ float4 glass_px(VSOut inp) {
         }
     }
 
-    return float4(col * mask, mask);
+    return float4(col * mask, mask + (1.0 - mask) * shadow);
 }
 
 float4 ps_main(VSOut inp) : SV_TARGET {

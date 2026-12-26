@@ -7,7 +7,7 @@
 //! near the rim, an RGB prism that follows that bend, the sharp backdrop showing through at the rim, a saturation lift, a rim line lit
 //! by the backdrop's own colour and a thin shadow clinging to the side walls.
 
-use std::sync::atomic::{fence, AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, Result};
@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetForegroundWindow, GetWindow, GetWindowRect,
     IsWindowVisible, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, GW_HWNDNEXT,
     HTTRANSPARENT, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -80,8 +80,36 @@ const PROBE_W: u32 = 128;
 const PROBE_H: u32 = 64;
 const MAX_PROBE_RECTS: usize = 8;
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
+/// Speed of a pill edge (96 dpi px/s) at which the rim's motion light is at its brightest.
+const PILL_MOTION_FULL: f32 = 80.0;
 
 static INTERACTIVE: AtomicBool = AtomicBool::new(true);
+/// Windows' transparency effects are off: Liquid Glass is drawn as a plain dark (1) or light (2) surface; 0 = glass.
+static SOLID: AtomicU32 = AtomicU32::new(0);
+/// Windows' animation effects are off: the rim does not light up when a pill moves.
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Reads the Windows accessibility choices the glass follows; run again whenever Windows announces a settings change.
+fn read_windows_effects() {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let personalize = |name: windows::core::PCWSTR, default: u32| unsafe {
+        let mut val = default;
+        let mut bytes = size_of::<u32>() as u32;
+        let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let ok = RegGetValueW(HKEY_CURRENT_USER, key.0, name.0, RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut val).cast(), &mut bytes) == 0;
+        if ok { val } else { default }
+    };
+    let solid = match (personalize(w!("EnableTransparency"), 1), personalize(w!("SystemUsesLightTheme"), 0)) {
+        (0, 0) => 1,
+        (0, _) => 2,
+        _ => 0,
+    };
+    SOLID.store(solid, Ordering::Relaxed);
+    let mut animations = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animations).cast(), 0) };
+    REDUCE_MOTION.store(animations == 0, Ordering::Relaxed);
+}
 
 pub fn set_interactive(on: bool) {
     INTERACTIVE.store(on, Ordering::Relaxed);
@@ -136,9 +164,11 @@ struct ShaderParams {
     cursor_alpha: f32,
     pulse_age: f32,
     pulse_pos: [f32; 2],
-    _pad1: [f32; 2],
+    solid: f32,
+    _pad1: f32,
     pills: [[f32; 4]; MAX_PILLS],
     radii: [[f32; 4]; MAX_PILLS / 4],
+    motion: [[f32; 4]; MAX_PILLS / 4],
 }
 
 fn fail() -> windows::core::Error {
@@ -212,6 +242,18 @@ fn smooth_progress(start: Option<Instant>, span: Duration) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How fast the quicker edge of a pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more).
+fn pill_speed(before: &PillRect, now: &PillRect, dt: f32, scale: f32) -> f32 {
+    let edges = [
+        now.x - before.x,
+        now.y - before.y,
+        now.x + now.w - before.x - before.w,
+        now.y + now.h - before.y - before.h,
+    ];
+    let moved = edges.into_iter().fold(0.0f32, |m, e| m.max(e.abs()));
+    (moved / (dt * scale * PILL_MOTION_FULL)).min(1.0)
+}
+
 fn set_composition_attribute(hwnd: HWND, attr: u32, value: &mut i32) -> bool {
     #[repr(C)]
     struct Data {
@@ -236,6 +278,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SETTINGCHANGE => {
+            read_windows_effects();
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -290,10 +336,13 @@ struct Frame {
     cursor_alpha: f32,
     pulse_pos: [f32; 2],
     pulse_age: f32,
+    solid: u32,
+    /// Motion light of each pill, 0 to 1.
+    motion: [f32; MAX_PILLS],
 }
 
-/// What the last successful render drew: pills, tray rect, tint and blur bits, style, dark, interactive.
-type DrawnState = ([PillRect; MAX_PILLS], usize, RECT, u32, u32, u32, u32, bool);
+/// What the last successful render drew: pills, tray rect, tint and blur bits, style, dark, interactive, solid.
+type DrawnState = ([PillRect; MAX_PILLS], usize, RECT, u32, u32, u32, u32, bool, u32);
 
 struct OutputDup {
     dup: IDXGIOutputDuplication,
@@ -386,6 +435,7 @@ impl Overlay {
             None,
         )?;
         let window = GlassWindow(hwnd);
+        read_windows_effects();
         // Out of Desktop Duplication only, so screenshots still show the glass; else out of every capture.
         let mut on = 1i32;
         let capture_safe = set_composition_attribute(hwnd, WCA_EXCLUDED_FROM_DDA, &mut on)
@@ -751,6 +801,8 @@ impl Overlay {
             cursor_alpha,
             pulse_pos,
             pulse_age,
+            solid,
+            motion,
         } = *frame;
         let (Some(backdrop), Some(ba), Some(bb)) = (&self.backdrop, &self.blur_a, &self.blur_b) else {
             return Ok(());
@@ -775,11 +827,13 @@ impl Overlay {
             cursor_alpha,
             pulse_pos,
             pulse_age,
+            solid: solid as f32,
             ..Default::default()
         };
         for (i, p) in pills.iter().take(MAX_PILLS).enumerate() {
             params.pills[i] = [p.x, p.y, p.w, p.h];
             params.radii[i / 4][i % 4] = p.r;
+            params.motion[i / 4][i % 4] = motion[i];
         }
         let ctx = &self.ctx;
         let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
@@ -1022,6 +1076,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
     let mut last_pill_target = [PillRect::default(); MAX_PILLS];
     let mut last_pill_step = [PillRect::default(); MAX_PILLS];
     let mut pills_moved_at = Instant::now();
+    let mut pill_motion = [0.0f32; MAX_PILLS];
     let mut last_active = Instant::now();
     let mut last_trim: Option<Instant> = None;
     loop {
@@ -1080,6 +1135,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         let count = (shared.count as usize).min(MAX_PILLS);
         let pills = &shared.pills[..count];
         let mut pills_settling = false;
+        let scale = (GetDpiForWindow(tray) as f32 / 96.0).max(1.0);
         if pills != &last_pill_target[..count] {
             pills_moved_at = now;
         } else if now.duration_since(pills_moved_at) > PILL_TRACK_PAUSE {
@@ -1089,9 +1145,11 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
             smooth_pills[..count].copy_from_slice(pills);
             smooth_pill_count = count;
             last_pill_step = [PillRect::default(); MAX_PILLS];
+            pill_motion = [0.0; MAX_PILLS];
             smooth_pill_rc = rc;
         } else {
             let pk = 1.0 - (-dt * 14.0).exp();
+            let before = smooth_pills;
             for (((cur, dst), prev), step) in smooth_pills[..count]
                 .iter_mut()
                 .zip(pills.iter())
@@ -1123,8 +1181,18 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
                     }
                 }
             }
+            // The ends of a moving Liquid Glass pill light up at once and fade out once it rests.
+            let lit = shared.style == 6 && SOLID.load(Ordering::Relaxed) == 0 && !REDUCE_MOTION.load(Ordering::Relaxed);
+            for ((m, was), is) in pill_motion[..count].iter_mut().zip(&before).zip(&smooth_pills) {
+                let speed = if lit { pill_speed(was, is, dt, scale) } else { 0.0 };
+                *m += (speed - *m) * (1.0 - (-dt * if speed > *m { 18.0 } else { 4.0 }).exp());
+                if *m < 0.01 {
+                    *m = 0.0;
+                }
+            }
         }
         last_pill_target[..count].copy_from_slice(pills);
+        let solid = if shared.style == 6 { SOLID.load(Ordering::Relaxed) } else { 0 };
         let render_pills = &smooth_pills[..count];
         let interactive_on = INTERACTIVE.load(Ordering::Relaxed) && shared.style == 6;
         let target_tint = shared.tint.clamp(0.0, 1.0);
@@ -1141,7 +1209,6 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
             if (target_blur - smooth_blur).abs() < 0.05 { smooth_blur = target_blur; }
         }
 
-        let scale = (GetDpiForWindow(tray) as f32 / 96.0).max(1.0);
         let mut pulse_age = 1.0f32;
         let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         let got_pt = windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0;
@@ -1196,6 +1263,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         let moving = o.revealing()
             || pills_settling
             || style_fading
+            || pill_motion[..count].iter().any(|m| *m > 0.0)
             || (interactive_on && (cursor_alpha > 0.005 || pulse_start.is_some()));
 
         if o.place(tray, rc).is_err() {
@@ -1204,7 +1272,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         }
         let mut pill_buf = [PillRect::default(); MAX_PILLS];
         pill_buf[..count].copy_from_slice(render_pills);
-        let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on);
+        let state: DrawnState = (pill_buf, count, rc, shared.tint.to_bits(), shared.blur.to_bits(), shared.style, shared.dark, interactive_on, solid);
         // While something changes behind the glass, block on the next desktop frame instead of sleeping: a 16 ms sleep
         // lands on 15.6 or 31 ms timer ticks, which beats against the display and makes the backdrop judder.
         let follow = o.has_frame && !moving && o.backdrop_changing();
@@ -1225,6 +1293,8 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
             cursor_alpha,
             pulse_pos,
             pulse_age,
+            solid,
+            motion: pill_motion,
         };
         let state_changed = drawn.as_ref() != Some(&state);
         let rendered = (moving || captured == Capture::Updated || state_changed) && o.render(render_pills, &frame).is_ok();
@@ -1290,7 +1360,7 @@ mod tests {
         assert_eq!(size_of::<PillRect>(), 20);
         assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
-        assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
+        assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 2 * 16 * (MAX_PILLS / 4));
     }
 
     #[test]
@@ -1322,6 +1392,87 @@ mod tests {
                 }
                 assert!(o.has_frame && !o.need_full, "no real frame arrived");
             }
+        }
+    }
+
+    #[test]
+    fn pill_speed_follows_the_faster_edge_and_the_scale() {
+        let rest = PillRect { x: 100.0, y: 4.0, w: 200.0, h: 40.0, r: 12.0 };
+        assert_eq!(pill_speed(&rest, &rest, 0.01, 1.0), 0.0);
+        // The dock growing to the right: only its right edge moves.
+        let grown = PillRect { w: 200.4, ..rest };
+        assert!((pill_speed(&rest, &grown, 0.01, 1.0) - 0.5).abs() < 0.01);
+        assert!((pill_speed(&rest, &grown, 0.01, 2.0) - 0.25).abs() < 0.01);
+        assert_eq!(pill_speed(&rest, &PillRect { x: 150.0, ..rest }, 0.01, 1.0), 1.0);
+    }
+
+    /// Draws a small and a large Liquid Glass pill over `backdrop` (BGRA, 720 x 48) and returns the pixels.
+    fn draw_liquid(o: &mut Overlay, backdrop: &[u32], solid: u32, motion: f32) -> Vec<u32> {
+        const W: u32 = 720;
+        const H: u32 = 48;
+        unsafe {
+            if o.size != (W as i32, H as i32) {
+                o.swap.ResizeBuffers(0, W, H, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)).expect("resize");
+                o.size = (W as i32, H as i32);
+            }
+            o.ensure_textures(W, H).expect("textures");
+            let tex = &o.backdrop.as_ref().expect("backdrop").tex;
+            o.ctx.UpdateSubresource(tex, 0, None, backdrop.as_ptr().cast(), W * 4, 0);
+            o.has_frame = true;
+            let pill = |x, w| PillRect { x, y: 4.0, w, h: 40.0, r: 12.0 };
+            let mut lights = [0.0; MAX_PILLS];
+            lights[1] = motion;
+            let frame = Frame {
+                scale: 1.0, tint: 0.19, blur: 2.0, style: 6, dark: 0, interactive_on: false, cursor_pos: [0.0; 2], cursor_alpha: 0.0,
+                pulse_pos: [0.0; 2], pulse_age: 1.0, solid, motion: lights,
+            };
+            // Twice: buffer 0 then holds the first of the two identical frames.
+            for _ in 0..2 {
+                o.render(&[pill(20.0, 44.0), pill(120.0, 560.0)], &frame).expect("render");
+            }
+            let back: ID3D11Texture2D = o.swap.GetBuffer(0).expect("buffer");
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            back.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut copy = None;
+            o.d3d.CreateTexture2D(&desc, None, Some(&mut copy)).expect("staging");
+            let copy = copy.expect("staging");
+            o.ctx.CopyResource(&copy, &back);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            o.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).expect("map");
+            let rows = (0..H as usize).flat_map(|y| {
+                std::slice::from_raw_parts((mapped.pData as *const u8).add(y * mapped.RowPitch as usize).cast::<u32>(), W as usize).to_vec()
+            });
+            let pixels = rows.collect();
+            o.ctx.Unmap(&copy, 0);
+            pixels
+        }
+    }
+
+    #[test]
+    #[ignore = "creates a D3D11 device and a window; run explicitly on the desktop"]
+    fn liquid_glass_thickens_lights_up_and_turns_solid() {
+        let mut o = unsafe { Overlay::new() }.expect("overlay");
+        let at = |px: &[u32], x: usize, y: usize| px[y * 720 + x];
+        let alpha = |c: u32| c >> 24;
+        let green = |c: u32| (c >> 8) & 0xff;
+        // Darker on the left, brighter on the right.
+        let ramp: Vec<u32> = (0..48 * 720).map(|i| 0xff00_0000 | (0x20 + (i % 720) * 0x80 / 720) as u32 * 0x01_0101).collect();
+        let rest = draw_liquid(&mut o, &ramp, 0, 0.0);
+        assert_eq!(alpha(at(&rest, 400, 24)), 255);
+        assert!(alpha(at(&rest, 400, 45)) > alpha(at(&rest, 42, 45)), "the larger pill drops the stronger shadow");
+        assert!(green(at(&rest, 679, 24)) > green(at(&rest, 120, 24)) + 0x30, "the rim is lit from the brighter side");
+        let moving = draw_liquid(&mut o, &ramp, 0, 1.0);
+        assert!(green(at(&moving, 120, 24)) > green(at(&rest, 120, 24)), "the ends of a moving pill light up");
+        assert_eq!(at(&moving, 20, 24), at(&rest, 20, 24), "a resting pill does not");
+        for (solid, grey) in [(1, 0x21), (2, 0xed)] {
+            let plain = draw_liquid(&mut o, &ramp, solid, 0.0);
+            assert_eq!(at(&plain, 200, 24), at(&plain, 600, 24), "nothing shows through");
+            assert!(green(at(&plain, 400, 24)).abs_diff(grey) <= 1);
+            assert_eq!(alpha(at(&plain, 400, 45)), 0);
         }
     }
 }

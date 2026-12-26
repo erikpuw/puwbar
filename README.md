@@ -30,7 +30,7 @@ Needs Windows 11 (x64). If you use a Windhawk mod that styles the taskbar, turn 
 
 ## Glass
 
-The default style, **Floating frosted**, blurs whatever is behind the taskbar. **Liquid Glass** also bends it along the edge, like a lens, and its rim lights up near the pointer and ripples when you click.
+The default style, **Floating frosted**, blurs whatever is behind the taskbar. **Liquid Glass** also bends it along the edge, like a lens, and its rim lights up near the pointer and ripples when you click. Wider pieces of glass look thicker, and the rim follows the light behind the taskbar. Turn off transparency effects in Windows and Liquid Glass becomes a solid color.
 
 <p align="center"><img src="assets/readme/glass.webp" width="100%" alt="Close-up of the bar: a dark green band turns soft under frosted glass on the left and bends at the edge of Liquid Glass on the right"></p>
 
