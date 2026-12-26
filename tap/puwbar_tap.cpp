@@ -643,14 +643,14 @@ static media::Brush MakeTaskbarPillBackground(
     return MakePuwGlass(obj, GlassLook::Lit);
 }
 
+// Windows 11 keeps the stock taskbar surface: a shadow around it, but no glass rim.
+static bool HasGlassRim(int style) {
+    return style == STYLE_FROSTED_GLASS || style == STYLE_CRYSTAL_CLEAR || style == STYLE_FLAT_FROSTED;
+}
+
 static media::Brush MakeTaskbarPillBorder(int style) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
+    if (!HasGlassRim(style)) {
         return media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0});
-    }
-    if (style == STYLE_WIN11) {
-        bool dark = IsEffectiveDark(ReadGlassConfig(), true);
-        return media::SolidColorBrush(
-            dark ? winrt::Windows::UI::Color{26, 255, 255, 255} : winrt::Windows::UI::Color{24, 0, 0, 0});
     }
     if (style == STYLE_FLAT_FROSTED) {
         return MakeHairlineCatchRim();
@@ -659,7 +659,7 @@ static media::Brush MakeTaskbarPillBorder(int style) {
 }
 
 static xaml::Thickness TaskbarPillBorderThickness(int style) {
-    if (style == STYLE_ICON_REFLECT || style == STYLE_CLEAR || style == STYLE_LIQUID_GLASS) {
+    if (!HasGlassRim(style)) {
         return xaml::Thickness{0.0, 0.0, 0.0, 0.0};
     }
     double t = (style == STYLE_FLAT_FROSTED) ? 0.65 : 1.0;
