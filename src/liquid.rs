@@ -245,6 +245,36 @@ fn smooth_progress(start: Option<Instant>, span: Duration) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Moves a drawn pill `cur` one frame towards its target `dst` (`prev` is the target a frame ago, `step` the last step of
+/// each edge and of the radius that was being followed) and says whether it is still on its way. Works on edges, not
+/// sizes: a width that lags behind a moving left edge would push out a right edge that has already arrived.
+fn ease_pill(cur: &mut PillRect, dst: &PillRect, prev: &PillRect, step: &mut [f32; 5], k: f32) -> bool {
+    let edges = |p: &PillRect| [p.x, p.y, p.x + p.w, p.y + p.h, p.r];
+    let mut now = edges(cur);
+    let mut settling = false;
+    for (((c, t), p), last) in now.iter_mut().zip(edges(dst)).zip(edges(prev)).zip(step) {
+        let diff = t - *c;
+        // While the tap walks the target frame by frame (Windows' icon slides, the dock sliding), an edge
+        // that has caught up keeps up exactly: a motion starts with a small step and is followed while
+        // it keeps its direction, however fast it gets. A jump from rest is eased.
+        let moved = t - p;
+        let tracking = (*c - p).abs() <= 1.0
+            && (moved.abs() <= PILL_TRACK_STEP || (*last != 0.0 && moved.signum() == last.signum()));
+        if moved != 0.0 {
+            *last = if tracking { moved } else { 0.0 };
+        }
+        if diff.abs() <= 0.35 || tracking {
+            *c = t;
+        } else {
+            *c += diff * k;
+            settling = true;
+        }
+    }
+    let [left, top, right, bottom, radius] = now;
+    *cur = PillRect { x: left, y: top, w: right - left, h: bottom - top, r: radius };
+    settling
+}
+
 /// How fast the quicker edge of a pill moved between two frames, 0 (still) to 1 (`PILL_MOTION_FULL` or more), negative
 /// towards the left or the top. A pill growing at both ends counts as moving to the right or the bottom.
 fn pill_speed(before: &PillRect, now: &PillRect, dt: f32, scale: f32) -> f32 {
@@ -1121,7 +1151,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
     let mut smooth_pill_count = 0usize;
     let mut smooth_pill_rc = RECT::default();
     let mut last_pill_target = [PillRect::default(); MAX_PILLS];
-    let mut last_pill_step = [PillRect::default(); MAX_PILLS];
+    let mut last_pill_step = [[0.0f32; 5]; MAX_PILLS];
     let mut pills_moved_at = Instant::now();
     let mut pill_motion = [0.0f32; MAX_PILLS];
     let mut last_active = Instant::now();
@@ -1186,12 +1216,12 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
         if pills != &last_pill_target[..count] {
             pills_moved_at = now;
         } else if now.duration_since(pills_moved_at) > PILL_TRACK_PAUSE {
-            last_pill_step = [PillRect::default(); MAX_PILLS];
+            last_pill_step = [[0.0f32; 5]; MAX_PILLS];
         }
         if smooth_pill_count != count || smooth_pill_rc != rc {
             smooth_pills[..count].copy_from_slice(pills);
             smooth_pill_count = count;
-            last_pill_step = [PillRect::default(); MAX_PILLS];
+            last_pill_step = [[0.0f32; 5]; MAX_PILLS];
             pill_motion = [0.0; MAX_PILLS];
             smooth_pill_rc = rc;
         } else {
@@ -1203,30 +1233,7 @@ unsafe fn run(bridge: Bridge, prebuild: bool) {
                 .zip(last_pill_target.iter())
                 .zip(last_pill_step.iter_mut())
             {
-                for (c, t, p, last) in [
-                    (&mut cur.x, dst.x, prev.x, &mut step.x),
-                    (&mut cur.y, dst.y, prev.y, &mut step.y),
-                    (&mut cur.w, dst.w, prev.w, &mut step.w),
-                    (&mut cur.h, dst.h, prev.h, &mut step.h),
-                    (&mut cur.r, dst.r, prev.r, &mut step.r),
-                ] {
-                    let diff = t - *c;
-                    // While the tap walks the target frame by frame (Windows' icon slides, the dock sliding), an edge
-                    // that has caught up keeps up exactly: a motion starts with a small step and is followed while
-                    // it keeps its direction, however fast it gets. A jump from rest is eased.
-                    let moved = t - p;
-                    let tracking = (*c - p).abs() <= 1.0
-                        && (moved.abs() <= PILL_TRACK_STEP || (*last != 0.0 && moved.signum() == last.signum()));
-                    if moved != 0.0 {
-                        *last = if tracking { moved } else { 0.0 };
-                    }
-                    if diff.abs() <= 0.35 || tracking {
-                        *c = t;
-                    } else {
-                        *c += diff * pk;
-                        pills_settling = true;
-                    }
-                }
+                pills_settling |= ease_pill(cur, dst, prev, step, pk);
             }
             // The highlight of a moving Liquid Glass pill leans with it at once and swings back once it rests.
             let leans = shared.style == 6 && SOLID.load(Ordering::Relaxed) == 0 && !REDUCE_MOTION.load(Ordering::Relaxed);
@@ -1459,6 +1466,30 @@ mod tests {
             assert!(!o.ensure_duplication(cx, cy));
             std::thread::sleep(DESKTOP_SETTLE + Duration::from_millis(20));
             assert!(o.ensure_duplication(cx, cy));
+        }
+    }
+
+    /// Closing the last app, as measured: the right edge jumps to its final place, and 200 ms later the left one slides in.
+    #[test]
+    fn an_edge_that_has_arrived_stays_while_the_other_one_moves() {
+        let slide = [
+            (160, 672.0), (359, 673.0), (380, 674.0), (394, 675.0), (401, 676.0), (407, 678.0), (415, 680.0), (422, 682.0),
+            (429, 684.0), (436, 686.0), (442, 687.0), (450, 688.0), (456, 689.0), (471, 690.0), (484, 691.0), (499, 692.0),
+            (526, 693.0), (574, 694.0),
+        ];
+        let pill = |left: f32, right: f32| PillRect { x: left, y: 3.0, w: right - left, h: 41.0, r: 12.0 };
+        for frame in [4, 7, 16] {
+            let k = 1.0 - (-(frame as f32) / 1000.0 * 14.0).exp();
+            let (mut cur, mut prev, mut step) = (pill(672.0, 1249.0), pill(672.0, 1249.0), [0.0; 5]);
+            for ms in (0..900).step_by(frame) {
+                let dst = slide.iter().rev().find(|(at, _)| *at <= ms).map_or(pill(672.0, 1249.0), |(_, left)| pill(*left, 1227.0));
+                let (left, right) = (cur.x, cur.x + cur.w);
+                ease_pill(&mut cur, &dst, &prev, &mut step, k);
+                assert!(cur.x >= left - 0.01, "left edge went back at {ms} ms, {frame} ms frames");
+                assert!(cur.x + cur.w <= right + 0.01, "right edge went from {right} to {} at {ms} ms, {frame} ms frames", cur.x + cur.w);
+                prev = dst;
+            }
+            assert_eq!((cur.x, cur.w), (694.0, 533.0));
         }
     }
 
