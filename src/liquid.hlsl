@@ -143,8 +143,8 @@ float4 glass_px(VSOut inp) {
         float large = smoothstep(40.0, 150.0, sqrt(pills[pill].z * pills[pill].w) / scale);
         thick = lerp(0.7, 1.3, large);
         if (solid < 0.5 && mask < 1.0) {
-            float away = max(sdAll(p - float2(0.0, 1.5 * thick * scale)), 0.0);
-            shadow = lerp(0.14, 0.46, large) * exp(-away / (2.6 * thick * scale)) * lerp(1.0, 0.6, luminance(frostAt(p)));
+            float away = max(sdAll(p - float2(0.0, 0.75 * thick * scale)), 0.0);
+            shadow = lerp(0.14, 0.46, large) * exp(-away / (1.2 * thick * scale)) * lerp(1.0, 0.6, luminance(frostAt(p)));
         }
     }
     if (mask <= 0.0001) {
