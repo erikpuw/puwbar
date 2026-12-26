@@ -337,7 +337,7 @@ struct Overlay {
     dup: Option<OutputDup>,
     retry_after: Option<Instant>,
     has_frame: bool,
-    /// A new duplication was opened: copy its first frame whatever the dirty rects say.
+    /// A new duplication was opened: copy its first real frame whatever the dirty rects say.
     need_full: bool,
     /// The backdrop holds a change from behind the bar that has not been rendered yet.
     under_pending: bool,
@@ -648,8 +648,11 @@ impl Overlay {
                 break;
             }
             timeout = 0;
-            let mut touched = wanted;
+            // Without a present the frame holds no desktop image: right after a (re)open, as when a permission prompt
+            // closes, it is all black. The last good backdrop stays until a real frame comes.
+            let mut touched = false;
             if info.LastPresentTime != 0 {
+                touched = wanted;
                 match frame_changed_rects(&out.dup, &info, &mut self.changed_buf, &mut self.moves_buf) {
                     Some(rects) => {
                         // A rect exactly the bar's is the glass's own present (or the taskbar's): both are kept out
@@ -1288,5 +1291,37 @@ mod tests {
         assert_eq!(size_of::<Shared>(), 24 + 20 * MAX_PILLS);
         assert_eq!(size_of::<ShaderParams>() % 16, 0);
         assert_eq!(size_of::<ShaderParams>(), 80 + 16 * MAX_PILLS + 16 * (MAX_PILLS / 4));
+    }
+
+    #[test]
+    #[ignore = "duplicates the live desktop; run explicitly on the desktop"]
+    fn reopening_the_duplication_never_blanks_the_backdrop() {
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let tray = FindWindowW(w!("Shell_TrayWnd"), None).expect("taskbar");
+            let mut rc = RECT::default();
+            GetWindowRect(tray, &mut rc).expect("taskbar rect");
+            let mut o = Overlay::new().expect("overlay");
+            let probe = make_probe(&o.d3d).expect("probe");
+            for _ in 0..5 {
+                o.dup = None;
+                o.retry_after = None;
+                for _ in 0..20 {
+                    o.capture(rc, 50);
+                    if !o.has_frame {
+                        continue;
+                    }
+                    let src = D3D11_BOX { left: 0, top: 0, front: 0, right: 1, bottom: 1, back: 1 };
+                    o.ctx.CopySubresourceRegion(&probe.desktop, 0, 0, 0, 0, &o.backdrop.as_ref().expect("backdrop").tex, 0, Some(&src));
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    o.ctx.Map(&probe.desktop, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).expect("map");
+                    let pixel = *(mapped.pData as *const u32);
+                    o.ctx.Unmap(&probe.desktop, 0);
+                    // A real desktop pixel is opaque; the empty frame is all zeros.
+                    assert_ne!(pixel, 0, "the empty first frame reached the backdrop");
+                }
+                assert!(o.has_frame && !o.need_full, "no real frame arrived");
+            }
+        }
     }
 }
