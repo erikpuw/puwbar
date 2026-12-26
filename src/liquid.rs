@@ -1613,9 +1613,18 @@ mod tests {
         assert!(alpha(at(&rest, 400, 45)) > alpha(at(&rest, 42, 45)), "the larger pill drops the stronger shadow");
         let flat = vec![0xff30_3030u32; 48 * 720];
         let still = draw_liquid(&mut o, &flat, 0, 0.0);
-        let ends = |px: &[u32]| (green(at(px, 120, 24)), green(at(px, 679, 24)));
+        let ends = |px: &[u32]| (green(at(px, 140, 4)), green(at(px, 660, 4)));
+        let walls = |px: &[u32]| (green(at(px, 120, 24)), green(at(px, 679, 24)));
         let brightest = |px: &[u32]| (0..48).flat_map(|y| (120..680).map(move |x| (x, y))).map(|(x, y)| green(at(px, x, y))).max();
         assert!(ends(&still).0 > ends(&still).1, "at rest the light comes from the upper left");
+        assert!(walls(&still).0.abs_diff(walls(&still).1) <= 1, "both end walls are lit alike");
+        // The right half stays as it was while the left half turns bright.
+        let left_bright: Vec<u32> = (0..48 * 720).map(|i| if i % 720 < 400 { 0xffc0_c0c0 } else { 0xff30_3030 }).collect();
+        let uneven = draw_liquid(&mut o, &left_bright, 0, 0.0);
+        for y in [4, 24, 43] {
+            let x = if y == 24 { 679 } else { 660 };
+            assert!(green(at(&uneven, x, y)).abs_diff(green(at(&still, x, y))) <= 1, "the far end's backdrop leaves the rim alone");
+        }
         for motion in [-1.0, 1.0] {
             let moving = draw_liquid(&mut o, &flat, 0, motion);
             let (left, right) = ends(&moving);

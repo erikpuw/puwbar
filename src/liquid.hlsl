@@ -104,27 +104,30 @@ float3 clearAt(float2 px) {
     return rawTex.SampleLevel(bgSamp, clamp(px / canvas_size, 0.001, 0.999), 0).rgb;
 }
 
-// Light on the Liquid Glass rim. It comes from the brighter side of what is behind the pill and leans the way the pill
-// moves, lights the edges facing it and, weaker, the ones opposite. The highlight travels but never gets brighter:
-// only the pointer adds light.
+// Light on the Liquid Glass rim. It comes from the brighter of the two long edges and leans the way the pill moves,
+// lights the edges facing it and, weaker, the ones opposite. The two ends are not compared: a bright backdrop at one end
+// of a long pill would dim the rim at the other. The end walls get the same steady light. The highlight travels but
+// never gets brighter: only the pointer adds light.
 float rimLight(float2 p, float2 nrm, int pill, bool vertical) {
     float2 h = pills[pill].zw * 0.5;
     float2 centre = pills[pill].xy + h;
-    float2 side = 0.0;
+    float2 across = vertical ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float side = 0.0;
     [unroll]
     for (int i = 0; i < 3; ++i) {
-        float2 off = h * (0.5 + 0.2 * i);
-        side.x += luminance(frostAt(centre + float2(off.x, 0.0))) - luminance(frostAt(centre - float2(off.x, 0.0)));
-        side.y += luminance(frostAt(centre + float2(0.0, off.y))) - luminance(frostAt(centre - float2(0.0, off.y)));
+        float2 off = across * h * (0.5 + 0.2 * i);
+        side += luminance(frostAt(centre + off)) - luminance(frostAt(centre - off));
     }
-    float2 travel = (vertical ? float2(0.0, 1.0) : float2(1.0, 0.0)) * motion[pill >> 2][pill & 3];
-    float2 light = normalize(float2(-0.35, -0.62) + side * 0.6 + travel);
+    float2 travel = across.yx * motion[pill >> 2][pill & 3];
+    float2 light = normalize(float2(-0.35, -0.62) + across * side * 0.6 + travel);
     float facing = dot(nrm, light);
     float lobe = facing * facing * (facing > 0.0 ? 1.0 : 0.5);
     float2 at = (p - centre) / h;
     float along = vertical ? at.y : at.x;
     float lean = 0.5 + 0.5 * clamp(along * (vertical ? light.y : light.x) * 1.4, -1.0, 1.0);
-    return min(lerp(0.2, 1.35, lobe) * lerp(0.65, 1.2, lean), 1.2);
+    float rim = min(lerp(0.2, 1.35, lobe) * lerp(0.65, 1.2, lean), 1.2);
+    float end_wall = vertical ? nrm.y * nrm.y : nrm.x * nrm.x;
+    return lerp(rim, 0.75, end_wall);
 }
 
 float4 glass_px(VSOut inp) {
