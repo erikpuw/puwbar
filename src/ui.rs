@@ -75,7 +75,7 @@ pub fn run() -> Result<(), String> {
         return desktop::guard(
             args.get(1)
                 .and_then(|s| s.parse().ok())
-                .ok_or("Thiếu PID")?,
+                .ok_or("The PID is missing.")?,
         );
     }
     let preview = args.iter().any(|a| a == "--preview");
@@ -84,7 +84,7 @@ pub fn run() -> Result<(), String> {
         .find(|a| a[0] == "--test-seconds")
         .map(|a| a[1].parse::<u32>())
         .transpose()
-        .map_err(|_| "Số giây không hợp lệ")?;
+        .map_err(|_| "--test-seconds needs a whole number.")?;
     if args.iter().any(|a| a == "--diagnose") {
         return diagnose();
     }
@@ -92,16 +92,14 @@ pub fn run() -> Result<(), String> {
         .iter()
         .any(|a| !matches!(a.as_str(), "--preview" | "--test-seconds") && a.parse::<u32>().is_err())
     {
-        return Err(
-            "Tham số không hợp lệ. Dùng --preview, --diagnose hoặc --test-seconds N.".into(),
-        );
+        return Err("Unknown option. Use --preview, --diagnose or --test-seconds N.".into());
     }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         let mutex = CreateMutexW(null(), 0, wide("Local\\PuwBar.Session").as_ptr());
         if mutex.is_null() {
-            return Err("Không tạo được khóa phiên PuwBar".into());
+            return Err("Could not create the session lock.".into());
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(mutex);
@@ -131,7 +129,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
         ..std::mem::zeroed()
     };
     if RegisterClassExW(&wc) == 0 {
-        return Err("Không đăng ký được cửa sổ PuwBar".into());
+        return Err("Could not register the PuwBar window.".into());
     }
     let popup_class = wide("PuwBar.TrayPopup");
     let popup_wc = WNDCLASSEXW {
@@ -159,7 +157,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
             for p in &panels {
                 destroy_panel(p, preview);
             }
-            return Err("Không tạo được dock. Taskbar gốc chưa bị thay đổi.".into());
+            return Err("Could not create the dock. The Windows taskbar was not changed.".into());
         }
         SetWindowPos(
             dock,
@@ -184,7 +182,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
                 destroy_panel(p, preview);
             }
             return Err(
-                "Màn hình quá nhỏ cho dock và cụm trạng thái. Taskbar gốc được giữ nguyên.".into(),
+                "The screen is too small for the dock and the tray. The Windows taskbar was not changed.".into(),
             );
         };
         let panel = Panel {
@@ -204,7 +202,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
         panels.push(panel);
     }
     if panels.is_empty() {
-        return Err("Không tìm thấy màn hình".into());
+        return Err("No screen was found.".into());
     }
     let main = panels[0].dock;
     MAIN.store(main as isize, Ordering::SeqCst);
@@ -242,7 +240,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
         });
         if failed {
             cleanup();
-            return Err("Không dành được vùng đáy màn hình. Đã trả lại taskbar Windows.".into());
+            return Err("Could not reserve the bottom of the screen. The Windows taskbar is back.".into());
         }
     }
     rebuild();
@@ -260,7 +258,7 @@ unsafe fn run_session(preview: bool, seconds: Option<u32>) -> Result<(), String>
     ) != 0;
     if !hotkey_ok {
         cleanup();
-        return Err("Ctrl+Alt+F12 đang được ứng dụng khác sử dụng. Đã khôi phục taskbar.".into());
+        return Err("Another app is using Ctrl+Alt+F12. The Windows taskbar is back.".into());
     }
     RegisterHotKey(
         main,

@@ -1,4 +1,4 @@
-//! Every translated string of the tray menu, the settings window and the box shown when the taskbar cannot be styled.
+//! Every translated string of the tray menu, the settings window and the box shown when PuwBar cannot start.
 //! `Text` has one field per string, so a language with a missing translation does not compile.
 
 use crate::lang::Lang;
@@ -25,10 +25,12 @@ pub(crate) struct Text {
     pub about_body: &'static str,
     pub author: &'static str,
     pub exit: &'static str,
-    // Error box when the taskbar cannot be styled
+    // Error box when PuwBar cannot start
     pub other_taskbar: &'static str,
     /// `{code}` is the Windows error code.
     pub attach_failed: &'static str,
+    /// `{reason}` is a short technical reason in English.
+    pub start_failed: &'static str,
     // Page names and hints
     pub version: &'static str,
     pub overview: &'static str,
@@ -95,6 +97,7 @@ const VI: Text = Text {
     exit: "Thoát PuwBar",
     other_taskbar: "PuwBar chỉ chạy với taskbar của Windows 11, còn máy này đang dùng loại taskbar khác.\n\nNếu đang dùng StartAllBack, ExplorerPatcher hoặc mod Windhawk đổi taskbar, bạn hãy tắt đi rồi mở lại PuwBar. PuwBar không chạy trên Windows 10.",
     attach_failed: "PuwBar không kết nối được với taskbar.\n\nBạn mở Task Manager, khởi động lại Windows Explorer rồi mở lại PuwBar.\n\nMã lỗi: {code}",
+    start_failed: "PuwBar không mở được.\n\nChi tiết: {reason}",
     version: "Phiên bản",
     overview: "Tổng quan",
     overview_hint: "Tình trạng hiện tại của PuwBar. Bấm một thẻ để chỉnh phần đó.",
@@ -172,6 +175,7 @@ const EN: Text = Text {
     exit: "Exit PuwBar",
     other_taskbar: "PuwBar works with the Windows 11 taskbar, and this PC is using a different one.\n\nIf you use StartAllBack, ExplorerPatcher or a Windhawk mod that changes the taskbar, turn it off and open PuwBar again. PuwBar does not run on Windows 10.",
     attach_failed: "PuwBar could not connect to the taskbar.\n\nOpen Task Manager, restart Windows Explorer, then open PuwBar again.\n\nError code: {code}",
+    start_failed: "PuwBar could not start.\n\nDetails: {reason}",
     version: "Version",
     overview: "Overview",
     overview_hint: "How PuwBar is set up now. Click a card to change that part.",
@@ -249,6 +253,7 @@ const ZH: Text = Text {
     exit: "退出 PuwBar",
     other_taskbar: "PuwBar 只支持 Windows 11 自带的任务栏，而这台电脑正在使用另一种任务栏。\n\n如果你在使用 StartAllBack、ExplorerPatcher 或修改任务栏的 Windhawk 模组，请先将其关闭，再重新打开 PuwBar。PuwBar 不支持 Windows 10。",
     attach_failed: "PuwBar 无法连接到任务栏。\n\n请打开任务管理器，重新启动 Windows 资源管理器，然后再次打开 PuwBar。\n\n错误代码：{code}",
+    start_failed: "PuwBar 无法启动。\n\n详细信息：{reason}",
     version: "版本",
     overview: "概览",
     overview_hint: "PuwBar 的当前状态。点击卡片即可调整对应项目。",
@@ -326,6 +331,7 @@ const JA: Text = Text {
     exit: "PuwBar を終了",
     other_taskbar: "PuwBar は Windows 11 標準のタスクバー専用ですが、この PC では別のタスクバーが使われています。\n\nStartAllBack、ExplorerPatcher、またはタスクバーを変更する Windhawk の Mod を使っている場合は、オフにしてから PuwBar を開き直してください。PuwBar は Windows 10 では動作しません。",
     attach_failed: "PuwBar をタスクバーに接続できませんでした。\n\nタスク マネージャーでエクスプローラーを再起動してから、PuwBar を開き直してください。\n\nエラー コード: {code}",
+    start_failed: "PuwBar を起動できませんでした。\n\n詳細: {reason}",
     version: "バージョン",
     overview: "概要",
     overview_hint: "PuwBar の現在の状態です。カードをクリックすると変更できます。",
@@ -403,6 +409,7 @@ const KO: Text = Text {
     exit: "PuwBar 종료",
     other_taskbar: "PuwBar는 Windows 11 기본 작업 표시줄에서만 작동하는데, 이 PC는 다른 작업 표시줄을 사용하고 있습니다.\n\nStartAllBack, ExplorerPatcher 또는 작업 표시줄을 바꾸는 Windhawk 모드를 사용 중이라면 끈 다음 PuwBar를 다시 여세요. PuwBar는 Windows 10에서 작동하지 않습니다.",
     attach_failed: "PuwBar를 작업 표시줄에 연결하지 못했습니다.\n\n작업 관리자에서 Windows 탐색기를 다시 시작한 다음 PuwBar를 다시 여세요.\n\n오류 코드: {code}",
+    start_failed: "PuwBar를 시작하지 못했습니다.\n\n세부 정보: {reason}",
     version: "버전",
     overview: "개요",
     overview_hint: "PuwBar의 현재 상태입니다. 카드를 클릭하면 해당 항목을 변경할 수 있습니다.",
@@ -480,6 +487,7 @@ const TH: Text = Text {
     exit: "ออกจาก PuwBar",
     other_taskbar: "PuwBar ใช้ได้กับแถบงานของ Windows 11 เท่านั้น แต่พีซีเครื่องนี้กำลังใช้แถบงานแบบอื่น\n\nหากใช้ StartAllBack, ExplorerPatcher หรือม็อดของ Windhawk ที่เปลี่ยนแถบงาน ให้ปิดก่อน แล้วเปิด PuwBar อีกครั้ง PuwBar ใช้กับ Windows 10 ไม่ได้",
     attach_failed: "PuwBar เชื่อมต่อกับแถบงานไม่ได้\n\nเปิดตัวจัดการงาน รีสตาร์ต Windows Explorer แล้วเปิด PuwBar อีกครั้ง\n\nรหัสข้อผิดพลาด: {code}",
+    start_failed: "เปิด PuwBar ไม่ได้\n\nรายละเอียด: {reason}",
     version: "เวอร์ชัน",
     overview: "ภาพรวม",
     overview_hint: "สถานะปัจจุบันของ PuwBar คลิกการ์ดเพื่อปรับส่วนนั้น",

@@ -482,7 +482,7 @@ pub fn launch(owner: HWND, target: &str) {
         )
     };
     if result as isize <= 32 {
-        crate::desktop::show_error(&format!("Không mở được {target} (mã {}).", result as isize));
+        crate::desktop::show_error(&format!("Could not open {target} (code {}).", result as isize));
     }
 }
 

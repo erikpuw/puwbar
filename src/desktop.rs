@@ -60,7 +60,7 @@ impl Snapshot {
         let mut work: RECT = unsafe { std::mem::zeroed() };
         unsafe {
             if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as _, 0) == 0 {
-                return Err("Không đọc được vùng làm việc của Windows.".into());
+                return Err("Could not read the Windows work area.".into());
             }
             let mut data: APPBARDATA = std::mem::zeroed();
             data.cbSize = size_of::<APPBARDATA>() as u32;
@@ -197,11 +197,11 @@ pub fn start_guard(snapshot: &Snapshot) -> Result<Guard, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Không khởi động được bộ khôi phục: {e}"))?;
-    let mut input = child.stdin.take().ok_or("Thiếu kênh khôi phục")?;
+        .map_err(|e| format!("Could not start the recovery process: {e}"))?;
+    let mut input = child.stdin.take().ok_or("The recovery process has no input.")?;
     writeln!(input, "{}", snapshot.encode()).map_err(|e| e.to_string())?;
     drop(input);
-    let output = child.stdout.take().ok_or("Thiếu phản hồi khôi phục")?;
+    let output = child.stdout.take().ok_or("The recovery process has no output.")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -215,7 +215,7 @@ pub fn start_guard(snapshot: &Snapshot) -> Result<Guard, String> {
         != "READY"
     {
         let _ = child.kill();
-        return Err("Bộ khôi phục chưa sẵn sàng. Taskbar Windows được giữ nguyên.".into());
+        return Err("The recovery process is not ready. The Windows taskbar was not changed.".into());
     }
     let event = unsafe {
         OpenEventW(
@@ -226,7 +226,7 @@ pub fn start_guard(snapshot: &Snapshot) -> Result<Guard, String> {
     };
     if event.is_null() {
         let _ = child.kill();
-        return Err("Không mở được tín hiệu khôi phục".into());
+        return Err("Could not open the recovery event.".into());
     }
     Ok(Guard { child, event })
 }
@@ -236,11 +236,11 @@ pub fn guard(pid: u32) -> Result<(), String> {
     std::io::stdin()
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
-    let snapshot = Snapshot::decode(&line).ok_or("Dữ liệu khôi phục không hợp lệ")?;
+    let snapshot = Snapshot::decode(&line).ok_or("The recovery data is not valid.")?;
     unsafe {
         let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if process.is_null() {
-            return Err("Không mở được tiến trình chính".into());
+            return Err("Could not open the main process.".into());
         }
         let event = CreateEventW(
             std::ptr::null(),
@@ -250,7 +250,7 @@ pub fn guard(pid: u32) -> Result<(), String> {
         );
         if event.is_null() {
             CloseHandle(process);
-            return Err("Không tạo được tín hiệu khôi phục".into());
+            return Err("Could not create the recovery event.".into());
         }
         println!("READY");
         std::io::stdout().flush().map_err(|e| e.to_string())?;

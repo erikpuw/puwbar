@@ -35,7 +35,7 @@ fn main() {
             .find(|a| a[0] == "--test-seconds")
             .map(|a| a[1].parse::<u32>())
             .transpose()
-            .map_err(|_| "Số giây không hợp lệ".to_string());
+            .map_err(|_| "--test-seconds needs a whole number.".to_string());
         seconds.and_then(tap::run)
     };
     if let Err(error) = result {

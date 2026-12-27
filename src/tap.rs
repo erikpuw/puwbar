@@ -539,7 +539,7 @@ pub fn tap_dll_path() -> Result<PathBuf, String> {
     let staged = std::env::temp_dir().join(format!("puwbar_tap_{hash:016x}.dll"));
     if !staged.exists() {
         std::fs::write(&staged, EMBEDDED_TAP_DLL)
-            .map_err(|e| format!("Không ghi được DLL tạm {}: {e}", staged.display()))?;
+            .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
         grant_appcontainer_read(&staged);
     }
     staged
@@ -548,7 +548,7 @@ pub fn tap_dll_path() -> Result<PathBuf, String> {
             let s = p.to_string_lossy();
             PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
         })
-        .map_err(|e| format!("Không chuẩn hóa được đường dẫn DLL: {e}"))
+        .map_err(|e| format!("cannot resolve {}: {e}", staged.display()))
 }
 
 unsafe fn find_process_pids(target_exe: &str) -> Vec<u32> {
@@ -721,6 +721,16 @@ unsafe fn nudge_taskbar() {
 unsafe fn attach_tap(dll_path: &Path, ready_event: HANDLE) -> Result<(), i32> {
     let pid = explorer_pid().ok_or(NOT_FOUND)?;
     attach_tap_pid(pid, dll_path, Some(ready_event), EXPLORER_XAML_THREADS)
+}
+
+/// The strings of the error box: in the chosen language, or in English when none was chosen.
+fn error_text() -> &'static Text {
+    Lang::saved().unwrap_or(Lang::En).text()
+}
+
+/// The error box for a failed start. `reason` is in English in every language, so that reports can be compared.
+fn start_error(reason: &str) -> String {
+    error_text().start_failed.replace("{reason}", reason)
 }
 
 /// What to tell the user when the tap could not be attached. `other_taskbar`: there is a taskbar, but without the XAML of
@@ -1301,11 +1311,11 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
 }
 
 pub fn run(seconds: Option<u32>) -> Result<(), String> {
-    let dll_path = tap_dll_path()?;
+    let dll_path = tap_dll_path().map_err(|reason| start_error(&reason))?;
     unsafe {
         let mutex = CreateMutexW(null(), 0, wide(SESSION_MUTEX_NAME).as_ptr());
         if mutex.is_null() {
-            return Err("Không tạo được khóa phiên PuwBar.".into());
+            return Err(start_error("cannot create the session lock"));
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(mutex);
@@ -1337,7 +1347,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
                 CloseHandle(restored_event);
             }
             CloseHandle(mutex);
-            return Err("Không tạo được sự kiện điều khiển PuwBar.".into());
+            return Err(start_error("cannot create the control events"));
         }
         ResetEvent(stop_event);
         ResetEvent(restored_event);
@@ -1372,7 +1382,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
         attach_res.map_err(|error| {
             let other_taskbar = explorer_pid().is_some() && !explorer_xaml_ready();
-            attach_error_text(read_lang().text(), error, other_taskbar)
+            attach_error_text(error_text(), error, other_taskbar)
         })?;
         EXPLORER_PID.with(|p| p.set(explorer_pid().unwrap_or(0)));
 
@@ -1405,7 +1415,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             null(),
         );
         if hwnd.is_null() {
-            return Err("Không tạo được cửa sổ điều khiển PuwBar.".into());
+            return Err(start_error("cannot create the control window"));
         }
         guard.stop_listener = Some(spawn_stop_listener(stop_event, hwnd));
 
@@ -1479,13 +1489,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_attach_is_explained_in_every_language() {
+    fn a_failed_start_is_explained_in_every_language() {
         for lang in Lang::ALL {
             let t = lang.text();
             let failed = attach_error_text(t, NOT_FOUND, false);
             assert!(failed.contains("0x80070490") && !failed.contains('{'), "{lang:?}: {failed}");
             let other = attach_error_text(t, NOT_FOUND, true);
             assert!(other.contains("StartAllBack") && other.contains("ExplorerPatcher"), "{lang:?}: {other}");
+            assert!(t.start_failed.contains("{reason}"), "{lang:?}: {}", t.start_failed);
         }
     }
 
