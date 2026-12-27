@@ -114,16 +114,9 @@ fn registered_install_dir() -> Option<PathBuf> {
     dir.join(EXE_NAME).exists().then_some(dir)
 }
 
-/// The language to open in: the saved one, else Windows' display language. A PuwBar installed without a saved
-/// language has been running in Vietnamese, so updating it stays in Vietnamese.
+/// The language to open in: the saved one, else Windows' display language.
 pub fn initial_lang() -> Lang {
-    Lang::saved().unwrap_or_else(|| {
-        if registered_install_dir().is_some() {
-            Lang::Vi
-        } else {
-            lang_from_langid(unsafe { GetUserDefaultUILanguage() })
-        }
-    })
+    Lang::saved().unwrap_or_else(|| lang_from_langid(unsafe { GetUserDefaultUILanguage() }))
 }
 
 /// English for display languages PuwBar is not translated to. The low 10 bits are the language, the rest the region.
