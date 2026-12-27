@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build and test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust version
+        run: rustc -Vv
+      - name: Test the app and the installer
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Check with clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build the app and the installer
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1
