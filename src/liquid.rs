@@ -188,24 +188,35 @@ pub struct Bridge {
 // The view and the event are process-wide kernel objects; the render thread only reads through the view.
 unsafe impl Send for Bridge {}
 
+/// Runs `create` with the security attributes for objects shared with Explorer (`OPEN_SDDL`).
+fn with_open_access<T>(create: impl FnOnce(&SECURITY_ATTRIBUTES) -> Option<T>) -> Option<T> {
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(OPEN_SDDL, SDDL_REVISION_1, &mut sd, None).ok()?;
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+        let made = create(&sa);
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        made
+    }
+}
+
+/// Memory the tap can open by `name`; zeroed when it is new, and mapped until PuwBar ends.
+pub(crate) fn shared_section(name: windows::core::PCWSTR, size: usize) -> Option<*mut core::ffi::c_void> {
+    with_open_access(|sa| unsafe {
+        let map = CreateFileMappingW(HANDLE(-1isize as _), Some(sa), PAGE_READWRITE, 0, size as u32, name).ok()?;
+        let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size).Value;
+        (!view.is_null()).then_some(view)
+    })
+}
+
 impl Bridge {
     pub fn create() -> Option<Bridge> {
-        unsafe {
-            let mut sd = PSECURITY_DESCRIPTOR::default();
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(OPEN_SDDL, SDDL_REVISION_1, &mut sd, None).ok()?;
-            let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
-            let map = CreateFileMappingW(HANDLE(-1isize as _), Some(&sa), PAGE_READWRITE, 0, size_of::<Shared>() as u32, SHARED_NAME);
-            let Ok(map) = map else {
-                let _ = LocalFree(Some(HLOCAL(sd.0)));
-                return None;
-            };
-            let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<Shared>());
-            let changed = CreateEventW(Some(&sa), false, false, CHANGED_NAME);
-            let ready = CreateEventW(Some(&sa), true, false, READY_NAME);
-            let _ = LocalFree(Some(HLOCAL(sd.0)));
-            let (changed, ready) = (changed.ok()?, ready.ok()?);
-            (!view.Value.is_null()).then_some(Bridge { view: view.Value as *const Shared, changed, ready })
-        }
+        let view = shared_section(SHARED_NAME, size_of::<Shared>())? as *const Shared;
+        with_open_access(|sa| unsafe {
+            let changed = CreateEventW(Some(sa), false, false, CHANGED_NAME).ok()?;
+            let ready = CreateEventW(Some(sa), true, false, READY_NAME).ok()?;
+            Some(Bridge { view, changed, ready })
+        })
     }
 
     /// A consistent copy of what the tap last wrote (seqlock: the tap makes `seq` odd while it writes).

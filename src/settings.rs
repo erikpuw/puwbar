@@ -7,6 +7,7 @@ use crate::{
     lang::Lang,
     tap,
     text::{self, Text},
+    widget,
 };
 use std::{
     cell::RefCell,
@@ -50,7 +51,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 5] = [422.0, 924.0, 761.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 250.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -87,6 +88,7 @@ enum Act {
     TaskbarBlur,
     PopupBlur,
     TrayLayout(u32),
+    Widget(u32),
     InteractiveGlass,
     Autostart,
     /// Opens or closes the language list.
@@ -471,6 +473,14 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 with_state(|st| st.prefs.tray_layout = next);
             }
         }
+        Act::Widget(bit) => {
+            let mut next = None;
+            with_state(|st| next = Some(st.prefs.widgets ^ bit));
+            if let Some(next) = next {
+                tap::apply_widgets(next);
+                with_state(|st| st.prefs.widgets = next);
+            }
+        }
         Act::InteractiveGlass => {
             let mut next = None;
             with_state(|st| next = Some(!st.prefs.interactive_glass));
@@ -735,6 +745,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             st.prefs.taskbar_blur,
             st.prefs.popup_blur,
             st.prefs.tray_layout,
+            st.prefs.widgets,
             st.prefs.interactive_glass,
             st.prefs.autostart,
             st.prefs.lang,
@@ -744,7 +755,7 @@ unsafe fn render(hwnd: HWND) -> bool {
             t,
         ));
     });
-    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart, lang, lang_open, scroll, vals, t)) = snap else {
+    let Some((page, hover, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, widgets, interactive_glass, autostart, lang, lang_open, scroll, vals, t)) = snap else {
         return false;
     };
     let entering = t < 1.0;
@@ -758,7 +769,7 @@ unsafe fn render(hwnd: HWND) -> bool {
         g.rt.Clear(Some(&color(0x00000000)));
         g.rt.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
         let mut p = Pen { g, k, hits: Vec::new(), hover, lang, lang_open, s: lang.text(), dy: 0.0, clip_top: f32::MIN, vals, targets: RefCell::new(HashMap::new()), fade: eased, slide: (1.0 - eased) * 8.0 };
-        draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, interactive_glass, autostart);
+        draw(&mut p, page, scroll, style, surfaces, theme, popup_theme, taskbar_tint, popup_tint, taskbar_blur, popup_blur, tray_layout, widgets, interactive_glass, autostart);
         hits = std::mem::take(&mut p.hits);
         targets = p.targets.take();
         let _ = g.rt.EndDraw(None, None);
@@ -820,8 +831,8 @@ fn version_label(s: &Text) -> String {
     format!("{} {}", s.version, env!("CARGO_PKG_VERSION"))
 }
 
-/// Segoe Fluent Icons glyphs for the five pages.
-const NAV_ICONS: [&str; 5] = ["\u{E80F}", "\u{E790}", "\u{E71D}", "\u{E713}", "\u{E946}"];
+/// Segoe Fluent Icons glyphs for the six pages.
+const NAV_ICONS: [&str; 6] = ["\u{E80F}", "\u{E790}", "\u{E71D}", "\u{E9D9}", "\u{E713}", "\u{E946}"];
 
 /// The app icon, drawn into a `s` x `s` tile.
 unsafe fn logo(p: &Pen, x: f32, y: f32, s: f32) {
@@ -844,6 +855,7 @@ unsafe fn draw(
     taskbar_blur: u32,
     popup_blur: u32,
     tray_layout: u32,
+    widgets: u32,
     interactive_glass: bool,
     autostart: bool,
 ) {
@@ -863,7 +875,8 @@ unsafe fn draw(
         0 => (p.s.overview, p.s.overview_hint),
         1 => (p.s.look, p.s.look_hint),
         2 => (p.s.surfaces, p.s.surfaces_hint),
-        3 => (p.s.system, p.s.system_hint),
+        3 => (p.s.widgets, p.s.widgets_hint),
+        4 => (p.s.system, p.s.system_hint),
         _ => (p.s.about, ""),
     };
     p.title((CX, 58.0, CW, 32.0), title);
@@ -878,7 +891,8 @@ unsafe fn draw(
         0 => page_overview(p, style, surfaces, autostart, interactive_glass),
         1 => page_look(p, style, theme, taskbar_tint, taskbar_blur, tray_layout, interactive_glass),
         2 => page_surfaces(p, surfaces, popup_theme, popup_tint, popup_blur),
-        3 => page_system(p, autostart),
+        3 => page_widgets(p, widgets),
+        4 => page_system(p, autostart),
         _ => page_about(p),
     }
     p.g.rt.SetTransform(&base);
@@ -902,6 +916,7 @@ unsafe fn draw(
         p.s.overview,
         p.s.look,
         p.s.surfaces,
+        p.s.widgets,
         p.s.system,
         p.s.about,
     ];
@@ -965,7 +980,7 @@ unsafe fn page_overview(p: &mut Pen, style: u32, surfaces: u32, autostart: bool,
     let val = text::count(p.s.surfaces_count, on_count, total);
     p.text((c1.0 + 16.0, c1.1 + 23.0, sw - 24.0, 22.0), &val, 13.5, true, TEXT, 0);
     let c2 = (sx, 190.0, sw, 50.0);
-    card(p, c2, Act::Nav(3));
+    card(p, c2, Act::Nav(4));
     p.text((c2.0 + 16.0, c2.1 + 5.0, sw - 24.0, 18.0), p.s.language, 11.0, false, MUTED, 0);
     p.text((c2.0 + 16.0, c2.1 + 23.0, sw - 24.0, 22.0), p.lang.name(), 13.5, true, TEXT, 0);
 
@@ -1189,6 +1204,19 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
         p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));
         p.text((r.0 + 16.0, r.1, r.2 - 90.0, r.3), name, 13.5, false, TEXT, 0);
         p.switch(r.0 + r.2 - 58.0, r.1 + 10.0, surfaces & bit != 0, act);
+        p.hit(r, act);
+    }
+}
+
+unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
+    for (i, ((name, desc), bit)) in p.s.widget_names.iter().zip([widget::CPU, widget::RAM]).enumerate() {
+        let r = (CX, 128.0 + i as f32 * 66.0, CW, 56.0);
+        let act = Act::Widget(bit);
+        let hov = p.hov(act);
+        p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));
+        p.text((r.0 + 16.0, r.1 + 8.0, r.2 - 90.0, 20.0), name, 13.5, false, TEXT, 0);
+        p.text((r.0 + 16.0, r.1 + 29.0, r.2 - 90.0, 18.0), desc, 11.0, false, MUTED, 0);
+        p.switch(r.0 + r.2 - 58.0, r.1 + 17.0, widgets & bit != 0, act);
         p.hit(r, act);
     }
 }

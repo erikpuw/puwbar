@@ -21,6 +21,7 @@
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
@@ -83,6 +84,9 @@ static constexpr int TRAY_SEPARATE = 0; // Separate single System Tray pill on t
 static constexpr int TRAY_MERGED   = 1; // Merged into one pill with the taskbar
 static constexpr int TRAY_SPLIT    = 2; // Split System Tray into individual pills (notify icons, language, control center, clock)
 
+static constexpr uint32_t WIDGET_CPU = 1u << 0;
+static constexpr uint32_t WIDGET_RAM = 1u << 1;
+
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
     int style = STYLE_FROSTED_GLASS;
@@ -93,6 +97,7 @@ struct GlassConfig {
     int taskbarBlur = 6;  // 0..30 px
     int popupBlur = 12;   // 0..30 px
     int trayLayout = TRAY_SEPARATE;
+    uint32_t widgets = 0; // WIDGET_*
     bool stop = false;
 
     uint64_t packed() const {
@@ -104,7 +109,8 @@ struct GlassConfig {
             | (static_cast<uint64_t>(taskbarBlur & 0x3F) << 32)
             | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
             | (static_cast<uint64_t>(trayLayout & 0x3) << 48)
-            | (static_cast<uint64_t>(popupTheme & 0x3) << 52);
+            | (static_cast<uint64_t>(popupTheme & 0x3) << 52)
+            | (static_cast<uint64_t>(widgets & 0x3) << 56);
     }
 };
 
@@ -202,6 +208,9 @@ static GlassConfig ReadGlassConfig() {
     if (*p == ':' && p[1] != '\0') {
         int parsedPopupTheme = static_cast<int>(strtol(p + 1, &p, 10));
         cfg.popupTheme = (parsedPopupTheme == THEME_LIGHT || parsedPopupTheme == THEME_DARK) ? parsedPopupTheme : THEME_SYSTEM;
+    }
+    if (*p == ':' && p[1] != '\0') {
+        cfg.widgets = static_cast<uint32_t>(strtol(p + 1, &p, 10)) & (WIDGET_CPU | WIDGET_RAM);
     }
     return cfg;
 }
@@ -699,6 +708,11 @@ static bool UsesNativeGlassPills(int style) {
 
 static bool UsesOverlayPills(int style) {
     return UsesNativeGlassPills(style) || UsesD3dOverlay(style);
+}
+
+// Whether PublishLiquidPills has anything to follow on the taskbar.
+static bool TracksTaskbar(GlassConfig const& cfg) {
+    return UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0 || cfg.widgets != 0;
 }
 
 static std::mutex g_liquidMutex;
@@ -1998,6 +2012,198 @@ static void AlignOverflowPopupToChevron() {
 }
 
 // Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
+// The widget: one extra pill of the current glass beside the taskbar's own, with the processor and memory load on it.
+// Its text sits on a canvas of PuwBar's own, like the glass; nothing of Windows moves for it.
+struct WidgetStats { // written by puwbar.exe (src/widget.rs): percent, or -1 while unknown
+    volatile LONG cpu;
+    volatile LONG ram;
+};
+static HANDLE g_widgetMap = nullptr;
+static WidgetStats* g_widgetStats = nullptr;
+static winrt::weak_ref<controls::Panel> g_widgetHost;
+static controls::Canvas g_widgetCanvas{nullptr};
+static controls::StackPanel g_widgetRow{nullptr};
+struct WidgetItem {
+    controls::StackPanel root{nullptr};
+    controls::TextBlock value{nullptr};
+    double width = 0.0;
+};
+static WidgetItem g_widgetCpu, g_widgetRam;
+static bool g_widgetShown = false;
+static int g_widgetSide = -1;
+static ULONGLONG g_widgetHideUntil = 0;
+
+static constexpr double kWidgetPad = 12.0;
+static constexpr double kWidgetItemGap = 8.0;
+// Room for a third digit is kept free at the end of every item, so the padding there is that much smaller.
+static constexpr double kWidgetEndPad = 6.0;
+static constexpr double kWidgetGap = 6.0;
+static constexpr ULONGLONG kWidgetMoveMs = 180; // away for this long while it changes sides
+
+static void ClearWidget() {
+    try {
+        if (auto host = g_widgetHost.get(); host && g_widgetCanvas) {
+            uint32_t idx = 0;
+            if (host.Children().IndexOf(g_widgetCanvas, idx)) host.Children().RemoveAt(idx);
+        }
+    } catch (...) {
+    }
+    g_widgetHost = {};
+    g_widgetCanvas = nullptr;
+    g_widgetRow = nullptr;
+    g_widgetCpu = {};
+    g_widgetRam = {};
+    g_widgetShown = false;
+    g_widgetSide = -1;
+    g_widgetHideUntil = 0;
+    if (g_widgetStats) UnmapViewOfFile(g_widgetStats);
+    if (g_widgetMap) CloseHandle(g_widgetMap);
+    g_widgetStats = nullptr;
+    g_widgetMap = nullptr;
+}
+
+static bool EnsureWidget() {
+    auto host = g_overlayRootGrid.get().try_as<controls::Panel>();
+    if (!host) return false;
+    if (g_widgetCanvas && g_widgetHost.get() == host) return true;
+    ClearWidget();
+    controls::Canvas canvas;
+    canvas.IsHitTestVisible(false);
+    controls::Grid::SetRowSpan(canvas, 64);
+    controls::Grid::SetColumnSpan(canvas, 64);
+    controls::StackPanel row;
+    row.Orientation(controls::Orientation::Horizontal);
+    row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
+    auto item = [&](wchar_t const* icon, wchar_t const* name) {
+        WidgetItem it;
+        it.root = controls::StackPanel{};
+        it.root.Orientation(controls::Orientation::Horizontal);
+        controls::TextBlock glyph;
+        glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+        glyph.FontSize(16.0); // as the tray icons
+        glyph.Text(icon);
+        glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
+        xaml::Automation::AutomationProperties::SetName(glyph, name);
+        it.value = controls::TextBlock{};
+        it.value.FontSize(12.0); // as the taskbar clock
+        it.value.Text(L"100%");
+        for (auto const& t : {glyph, it.value}) {
+            t.IsTextScaleFactorEnabled(false);
+            t.VerticalAlignment(xaml::VerticalAlignment::Center);
+            t.Measure(winrt::Windows::Foundation::Size{1000.0f, 1000.0f});
+            it.width += std::ceil(t.DesiredSize().Width);
+            it.root.Children().Append(t);
+        }
+        it.value.Width(std::ceil(it.value.DesiredSize().Width));
+        row.Children().Append(it.root);
+        return it;
+    };
+    auto cpu = item(L"\uEEA1", L"CPU");
+    auto ram = item(L"\uEEA0", L"RAM");
+    canvas.Children().Append(row);
+    // Above the glass, which is the first child, and under everything of Windows.
+    uint32_t at = 0;
+    if (g_nativePillCanvas && host.Children().IndexOf(g_nativePillCanvas, at)) ++at;
+    host.Children().InsertAt(at, canvas);
+    g_widgetHost = winrt::make_weak(host);
+    g_widgetCanvas = canvas;
+    g_widgetRow = row;
+    g_widgetCpu = cpu;
+    g_widgetRam = ram;
+    return true;
+}
+
+static double WidgetWidth(uint32_t widgets) {
+    double w = kWidgetPad + kWidgetEndPad;
+    if (widgets & WIDGET_CPU) w += g_widgetCpu.width;
+    if (widgets & WIDGET_RAM) w += g_widgetRam.width;
+    if (widgets == (WIDGET_CPU | WIDGET_RAM)) w += kWidgetItemGap;
+    return w;
+}
+
+// Where the widget goes along a horizontal bar, from the edges of the glass as it is drawn (root DIP). Centred apps: just
+// before them. Apps at the start: before the tray, or after it when it is merged with them. False when there is no room.
+static bool PlaceWidget(GlassConfig const& cfg, double winW, double width, double appsLeft, double appsRight,
+                        double trayLeft, double trayRight,
+                        std::vector<winrt::Windows::Foundation::Rect> const& extras, double& x) {
+    bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
+    bool start = IsTaskbarAlignedStart();
+    bool hasTray = trayRight > trayLeft;
+    if (start && !hasTray) return false;
+    int side = !start ? 0 : (merged ? 2 : 1);
+    ULONGLONG now = GetTickCount64();
+    if (side != g_widgetSide) {
+        if (g_widgetSide >= 0) g_widgetHideUntil = now + kWidgetMoveMs;
+        g_widgetSide = side;
+    }
+    double gap = (cfg.trayLayout == (TRAY_MERGED | TRAY_SPLIT)) ? 3.0 : kWidgetGap;
+    double lo = 2.0, hi = winW - 2.0;
+    if (side == 0) {
+        hi = appsLeft - gap;
+    } else if (side == 1) {
+        lo = appsRight + kWidgetGap;
+        hi = trayLeft - kWidgetGap;
+    } else {
+        lo = trayRight + gap;
+    }
+    // Windows' own Widgets button keeps its place.
+    for (auto const& e : extras) {
+        double from = e.X, to = e.X + e.Width;
+        if (to <= lo || from >= hi) continue;
+        if ((from + to) < (lo + hi)) {
+            lo = to + kWidgetGap;
+        } else {
+            hi = from - kWidgetGap;
+        }
+    }
+    x = side == 2 ? lo : hi - width;
+    // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
+    return now >= g_widgetHideUntil && hi - lo >= width + (g_widgetShown ? 0.0 : 8.0);
+}
+
+static winrt::hstring WidgetText(LONG percent) {
+    if (percent < 0) return L"\u2013";
+    return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
+}
+
+// Shows the numbers on the widget's pill, or hides them when `pill` is null.
+static void SyncWidgetText(GlassConfig const& cfg, LiquidPillRect const* pill, double scale) {
+    g_widgetShown = pill != nullptr;
+    if (!g_widgetCanvas) return;
+    auto want = pill ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+    if (g_widgetCanvas.Visibility() != want) g_widgetCanvas.Visibility(want);
+    if (!pill) return;
+    if (!g_widgetStats) {
+        g_widgetMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\PuwBar.Stats");
+        if (g_widgetMap) {
+            g_widgetStats = static_cast<WidgetStats*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, sizeof(WidgetStats)));
+            if (!g_widgetStats) {
+                CloseHandle(g_widgetMap);
+                g_widgetMap = nullptr;
+            }
+        }
+    }
+    auto sync = [](WidgetItem const& it, bool on, LONG percent) {
+        auto vis = on ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+        if (it.root.Visibility() != vis) it.root.Visibility(vis);
+        auto text = WidgetText(percent);
+        if (on && it.value.Text() != text) it.value.Text(text);
+    };
+    sync(g_widgetCpu, (cfg.widgets & WIDGET_CPU) != 0, g_widgetStats ? g_widgetStats->cpu : -1);
+    sync(g_widgetRam, (cfg.widgets & WIDGET_RAM) != 0, g_widgetStats ? g_widgetStats->ram : -1);
+    double ramLeft = (cfg.widgets & WIDGET_CPU) ? kWidgetItemGap : 0.0;
+    if (g_widgetRam.root.Margin().Left != ramLeft) g_widgetRam.root.Margin(xaml::Thickness{ramLeft, 0.0, 0.0, 0.0});
+    // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
+    bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
+    auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+    if (g_widgetCanvas.RequestedTheme() != theme) g_widgetCanvas.RequestedTheme(theme);
+    auto base = LiveBoundsToRoot(g_widgetHost.get(), winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f});
+    double left = pill->x / scale - base.X, top = pill->y / scale - base.Y, height = pill->h / scale;
+    if (std::abs(controls::Canvas::GetLeft(g_widgetRow) - left) > 0.01) controls::Canvas::SetLeft(g_widgetRow, left);
+    if (std::abs(controls::Canvas::GetTop(g_widgetRow) - top) > 0.01) controls::Canvas::SetTop(g_widgetRow, top);
+    if (g_widgetRow.Height() != height) g_widgetRow.Height(height);
+}
+
 static void PublishLiquidPills() {
     ReleaseHeldBackgrounds();
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
@@ -2024,7 +2230,9 @@ static void PublishLiquidPills() {
             g_liquidPublishedParams = false;
         }
     }
-    if (cfg.stop || !UsesOverlayPills(cfg.style)) {
+    bool overlay = UsesOverlayPills(cfg.style);
+    if (g_widgetCanvas && (cfg.stop || !cfg.widgets)) ClearWidget();
+    if (cfg.stop || !overlay) {
         ClearNativePillOverlay();
         bool needClear = false;
         {
@@ -2038,7 +2246,7 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        return;
+        if (cfg.stop || !cfg.widgets) return;
     }
     auto rootGrid = g_overlayRootGrid.get();
     auto trayGrid = g_overlayTrayGrid.get();
@@ -2093,10 +2301,14 @@ static void PublishLiquidPills() {
     xaml::UIElement firstAppEl{nullptr};
     xaml::UIElement lastAppEl{nullptr};
     SlideExtents slide{};
+    double liveAppsLeft = 0.0, liveAppsRight = 0.0; // the apps' glass as it is drawn now, for the widget
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
         bool d3d = UsesD3dOverlay(cfg.style);
-        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &firstAppEl, &lastAppEl, d3d, &slide)) {
+        if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &firstAppEl, &lastAppEl,
+                              d3d || cfg.widgets != 0, &slide)) {
+            liveAppsLeft = static_cast<double>(appsRect.X) - 2.0;
+            liveAppsRight = static_cast<double>(appsRect.X + appsRect.Width) + 2.0;
             if (!d3d && slide.valid) {
                 // Native pills sit at the final position; their composition binding draws the slide (BindPillEdges).
                 SetAppsSpan(appsRect, vertical, slide.finalMin, slide.finalMax);
@@ -2300,6 +2512,24 @@ static void PublishLiquidPills() {
         }
     }
 
+    if (cfg.widgets) {
+        try {
+            double trayLeft = trayX0 + sideIn, trayRight = trayX1 - sideIn, x = 0.0;
+            for (size_t i = 0; i < splitTrayPills.size(); ++i) {
+                double from = splitTrayPills[i].x / scale, to = from + splitTrayPills[i].w / scale;
+                trayLeft = i ? (std::min)(trayLeft, from) : from;
+                trayRight = i ? (std::max)(trayRight, to) : to;
+            }
+            // Last in the list, so the other pills keep their numbers whether it shows or not.
+            bool show = !vertical && hasAppsPill && rects.size() < kLiquidMaxPills && EnsureWidget()
+                && PlaceWidget(cfg, winW, WidgetWidth(cfg.widgets), liveAppsLeft, liveAppsRight, trayLeft, trayRight, extraRects, x);
+            if (show) rects.push_back(makeRawDipPill(x, topIn, x + WidgetWidth(cfg.widgets), (std::max)(topIn + 8.0, winH - botIn)));
+            SyncWidgetText(cfg, show ? &rects.back() : nullptr, scale);
+        } catch (...) {
+        }
+        if (!overlay) return;
+    }
+
     {
         std::lock_guard<std::mutex> lock(g_liquidMutex);
         if (g_liquidPublishedParams && rects == g_liquidLast) return;
@@ -2420,6 +2650,7 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
     }
     if (!shutdownEngine) return;
     ClearNativePillOverlay();
+    ClearWidget();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
         g_liquidRenderFrames = 0;
@@ -3477,7 +3708,7 @@ private:
                     m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                 } catch (...) {}
             }
-            if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
+            if (TracksTaskbar(cfg)) {
                 TrackLiquidPill(obj);
             }
             UpdateMergedDockLayout();
@@ -3552,7 +3783,7 @@ private:
                     m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                 } catch (...) {}
             }
-            if (UsesOverlayPills(cfg.style) || (cfg.trayLayout & TRAY_MERGED) != 0) {
+            if (TracksTaskbar(cfg)) {
                 TrackLiquidPill(obj);
             }
             RoundSplitTrayHoverCorners(obj, cfg);
@@ -4218,6 +4449,8 @@ private:
         bool eligible = m_hasLastCfg && !forced && !cfg.stop && cfg.style != STYLE_WIN11
             && cfg.style == m_lastCfg.style && cfg.surfaces == m_lastCfg.surfaces
             && cfg.trayLayout == m_lastCfg.trayLayout
+            // The other styles only start or stop following the taskbar on a full reload.
+            && (cfg.widgets == m_lastCfg.widgets || UsesOverlayPills(cfg.style))
             && m_lastCfg.style != STYLE_WIN11;
         m_lastCfg = cfg;
         m_hasLastCfg = true;
@@ -4301,7 +4534,7 @@ private:
         updateRootLayout();
         g_liquidBatching = false;
         auto reloadEndCfg = ReadGlassConfig();
-        if (!UsesOverlayPills(reloadEndCfg.style) && (reloadEndCfg.trayLayout & TRAY_MERGED) == 0) {
+        if (!TracksTaskbar(reloadEndCfg)) {
             ClearLiquidPills(true);
         } else {
             {
