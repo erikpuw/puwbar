@@ -1827,6 +1827,30 @@ static bool ApplyShiftIfChanged(xaml::UIElement const& el, bool vertical, double
     return false;
 }
 
+// Tells the main taskbar from another monitor's by its tray: only the main one has the notification icons, the others get
+// a clock of their own. 1 main, 0 another monitor's, -1 while the tray is not laid out.
+static int TaskbarKindByTray(xaml::DependencyObject const& node, int depth = 0) {
+    if (!node || depth > 24) return -1;
+    auto fe = node.try_as<xaml::FrameworkElement>();
+    bool grid = fe && fe.Name() == L"SystemTrayFrameGrid";
+    bool icons = false;
+    int n = media::VisualTreeHelper::GetChildrenCount(node);
+    for (int i = 0; i < n; ++i) {
+        auto child = media::VisualTreeHelper::GetChild(node, i);
+        if (!grid) {
+            int kind = TaskbarKindByTray(child, depth + 1);
+            if (kind >= 0) return kind;
+            continue;
+        }
+        auto part = child.try_as<xaml::FrameworkElement>();
+        if (!part || part.Visibility() != xaml::Visibility::Visible || part.ActualWidth() <= 1.0 || part.ActualHeight() <= 1.0) continue;
+        auto name = part.Name();
+        if (name == L"SecondaryClockStack") return 0;
+        icons = icons || name == L"ControlCenterButton" || name == L"NotifyIconStack";
+    }
+    return icons ? 1 : -1;
+}
+
 static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
     if (!fe) return false;
     try {
@@ -1840,10 +1864,26 @@ static bool IsMainTaskbarElement(xaml::FrameworkElement const& fe) {
         double winW = static_cast<double>(rc.right - rc.left) / scale;
         double winH = static_cast<double>(rc.bottom - rc.top) / scale;
         auto size = root.Size();
-        return std::abs(size.Width - winW) <= 4.0 && std::abs(size.Height - winH) <= 4.0;
+        if (std::abs(size.Width - winW) > 4.0 || std::abs(size.Height - winH) > 4.0) return false;
+        if (!FindWindowW(L"Shell_SecondaryTrayWnd", nullptr)) return true;
+        // Equal monitors have taskbars of the same size.
+        int kind = TaskbarKindByTray(root.Content());
+        if (kind >= 0) return kind == 1;
+        // Not laid out yet, as on a monitor just plugged in: it is another one if the main taskbar is already known.
+        auto apps = g_overlayRootGrid.get();
+        auto tray = g_overlayTrayGrid.get();
+        return !apps || !tray || apps.XamlRoot() == root || tray.XamlRoot() == root;
     } catch (...) {
     }
     return true;
+}
+
+// PuwBar's glass and dock layout only go on the main taskbar. Those of the other monitors keep Windows' own background and
+// places: without glass under them their icons would lie bare on the wallpaper.
+static bool OnOtherTaskbar(xaml::DependencyObject const& obj) {
+    if (!FindWindowW(L"Shell_SecondaryTrayWnd", nullptr)) return false;
+    auto fe = obj.try_as<xaml::FrameworkElement>();
+    return fe && !IsMainTaskbarElement(fe);
 }
 
 // Windows' wait and slide time for the apps' current slide, from the first app (else the last) that is moving.
@@ -2864,17 +2904,6 @@ static TaskbarEdge GetTaskbarEdge() {
     return (h > w) ? TaskbarEdge::Left : TaskbarEdge::Bottom;
 }
 
-// Windows makes the Start button (LaunchListButton) wider than the other buttons when a horizontal taskbar is
-// start-aligned: trim the left overhang so both pill ends match. A vertical taskbar needs no margin: the button is
-// only 1px taller there, and a negative margin makes it taller still (measured 55px instead of 45px).
-static xaml::Thickness LaunchButtonMargin() {
-    TaskbarEdge edge = GetTaskbarEdge();
-    if (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right) {
-        return xaml::Thickness{0.0, 0.0, 0.0, 0.0};
-    }
-    return xaml::Thickness{IsTaskbarAlignedStart() ? -7.0 : 0.0, 0.0, 0.0, 0.0};
-}
-
 // Places `el` with a render shift along one axis. Deliberately not animated: in a merged dock the pill resizes at once,
 // so a tray that glides while the pill jumps lags behind it and its chevron and icons ride over the last app icons.
 static void SetRenderShift(xaml::UIElement const& el, bool vertical, double shift, bool publish = true) {
@@ -3813,8 +3842,8 @@ private:
         if (ReadGlassConfig().stop) return;
         // 1. TaskbarFrame: track reference for MergeTray shift; keep native Explorer layout untouched.
         if (type == L"Taskbar.TaskbarFrame") {
-            g_overlayTaskFrame = winrt::make_weak(obj);
-            {
+            if (!OnOtherTaskbar(obj)) {
+                g_overlayTaskFrame = winrt::make_weak(obj);
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_taskbarFrame = winrt::make_weak(obj);
             }
@@ -3828,6 +3857,7 @@ private:
         }
 
         if (type == L"SystemTray.SystemTrayFrame") {
+            if (OnOtherTaskbar(obj)) return;
             g_overlayTrayFrame = winrt::make_weak(obj);
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -3840,6 +3870,10 @@ private:
         // 2. RootGrid inside TaskbarFrame: measure real button bounds for D3D11 overlay (or strip reflection).
         if (name == L"RootGrid" && parentType == L"Taskbar.TaskbarFrame") {
             GlassConfig cfg = ReadGlassConfig();
+            if (OnOtherTaskbar(obj)) {
+                if (cfg.style == STYLE_ICON_REFLECT) AttachStripReflection(obj);
+                return;
+            }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 if (IsMainTaskbarElement(fe)) {
                     g_overlayRootGrid = winrt::make_weak(fe);
@@ -3856,7 +3890,6 @@ private:
                         UpdateMergedDockLayout();
                     });
                     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-                    m_rootGrid = winrt::make_weak(fe);
                     m_sizeCallbacks.push_back({winrt::make_weak(fe), tok});
                 } catch (...) {}
             }
@@ -3875,6 +3908,7 @@ private:
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
+            if (UsesOverlayPills(ReadGlassConfig().style) && OnOtherTaskbar(obj)) return;
             if (name == L"BackgroundFill") {
                 if (auto sh = obj.try_as<shapes::Shape>()) {
                     g_nativeBackgroundFill = winrt::make_weak(sh);
@@ -3920,6 +3954,10 @@ private:
         // 4. SystemTrayFrameGrid: measure tray bounds for D3D11 overlay (or strip reflection).
         if (name == L"SystemTrayFrameGrid") {
             GlassConfig cfg = ReadGlassConfig();
+            if (OnOtherTaskbar(obj)) {
+                if (cfg.style == STYLE_ICON_REFLECT) AttachStripReflection(obj, true);
+                return;
+            }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
                 if (IsMainTaskbarElement(fe)) {
                     g_overlayTrayGrid = winrt::make_weak(fe);
@@ -4175,26 +4213,6 @@ private:
         }
     }
 
-    // The split tray styles the sub-groups it finds under SystemTrayFrameGrid when the grid is styled. Right after sign-in
-    // the grid can be styled before those groups exist or have a size, so no pills get wrapped until a manual reapply.
-    // True once the three groups that get a pill are all present and laid out.
-    static bool TrayGroupsReady(xaml::DependencyObject const& grid) {
-        bool stack = false, control = false, notification = false;
-        try {
-            int n = media::VisualTreeHelper::GetChildrenCount(grid);
-            for (int i = 0; i < n; ++i) {
-                auto fe = media::VisualTreeHelper::GetChild(grid, i).try_as<xaml::FrameworkElement>();
-                if (!fe || fe.ActualWidth() <= 1.0 || fe.ActualHeight() <= 1.0) continue;
-                auto nm = fe.Name();
-                stack = stack || nm == L"NotifyIconStack";
-                control = control || nm == L"ControlCenterButton";
-                notification = notification || nm == L"NotificationCenterButton";
-            }
-        } catch (...) {
-        }
-        return stack && control && notification;
-    }
-
     template <typename Fn>
     static void RunOnObjectThread(xaml::DependencyObject const& obj, Fn&& fn) {
         try {
@@ -4321,14 +4339,12 @@ private:
     }
 
     void RestoreAllOnUiThread(bool forExit = true) {
-        m_restoring.store(true);
         g_heldBackgrounds.clear();
         g_firstStyling = forExit; // PuwBar started again in this Explorer styles from the stock look once more
         std::vector<SavedPropCallback> callbacks;
         std::vector<SavedSizeCallback> sizeCallbacks;
         std::vector<SavedSizeCallback> layoutCallbacks;
         std::vector<SavedChildVisual> childVisuals;
-        std::vector<winrt::weak_ref<xaml::UIElement>> implicits;
         std::vector<SavedAcrylic> acrylics;
         std::vector<SavedProp> items;
         std::vector<SavedTranslation> translations;
@@ -4343,7 +4359,6 @@ private:
             trayGridToClear = m_trayGrid.get();
             // Clear merged-dock weak refs immediately so any late SizeChanged event becomes a no-op.
             m_taskbarFrame = {};
-            m_rootGrid = {};
             m_trayFrame = {};
             m_trayGrid = {};
             acrylics.swap(m_savedAcrylics);
@@ -4353,7 +4368,6 @@ private:
             sizeCallbacks.swap(m_sizeCallbacks);
             layoutCallbacks.swap(m_layoutCallbacks);
             childVisuals.swap(m_childVisualTargets);
-            implicits.swap(m_implicitTargets);
             items.swap(m_saved);
         }
         // Outside the lock: removing elements calls back into OnVisualTreeChange, which takes it on other threads too.
@@ -4473,19 +4487,6 @@ private:
                     auto token = cb.token;
                     RunOnObjectThread(obj, [obj, prop, token]() {
                         obj.UnregisterPropertyChangedCallback(prop, token);
-                    });
-                }
-            } catch (...) {
-            }
-        }
-        for (auto& imp : implicits) {
-            try {
-                if (auto el = imp.get()) {
-                    RunOnObjectThread(el, [el]() {
-                        try { el.Translation(num::float3{0.0f, 0.0f, 0.0f}); } catch (...) {}
-                        if (auto visual = xaml::Hosting::ElementCompositionPreview::GetElementVisual(el)) {
-                            visual.ImplicitAnimations(nullptr);
-                        }
                     });
                 }
             } catch (...) {
@@ -4639,7 +4640,6 @@ private:
         g_liquidBatching = true;
 
         RestoreAllOnUiThread(false);
-        m_restoring.store(false);
         std::vector<TrackedElement> alive;
         {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -5161,7 +5161,6 @@ private:
     std::vector<SavedSizeCallback> m_sizeCallbacks;
     std::vector<SavedSizeCallback> m_layoutCallbacks;
     std::vector<SavedAcrylic> m_savedAcrylics;
-    std::vector<winrt::weak_ref<xaml::UIElement>> m_implicitTargets;
     struct SavedChildVisual {
         winrt::weak_ref<xaml::UIElement> target;
         comp::Visual visual{nullptr};
@@ -5183,13 +5182,9 @@ private:
     };
     std::vector<GlassUnderlay> m_underlays;
     winrt::weak_ref<xaml::DependencyObject> m_taskbarFrame;
-    winrt::weak_ref<xaml::FrameworkElement> m_rootGrid;
     winrt::weak_ref<xaml::DependencyObject> m_trayFrame;
     winrt::weak_ref<xaml::FrameworkElement> m_trayGrid;
     std::atomic<bool> m_stopWatcher{false};
-    std::atomic<bool> m_restoring{false};
-    bool m_splitNeedsRebuild = false;  // split tray was styled before its groups were ready
-    int m_splitRetries = 0;
     GlassConfig m_lastCfg;
     bool m_hasLastCfg = false;
     std::atomic<bool> m_orientationSwitched{false};

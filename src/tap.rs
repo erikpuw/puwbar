@@ -749,9 +749,13 @@ fn spawn_stop_listener(stop_event: HANDLE, hwnd: HWND) -> std::thread::JoinHandl
 }
 
 /// At sign-in the tray groups can finish loading after the tap styled the split tray, which then stays unwrapped until a
-/// manual reapply. One reload a few seconds after start does what that reapply does.
-fn spawn_split_tray_settle_reload(reload_event: HANDLE) {
-    if unsafe { read_tray_layout() } & 2 == 0 {
+/// manual reapply. With several equal monitors the tap also needs the loaded tray to tell the main taskbar. One reload a
+/// few seconds after attaching does what that reapply does.
+fn spawn_settle_reload(reload_event: HANDLE) {
+    let (split, several) = unsafe {
+        (read_tray_layout() & 2 != 0, !FindWindowW(wide("Shell_SecondaryTrayWnd").as_ptr(), null()).is_null())
+    };
+    if !split && !several {
         return;
     }
     let raw = reload_event as usize;
@@ -1216,6 +1220,7 @@ unsafe fn follow_explorer(hwnd: HWND) {
     let ready = READY_HANDLE.with(|r| r.get()) as HANDLE;
     if attach_tap_with_retry(&dll, ready, Duration::from_secs(10)).is_ok() {
         EXPLORER_PID.with(|p| p.set(pid));
+        spawn_settle_reload(RELOAD_HANDLE.with(|r| r.get()) as HANDLE);
     }
 }
 
@@ -1350,7 +1355,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         EXPLORER_PID.with(|p| p.set(explorer_pid().unwrap_or(0)));
 
         refresh_autostart();
-        spawn_split_tray_settle_reload(reload_event);
+        spawn_settle_reload(reload_event);
         guard.hosts_watcher = Some(spawn_auxiliary_hosts_watcher(dll_path.clone(), stop_event));
 
         let class = wide("PuwBar.Host");
