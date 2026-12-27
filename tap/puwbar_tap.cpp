@@ -86,6 +86,9 @@ static constexpr int TRAY_SPLIT    = 2; // Split System Tray into individual pil
 
 static constexpr uint32_t WIDGET_CPU = 1u << 0;
 static constexpr uint32_t WIDGET_RAM = 1u << 1;
+static constexpr uint32_t WIDGET_NET = 1u << 2;
+static constexpr uint32_t WIDGET_GPU = 1u << 3;
+static constexpr uint32_t WIDGET_ALL = WIDGET_CPU | WIDGET_RAM | WIDGET_NET | WIDGET_GPU;
 
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
@@ -110,7 +113,7 @@ struct GlassConfig {
             | (static_cast<uint64_t>(popupBlur & 0x3F) << 40)
             | (static_cast<uint64_t>(trayLayout & 0x3) << 48)
             | (static_cast<uint64_t>(popupTheme & 0x3) << 52)
-            | (static_cast<uint64_t>(widgets & 0x3) << 56);
+            | (static_cast<uint64_t>(widgets & WIDGET_ALL) << 56);
     }
 };
 
@@ -210,7 +213,7 @@ static GlassConfig ReadGlassConfig() {
         cfg.popupTheme = (parsedPopupTheme == THEME_LIGHT || parsedPopupTheme == THEME_DARK) ? parsedPopupTheme : THEME_SYSTEM;
     }
     if (*p == ':' && p[1] != '\0') {
-        cfg.widgets = static_cast<uint32_t>(strtol(p + 1, &p, 10)) & (WIDGET_CPU | WIDGET_RAM);
+        cfg.widgets = static_cast<uint32_t>(strtol(p + 1, &p, 10)) & WIDGET_ALL;
     }
     return cfg;
 }
@@ -741,7 +744,7 @@ struct NativePill {
     controls::Canvas root;  // placed and slid as one (BindPillEdges)
     controls::Image shadow; // hollow, so see-through glass stays clean (PaintPillShadow)
     controls::Border glass;
-    bool inTray = false;
+    controls::Canvas layer{nullptr}; // the one it is on: g_nativePillCanvas, g_nativeTrayLayer or g_widgetCanvas
     int shadowRadius = -1; // what the shadow picture was painted for
     int shadowLarge = -1;
     double shadowScale = 0.0;
@@ -752,6 +755,11 @@ static std::vector<NativePill> g_nativePills;
 // so they stay on the tray through every slide.
 static controls::Canvas g_nativeTrayLayer{nullptr};
 static media::TranslateTransform g_nativeTrayFollow{nullptr};
+// Holds the widgets' numbers and, but for Liquid Glass, their glass. It is anchored as a whole, so all of it moves on the
+// very frame the taskbar does: to the Start button while the apps are centred (AnchorWidgets), else to the tray frame.
+static controls::Canvas g_widgetCanvas{nullptr};
+static media::TranslateTransform g_widgetFollow{nullptr};
+static bool g_widgetOnTray = false;
 static int g_nativePillStyle = -1;
 static bool g_nativePillDark = false;
 static winrt::weak_ref<xaml::UIElement> g_nativeAnchoredStart;
@@ -853,6 +861,12 @@ static void ClearNativePillOverlay() {
                 if (host.Children().IndexOf(g_nativePillCanvas, idx)) {
                     host.Children().RemoveAt(idx);
                 }
+            }
+        }
+        for (auto const& pill : g_nativePills) {
+            uint32_t idx = 0;
+            if (pill.layer && pill.layer == g_widgetCanvas && pill.layer.Children().IndexOf(pill.root, idx)) {
+                pill.layer.Children().RemoveAt(idx);
             }
         }
     } catch (...) {
@@ -1016,7 +1030,8 @@ static void SyncNativePillOverlay(
     size_t trayBegin = 0,
     size_t trayEnd = 0,
     double trayShift = 0.0,
-    bool trayShiftSliding = false) {
+    bool trayShiftSliding = false,
+    std::vector<double> const& widgetLefts = {}) { // of the last pills in rects, on g_widgetCanvas
     auto host = EnsureNativePillHost(winW, winH);
     if (!host || !g_nativePillCanvas || !g_nativeTrayLayer) return;
     try {
@@ -1037,7 +1052,6 @@ static void SyncNativePillOverlay(
             // The shadow comes after the glass: the blur reads what is drawn before it and would smear the shadow inside.
             pill.root.Children().Append(pill.glass);
             pill.root.Children().Append(pill.shadow);
-            g_nativePillCanvas.Children().Append(pill.root);
             StyleNativePillBorder(pill.glass, cfg.style, dark);
             g_nativePills.push_back(pill);
         }
@@ -1057,12 +1071,17 @@ static void SyncNativePillOverlay(
             auto& pill = g_nativePills[i];
             auto const& b = pill.root;
             bool inTray = i >= trayBegin && i < trayEnd && i < rects.size();
-            if (inTray != pill.inTray) {
+            bool isWidget = i < rects.size() && i + widgetLefts.size() >= rects.size();
+            auto layer = isWidget ? g_widgetCanvas : (inTray ? g_nativeTrayLayer : g_nativePillCanvas);
+            if (layer != pill.layer) {
                 uint32_t idx = 0;
-                auto from = inTray ? g_nativePillCanvas.Children() : g_nativeTrayLayer.Children();
-                if (from.IndexOf(b, idx)) from.RemoveAt(idx);
-                (inTray ? g_nativeTrayLayer.Children() : g_nativePillCanvas.Children()).Append(b);
-                pill.inTray = inTray;
+                if (pill.layer && pill.layer.Children().IndexOf(b, idx)) pill.layer.Children().RemoveAt(idx);
+                if (isWidget) {
+                    layer.Children().InsertAt(0, b); // under the numbers
+                } else {
+                    layer.Children().Append(b);
+                }
+                pill.layer = layer;
             }
             if (i < rects.size()) {
                 auto const& r = rects[i];
@@ -1071,7 +1090,8 @@ static void SyncNativePillOverlay(
                 double followX = (inTray && !vertical) ? trayShift : 0.0;
                 double followY = (inTray && vertical) ? trayShift : 0.0;
                 b.Visibility(xaml::Visibility::Visible);
-                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X - followX);
+                controls::Canvas::SetLeft(b, isWidget ? widgetLefts[i + widgetLefts.size() - rects.size()]
+                                                      : r.x / scale - baseRect.X - followX);
                 controls::Canvas::SetTop(b, r.y / scale - baseRect.Y - followY);
                 pill.glass.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
                 pill.glass.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
@@ -1219,11 +1239,20 @@ static xaml::UIElement TrayDockFrame() {
     return nullptr;
 }
 
-// Repeats a shift set on the tray frame on the native tray pills' layer.
+// The layers that repeat the tray frame's shift.
+static std::vector<media::TranslateTransform> TrayFollowers() {
+    std::vector<media::TranslateTransform> all;
+    if (g_nativeTrayFollow) all.push_back(g_nativeTrayFollow);
+    if (g_widgetFollow && g_widgetOnTray) all.push_back(g_widgetFollow);
+    return all;
+}
+
 static void MirrorTrayFollow(xaml::UIElement const& el, double x, double y) {
-    if (!g_nativeTrayFollow || !el || el != TrayDockFrame()) return;
-    g_nativeTrayFollow.X(x);
-    g_nativeTrayFollow.Y(y);
+    if (!el || el != TrayDockFrame()) return;
+    for (auto const& follow : TrayFollowers()) {
+        follow.X(x);
+        follow.Y(y);
+    }
 }
 
 static void ZeroRenderShift(xaml::DependencyObject const& obj, bool clearProperty = false) {
@@ -1342,6 +1371,18 @@ static xaml::UIElement MergedDockFrameOf(xaml::UIElement const& el) {
     return nullptr;
 }
 
+// The render shift a merged-dock frame is drawn with now.
+static winrt::Windows::Foundation::Point LiveShift(xaml::UIElement const& frame) {
+    auto tt = frame.RenderTransform().try_as<media::TranslateTransform>();
+    if (!tt) return {0.0f, 0.0f};
+    double sx = tt.X(), sy = tt.Y();
+    // A slide begun this frame has not ticked yet, so the transform still reads its end value: use its start.
+    if (auto sl = FindShiftSlide(frame); sl && sl->sb && sl->sb.GetCurrentTime().count() == 0) {
+        (sl->vertical ? sy : sx) = sl->from;
+    }
+    return {static_cast<float>(sx), static_cast<float>(sy)};
+}
+
 // Bounds of `local` (in el's space) on the taskbar root. TransformToVisual keeps a merged-dock frame's old
 // RenderTransform for several frames after SyncMergedDockShift moves it, so the glass trailed the icons;
 // the frames' live translate is added here instead.
@@ -1354,15 +1395,9 @@ static winrt::Windows::Foundation::Rect LiveBoundsToRoot(xaml::UIElement const& 
         auto off = frame.ActualOffset();
         r.X += off.x;
         r.Y += off.y;
-        if (auto tt = frame.RenderTransform().try_as<media::TranslateTransform>()) {
-            double sx = tt.X(), sy = tt.Y();
-            // A slide begun this frame has not ticked yet, so the transform still reads its end value: use its start.
-            if (auto sl = FindShiftSlide(frame); sl && sl->sb && sl->sb.GetCurrentTime().count() == 0) {
-                (sl->vertical ? sy : sx) = sl->from;
-            }
-            r.X += static_cast<float>(sx);
-            r.Y += static_cast<float>(sy);
-        }
+        auto shift = LiveShift(frame);
+        r.X += shift.X;
+        r.Y += shift.Y;
         cur = media::VisualTreeHelper::GetParent(frame).try_as<xaml::UIElement>();
         if (!cur) return r;
     }
@@ -1734,9 +1769,9 @@ static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double wa
     anim::Storyboard::SetTarget(a, tt);
     anim::Storyboard::SetTargetProperty(a, axis);
     sb.Children().Append(a);
-    if (g_nativeTrayFollow && el == TrayDockFrame()) {
-        // The tray pills' layer slides in the same storyboard, so it moves with the tray frame on every frame.
-        MirrorTrayFollow(el, vertical ? 0.0 : want, vertical ? want : 0.0);
+    // The layers that go with the tray slide in the same storyboard, so they move with the tray frame on every frame.
+    MirrorTrayFollow(el, vertical ? 0.0 : want, vertical ? want : 0.0);
+    for (auto const& follow : el == TrayDockFrame() ? TrayFollowers() : std::vector<media::TranslateTransform>{}) {
         anim::DoubleAnimationUsingKeyFrames f;
         for (auto const& k : a.KeyFrames()) {
             if (auto d = k.try_as<anim::DiscreteDoubleKeyFrame>()) {
@@ -1756,7 +1791,7 @@ static void SlideRenderShift(xaml::UIElement const& el, bool vertical, double wa
             }
         }
         f.FillBehavior(anim::FillBehavior::Stop);
-        anim::Storyboard::SetTarget(f, g_nativeTrayFollow);
+        anim::Storyboard::SetTarget(f, follow);
         anim::Storyboard::SetTargetProperty(f, axis);
         sb.Children().Append(f);
     }
@@ -2011,36 +2046,70 @@ static void AlignOverflowPopupToChevron() {
     }
 }
 
-// Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
-// The widget: one extra pill of the current glass beside the taskbar's own, with the processor and memory load on it.
-// Its text sits on a canvas of PuwBar's own, like the glass; nothing of Windows moves for it.
-struct WidgetStats { // written by puwbar.exe (src/widget.rs): percent, or -1 while unknown
-    volatile LONG cpu;
+// The widgets: extra pills of the current glass beside the taskbar's own. Processor and memory share one; every other
+// widget has its own. Their text sits on a canvas of PuwBar's own, like the glass; nothing of Windows moves for them.
+struct WidgetStats { // written by puwbar.exe (src/widget.rs); -1 while unknown
+    volatile LONG cpu; // percent
     volatile LONG ram;
+    volatile LONG gpu;
+    volatile LONG down; // bytes per second
+    volatile LONG up;
 };
 static HANDLE g_widgetMap = nullptr;
 static WidgetStats* g_widgetStats = nullptr;
-static winrt::weak_ref<controls::Panel> g_widgetHost;
-static controls::Canvas g_widgetCanvas{nullptr};
-static controls::StackPanel g_widgetRow{nullptr};
 struct WidgetItem {
+    uint32_t bit = 0;
+    volatile LONG WidgetStats::* stat = nullptr;
+    winrt::hstring (*format)(LONG) = nullptr;
     controls::StackPanel root{nullptr};
     controls::TextBlock value{nullptr};
     double width = 0.0;
 };
-static WidgetItem g_widgetCpu, g_widgetRam;
-static bool g_widgetShown = false;
+struct WidgetPill {
+    controls::StackPanel row{nullptr};
+    std::vector<WidgetItem> items;
+    double left = 0.0; // on g_widgetCanvas, DIP
+    bool shown = false;
+};
+static winrt::weak_ref<controls::Panel> g_widgetHost;
+static winrt::weak_ref<xaml::UIElement> g_widgetStart; // the anchor of centred apps
+static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{nullptr};
+static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
 
 static constexpr double kWidgetPad = 12.0;
 static constexpr double kWidgetItemGap = 8.0;
-// Room for a third digit is kept free at the end of every item, so the padding there is that much smaller.
+// Room for the longest value is kept free at the end of every item, so the padding there is that much smaller.
 static constexpr double kWidgetEndPad = 6.0;
 static constexpr double kWidgetGap = 6.0;
-static constexpr ULONGLONG kWidgetMoveMs = 180; // away for this long while it changes sides
+static constexpr ULONGLONG kWidgetMoveMs = 180; // away for this long, or until a running dock slide ends, while they change sides
 
-static void ClearWidget() {
+static winrt::hstring PercentText(LONG percent) {
+    if (percent < 0) return L"\u2013";
+    return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
+}
+
+static winrt::hstring RateText(LONG bytes) {
+    if (bytes < 0) return L"\u2013";
+    wchar_t const* unit = L" KB";
+    double v = bytes / 1024.0;
+    if (v >= 999.5) {
+        v /= 1024.0;
+        unit = L" MB";
+    }
+    if (v >= 999.5) {
+        v /= 1024.0;
+        unit = L" GB";
+    }
+    if (unit[1] == L'K' || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + unit);
+    wchar_t point[4] = L".";
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, point, ARRAYSIZE(point));
+    long tenths = std::lround(v * 10.0);
+    return winrt::hstring(std::to_wstring(tenths / 10) + point + std::to_wstring(tenths % 10) + unit);
+}
+
+static void ClearWidgets() {
     try {
         if (auto host = g_widgetHost.get(); host && g_widgetCanvas) {
             uint32_t idx = 0;
@@ -2050,10 +2119,11 @@ static void ClearWidget() {
     }
     g_widgetHost = {};
     g_widgetCanvas = nullptr;
-    g_widgetRow = nullptr;
-    g_widgetCpu = {};
-    g_widgetRam = {};
-    g_widgetShown = false;
+    g_widgetFollow = nullptr;
+    g_widgetOnTray = false;
+    g_widgetStart = {};
+    g_widgetBase = nullptr;
+    g_widgetPills.clear();
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
     if (g_widgetStats) UnmapViewOfFile(g_widgetStats);
@@ -2062,87 +2132,104 @@ static void ClearWidget() {
     g_widgetMap = nullptr;
 }
 
-static bool EnsureWidget() {
+static WidgetItem MakeWidgetItem(uint32_t bit, volatile LONG WidgetStats::* stat, winrt::hstring (*format)(LONG),
+                                 wchar_t const* icon, double iconSize, wchar_t const* name, wchar_t const* longest) {
+    WidgetItem it;
+    it.bit = bit;
+    it.stat = stat;
+    it.format = format;
+    it.root = controls::StackPanel{};
+    it.root.Orientation(controls::Orientation::Horizontal);
+    controls::TextBlock glyph;
+    glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+    glyph.FontSize(iconSize);
+    glyph.Text(icon);
+    glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
+    xaml::Automation::AutomationProperties::SetName(glyph, name);
+    it.value = controls::TextBlock{};
+    it.value.FontSize(12.0); // as the taskbar clock
+    it.value.Text(longest);
+    for (auto const& t : {glyph, it.value}) {
+        t.IsTextScaleFactorEnabled(false);
+        t.VerticalAlignment(xaml::VerticalAlignment::Center);
+        t.Measure(winrt::Windows::Foundation::Size{1000.0f, 1000.0f});
+        it.width += std::ceil(t.DesiredSize().Width);
+        it.root.Children().Append(t);
+    }
+    it.value.Width(std::ceil(it.value.DesiredSize().Width));
+    return it;
+}
+
+static bool EnsureWidgets() {
     auto host = g_overlayRootGrid.get().try_as<controls::Panel>();
     if (!host) return false;
     if (g_widgetCanvas && g_widgetHost.get() == host) return true;
-    ClearWidget();
+    ClearWidgets();
     controls::Canvas canvas;
     canvas.IsHitTestVisible(false);
     controls::Grid::SetRowSpan(canvas, 64);
     controls::Grid::SetColumnSpan(canvas, 64);
-    controls::StackPanel row;
-    row.Orientation(controls::Orientation::Horizontal);
-    row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
-    auto item = [&](wchar_t const* icon, wchar_t const* name) {
-        WidgetItem it;
-        it.root = controls::StackPanel{};
-        it.root.Orientation(controls::Orientation::Horizontal);
-        controls::TextBlock glyph;
-        glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
-        glyph.FontSize(16.0); // as the tray icons
-        glyph.Text(icon);
-        glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
-        xaml::Automation::AutomationProperties::SetName(glyph, name);
-        it.value = controls::TextBlock{};
-        it.value.FontSize(12.0); // as the taskbar clock
-        it.value.Text(L"100%");
-        for (auto const& t : {glyph, it.value}) {
-            t.IsTextScaleFactorEnabled(false);
-            t.VerticalAlignment(xaml::VerticalAlignment::Center);
-            t.Measure(winrt::Windows::Foundation::Size{1000.0f, 1000.0f});
-            it.width += std::ceil(t.DesiredSize().Width);
-            it.root.Children().Append(t);
-        }
-        it.value.Width(std::ceil(it.value.DesiredSize().Width));
-        row.Children().Append(it.root);
-        return it;
-    };
-    auto cpu = item(L"\uEEA1", L"CPU");
-    auto ram = item(L"\uEEA0", L"RAM");
-    canvas.Children().Append(row);
+    media::TranslateTransform follow;
+    canvas.RenderTransform(follow);
+    // 16 is the size of the tray icons.
+    std::vector<WidgetPill> pills(3);
+    pills[0].items = {MakeWidgetItem(WIDGET_CPU, &WidgetStats::cpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%"),
+                      MakeWidgetItem(WIDGET_RAM, &WidgetStats::ram, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")};
+    pills[1].items = {MakeWidgetItem(WIDGET_NET, &WidgetStats::down, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
+                      MakeWidgetItem(WIDGET_NET, &WidgetStats::up, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")};
+    pills[2].items = {MakeWidgetItem(WIDGET_GPU, &WidgetStats::gpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")};
+    for (auto& pill : pills) {
+        pill.row = controls::StackPanel{};
+        pill.row.Orientation(controls::Orientation::Horizontal);
+        pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
+        pill.row.Visibility(xaml::Visibility::Collapsed);
+        for (auto const& it : pill.items) pill.row.Children().Append(it.root);
+        canvas.Children().Append(pill.row);
+    }
     // Above the glass, which is the first child, and under everything of Windows.
     uint32_t at = 0;
     if (g_nativePillCanvas && host.Children().IndexOf(g_nativePillCanvas, at)) ++at;
     host.Children().InsertAt(at, canvas);
     g_widgetHost = winrt::make_weak(host);
     g_widgetCanvas = canvas;
-    g_widgetRow = row;
-    g_widgetCpu = cpu;
-    g_widgetRam = ram;
+    g_widgetFollow = follow;
+    g_widgetPills = std::move(pills);
     return true;
 }
 
-static double WidgetWidth(uint32_t widgets) {
-    double w = kWidgetPad + kWidgetEndPad;
-    if (widgets & WIDGET_CPU) w += g_widgetCpu.width;
-    if (widgets & WIDGET_RAM) w += g_widgetRam.width;
-    if (widgets == (WIDGET_CPU | WIDGET_RAM)) w += kWidgetItemGap;
-    return w;
+// Zero when nothing on this pill is switched on.
+static double WidgetWidth(WidgetPill const& pill, uint32_t widgets) {
+    double w = 0.0;
+    for (auto const& it : pill.items) {
+        if (widgets & it.bit) w += it.width + (w > 0.0 ? kWidgetItemGap : 0.0);
+    }
+    return w > 0.0 ? w + kWidgetPad + kWidgetEndPad : 0.0;
 }
 
-// Where the widget goes along a horizontal bar, from the edges of the glass as it is drawn (root DIP). Centred apps: just
-// before them. Apps at the start: before the tray, or after it when it is merged with them. False when there is no room.
-static bool PlaceWidget(GlassConfig const& cfg, double winW, double width, double appsLeft, double appsRight,
-                        double trayLeft, double trayRight,
-                        std::vector<winrt::Windows::Foundation::Rect> const& extras, double& x) {
+// Where each widget pill starts along a horizontal bar (root DIP), or a negative number when it does not show; worked out
+// from where the glass ends up once every slide is over. Centred apps: just before them. Apps at the start: before the tray, or after
+// it when it is merged with them.
+static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double winW, double appsLeft, double appsRight,
+                                        double trayLeft, double trayRight,
+                                        std::vector<winrt::Windows::Foundation::Rect> const& extras) {
+    std::vector<double> at(g_widgetPills.size(), -1.0);
     bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
     bool start = IsTaskbarAlignedStart();
-    bool hasTray = trayRight > trayLeft;
-    if (start && !hasTray) return false;
+    if (start && trayRight <= trayLeft) return at;
     int side = !start ? 0 : (merged ? 2 : 1);
     ULONGLONG now = GetTickCount64();
     if (side != g_widgetSide) {
-        if (g_widgetSide >= 0) g_widgetHideUntil = now + kWidgetMoveMs;
+        if (g_widgetSide >= 0) g_widgetHideUntil = (std::max)(now + kWidgetMoveMs, g_shiftSlideUntil);
         g_widgetSide = side;
     }
+    if (now < g_widgetHideUntil) return at;
     double gap = (cfg.trayLayout == (TRAY_MERGED | TRAY_SPLIT)) ? 3.0 : kWidgetGap;
     double lo = 2.0, hi = winW - 2.0;
     if (side == 0) {
         hi = appsLeft - gap;
     } else if (side == 1) {
         lo = appsRight + kWidgetGap;
-        hi = trayLeft - kWidgetGap;
+        hi = trayLeft - gap;
     } else {
         lo = trayRight + gap;
     }
@@ -2156,54 +2243,93 @@ static bool PlaceWidget(GlassConfig const& cfg, double winW, double width, doubl
             hi = from - kWidgetGap;
         }
     }
-    x = side == 2 ? lo : hi - width;
-    // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
-    return now >= g_widgetHideUntil && hi - lo >= width + (g_widgetShown ? 0.0 : 8.0);
-}
-
-static winrt::hstring WidgetText(LONG percent) {
-    if (percent < 0) return L"\u2013";
-    return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
-}
-
-// Shows the numbers on the widget's pill, or hides them when `pill` is null.
-static void SyncWidgetText(GlassConfig const& cfg, LiquidPillRect const* pill, double scale) {
-    g_widgetShown = pill != nullptr;
-    if (!g_widgetCanvas) return;
-    auto want = pill ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
-    if (g_widgetCanvas.Visibility() != want) g_widgetCanvas.Visibility(want);
-    if (!pill) return;
-    if (!g_widgetStats) {
-        g_widgetMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\PuwBar.Stats");
-        if (g_widgetMap) {
-            g_widgetStats = static_cast<WidgetStats*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, sizeof(WidgetStats)));
-            if (!g_widgetStats) {
-                CloseHandle(g_widgetMap);
-                g_widgetMap = nullptr;
-            }
+    for (size_t i = 0; i < at.size(); ++i) {
+        double width = WidgetWidth(g_widgetPills[i], cfg.widgets);
+        if (width <= 0.0) continue;
+        // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
+        if (hi - lo < width + (g_widgetPills[i].shown ? 0.0 : 8.0)) break;
+        if (side == 2) {
+            at[i] = lo;
+            lo += width + gap;
+        } else {
+            at[i] = hi - width;
+            hi -= width + gap;
         }
     }
-    auto sync = [](WidgetItem const& it, bool on, LONG percent) {
-        auto vis = on ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
-        if (it.root.Visibility() != vis) it.root.Visibility(vis);
-        auto text = WidgetText(percent);
-        if (on && it.value.Text() != text) it.value.Text(text);
-    };
-    sync(g_widgetCpu, (cfg.widgets & WIDGET_CPU) != 0, g_widgetStats ? g_widgetStats->cpu : -1);
-    sync(g_widgetRam, (cfg.widgets & WIDGET_RAM) != 0, g_widgetStats ? g_widgetStats->ram : -1);
-    double ramLeft = (cfg.widgets & WIDGET_CPU) ? kWidgetItemGap : 0.0;
-    if (g_widgetRam.root.Margin().Left != ramLeft) g_widgetRam.root.Margin(xaml::Thickness{ramLeft, 0.0, 0.0, 0.0});
-    // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
-    bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
-    auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
-    if (g_widgetCanvas.RequestedTheme() != theme) g_widgetCanvas.RequestedTheme(theme);
-    auto base = LiveBoundsToRoot(g_widgetHost.get(), winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f});
-    double left = pill->x / scale - base.X, top = pill->y / scale - base.Y, height = pill->h / scale;
-    if (std::abs(controls::Canvas::GetLeft(g_widgetRow) - left) > 0.01) controls::Canvas::SetLeft(g_widgetRow, left);
-    if (std::abs(controls::Canvas::GetTop(g_widgetRow) - top) > 0.01) controls::Canvas::SetTop(g_widgetRow, top);
-    if (g_widgetRow.Height() != height) g_widgetRow.Height(height);
+    return at;
 }
 
+// Ties the widgets' layer to the Start button: Windows slides that through its visual Offset, and the layer goes along by
+// the distance still to travel, never further left of its final place than maxLeft, like the apps' glass (BindPillEdges).
+static void AnchorWidgets(xaml::UIElement const& start, float maxLeft) {
+    try {
+        float startX = 0.0f;
+        bool on = start && FinalPosInParent(start, startX);
+        if (on && g_widgetBase && g_widgetStart.get() == start) {
+            g_widgetBase.InsertScalar(L"startX", startX);
+            g_widgetBase.InsertScalar(L"maxLeft", maxLeft);
+            return;
+        }
+        if (!on && !g_widgetBase) return;
+        xaml::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(g_widgetCanvas, true);
+        auto layer = xaml::Hosting::ElementCompositionPreview::GetElementVisual(g_widgetCanvas);
+        layer.StopAnimation(L"Translation.X");
+        g_widgetStart = {};
+        g_widgetBase = nullptr;
+        if (!on) {
+            g_widgetCanvas.Translation(num::float3{0.0f, 0.0f, 0.0f});
+            return;
+        }
+        auto base = layer.Compositor().CreatePropertySet();
+        base.InsertScalar(L"startX", startX);
+        base.InsertScalar(L"maxLeft", maxLeft);
+        auto move = layer.Compositor().CreateExpressionAnimation(L"Min(start.Offset.X - base.startX, base.maxLeft)");
+        move.SetReferenceParameter(L"start", xaml::Hosting::ElementCompositionPreview::GetElementVisual(start));
+        move.SetReferenceParameter(L"base", base);
+        layer.StartAnimation(L"Translation.X", move);
+        g_widgetStart = winrt::make_weak(start);
+        g_widgetBase = base;
+    } catch (...) {
+    }
+}
+
+// Puts the numbers on a widget's pill, or hides them when it does not show.
+static void SyncWidgetPill(WidgetPill& pill, uint32_t widgets, xaml::ElementTheme theme, double top, double height) {
+    auto show = [](xaml::UIElement const& el, bool on) {
+        auto want = on ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+        if (el.Visibility() != want) el.Visibility(want);
+    };
+    show(pill.row, pill.shown);
+    if (!pill.shown) return;
+    if (pill.row.RequestedTheme() != theme) pill.row.RequestedTheme(theme);
+    bool first = true;
+    for (auto const& it : pill.items) {
+        bool on = (widgets & it.bit) != 0;
+        show(it.root, on);
+        if (!on) continue;
+        double left = first ? 0.0 : kWidgetItemGap;
+        first = false;
+        if (it.root.Margin().Left != left) it.root.Margin(xaml::Thickness{left, 0.0, 0.0, 0.0});
+        auto text = it.format(g_widgetStats ? g_widgetStats->*it.stat : -1);
+        if (it.value.Text() != text) it.value.Text(text);
+    }
+    if (controls::Canvas::GetLeft(pill.row) != pill.left) controls::Canvas::SetLeft(pill.row, pill.left);
+    if (std::abs(controls::Canvas::GetTop(pill.row) - top) > 0.01) controls::Canvas::SetTop(pill.row, top);
+    if (pill.row.Height() != height) pill.row.Height(height);
+}
+
+static void OpenWidgetStats() {
+    if (g_widgetStats) return;
+    g_widgetMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\PuwBar.Stats");
+    if (!g_widgetMap) return;
+    g_widgetStats = static_cast<WidgetStats*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, sizeof(WidgetStats)));
+    if (!g_widgetStats) {
+        CloseHandle(g_widgetMap);
+        g_widgetMap = nullptr;
+    }
+}
+
+// Measures real visible button & tray bounds on the main taskbar and hands them to puwbar.exe. UI thread only.
 static void PublishLiquidPills() {
     ReleaseHeldBackgrounds();
     if (IsAuxiliaryHostProcess() || g_liquidBatching) return;
@@ -2231,7 +2357,7 @@ static void PublishLiquidPills() {
         }
     }
     bool overlay = UsesOverlayPills(cfg.style);
-    if (g_widgetCanvas && (cfg.stop || !cfg.widgets)) ClearWidget();
+    if (g_widgetCanvas && (cfg.stop || !cfg.widgets)) ClearWidgets();
     if (cfg.stop || !overlay) {
         ClearNativePillOverlay();
         bool needClear = false;
@@ -2301,14 +2427,13 @@ static void PublishLiquidPills() {
     xaml::UIElement firstAppEl{nullptr};
     xaml::UIElement lastAppEl{nullptr};
     SlideExtents slide{};
-    double liveAppsLeft = 0.0, liveAppsRight = 0.0; // the apps' glass as it is drawn now, for the widget
+    double appsToGo = 0.0; // how far the left end of the apps' glass still is from its final place
     if (rootGrid && isMainRoot(rootGrid)) {
         winrt::Windows::Foundation::Rect appsRect{};
         bool d3d = UsesD3dOverlay(cfg.style);
         if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, &firstAppEl, &lastAppEl,
-                              d3d || cfg.widgets != 0, &slide)) {
-            liveAppsLeft = static_cast<double>(appsRect.X) - 2.0;
-            liveAppsRight = static_cast<double>(appsRect.X + appsRect.Width) + 2.0;
+                              d3d, &slide)) {
+            if (d3d && slide.valid) appsToGo = appsRect.X - slide.finalMin;
             if (!d3d && slide.valid) {
                 // Native pills sit at the final position; their composition binding draws the slide (BindPillEdges).
                 SetAppsSpan(appsRect, vertical, slide.finalMin, slide.finalMax);
@@ -2512,19 +2637,64 @@ static void PublishLiquidPills() {
         }
     }
 
+    // Each edge only moves from its old place towards its final one (see SlideExtents): how far left of its final
+    // place the left edge may sit, and how far in from its final place the right edge may come.
+    float edgeMaxLeft = 0.0f, edgeCut = 0.0f;
+    if (slide.valid) {
+        edgeMaxLeft = (std::max)(0.0f, slide.restMin - slide.finalMin);
+        edgeCut = (std::max)(0.0f, slide.finalMax - slide.restMax);
+    }
+    // The tray frame's own shift, for the layers that go with it when it sits inside the apps frame (the canvases already
+    // move with that one).
+    double trayShift = 0.0;
+    bool traySliding = false;
+    auto trayDock = TrayDockFrame();
+    bool trayInApps = trayDock && IsDescendantOf(trayDock, g_overlayTaskFrame.get());
+    if (trayInApps) {
+        auto shift = LiveShift(trayDock);
+        trayShift = vertical ? shift.Y : shift.X;
+        traySliding = FindShiftSlide(trayDock) != nullptr;
+    }
+
+    std::vector<double> widgetLefts;
     if (cfg.widgets) {
         try {
-            double trayLeft = trayX0 + sideIn, trayRight = trayX1 - sideIn, x = 0.0;
+            double trayLeft = trayX0 + sideIn, trayRight = trayX1 - sideIn;
             for (size_t i = 0; i < splitTrayPills.size(); ++i) {
                 double from = splitTrayPills[i].x / scale, to = from + splitTrayPills[i].w / scale;
                 trayLeft = i ? (std::min)(trayLeft, from) : from;
                 trayRight = i ? (std::max)(trayRight, to) : to;
             }
-            // Last in the list, so the other pills keep their numbers whether it shows or not.
-            bool show = !vertical && hasAppsPill && rects.size() < kLiquidMaxPills && EnsureWidget()
-                && PlaceWidget(cfg, winW, WidgetWidth(cfg.widgets), liveAppsLeft, liveAppsRight, trayLeft, trayRight, extraRects, x);
-            if (show) rects.push_back(makeRawDipPill(x, topIn, x + WidgetWidth(cfg.widgets), (std::max)(topIn + 8.0, winH - botIn)));
-            SyncWidgetText(cfg, show ? &rects.back() : nullptr, scale);
+            if (EnsureWidgets()) {
+                OpenWidgetStats();
+                // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
+                bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
+                auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+                std::vector<double> at(g_widgetPills.size(), -1.0);
+                if (!vertical && hasAppsPill) {
+                    double left = slide.valid ? slide.finalMin : appsX0 + 4.0;
+                    double right = slide.valid ? slide.finalMax : appsX1 - 4.0;
+                    at = PlaceWidgets(cfg, winW, left - 2.0, right + 2.0, trayLeft, trayRight, extraRects);
+                }
+                bool centred = g_widgetSide == 0;
+                g_widgetOnTray = !centred && trayInApps;
+                if (!g_widgetOnTray || !traySliding) g_widgetFollow.X(g_widgetOnTray ? trayShift : 0.0);
+                AnchorWidgets(centred ? firstAppEl : nullptr, edgeMaxLeft);
+                auto base = LiveBoundsToRoot(g_widgetHost.get(), winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f});
+                double bottom = (std::max)(topIn + 8.0, winH - botIn);
+                // Last in the list, so the other pills keep their numbers whether these show or not.
+                for (size_t i = 0; i < at.size(); ++i) {
+                    auto& pill = g_widgetPills[i];
+                    pill.shown = at[i] >= 0.0 && rects.size() < kLiquidMaxPills;
+                    if (pill.shown) {
+                        double from = at[i] + (centred ? appsToGo : 0.0);
+                        rects.push_back(makeRawDipPill(from, topIn, from + WidgetWidth(pill, cfg.widgets), bottom));
+                        pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
+                        widgetLefts.push_back(pill.left);
+                    }
+                    SyncWidgetPill(pill, cfg.widgets, theme, topIn - base.Y, bottom - topIn);
+                }
+            }
         } catch (...) {
         }
         if (!overlay) return;
@@ -2542,32 +2712,14 @@ static void PublishLiquidPills() {
             SetTaskbarDdaExcluded(false);
             WriteLiquidShared({});
         }
-        // Each edge only moves from its old place towards its final one (see SlideExtents): how far left of its final
-        // place the left edge may sit, and how far in from its final place the right edge may come.
-        float edgeMaxLeft = 0.0f, edgeCut = 0.0f;
-        if (slide.valid) {
-            edgeMaxLeft = (std::max)(0.0f, slide.restMin - slide.finalMin);
-            edgeCut = (std::max)(0.0f, slide.finalMax - slide.restMax);
-        }
-        // Tray pills follow the tray frame's shift on their own layer when the tray sits inside the apps frame (the
-        // canvas already moves with that one); otherwise they are placed from measurement alone.
         size_t trayBegin = 0, trayEnd = 0;
-        double trayShift = 0.0;
-        bool traySliding = false;
-        auto trayDock = TrayDockFrame();
-        if (appsOwnPill || !hasAppsPill) {
-            if (trayDock && IsDescendantOf(trayDock, g_overlayTaskFrame.get())) {
-                trayBegin = hasAppsPill ? 1 : 0;
-                trayEnd = (std::min)(rects.size(), trayBegin + (hasTraySingle ? 1 : 0) + splitTrayPills.size());
-                if (auto tt = trayDock.RenderTransform().try_as<media::TranslateTransform>()) {
-                    trayShift = vertical ? tt.Y() : tt.X();
-                }
-                traySliding = FindShiftSlide(trayDock) != nullptr;
-            }
+        if (trayInApps && (appsOwnPill || !hasAppsPill)) {
+            trayBegin = hasAppsPill ? 1 : 0;
+            trayEnd = (std::min)(rects.size(), trayBegin + (hasTraySingle ? 1 : 0) + splitTrayPills.size());
         }
         SyncNativePillOverlay(rects, scale, winW, winH, cfg, appsOwnPill ? firstAppEl : nullptr,
                               appsOwnPill ? lastAppEl : nullptr, vertical, edgeMaxLeft, edgeCut, trayBegin, trayEnd,
-                              trayShift, traySliding);
+                              trayEnd > trayBegin ? trayShift : 0.0, trayEnd > trayBegin && traySliding, widgetLefts);
     } else {
         ClearNativePillOverlay();
         g_liquidD3dActive = !rects.empty();
@@ -2650,7 +2802,7 @@ static void ClearLiquidPills(bool shutdownEngine = true) {
     }
     if (!shutdownEngine) return;
     ClearNativePillOverlay();
-    ClearWidget();
+    ClearWidgets();
     if (g_liquidRenderHooked) {
         g_liquidRenderHooked = false;
         g_liquidRenderFrames = 0;

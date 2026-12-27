@@ -82,6 +82,8 @@ const MAX_PROBE_RECTS: usize = 8;
 /// Wait after a permission prompt, the lock screen or the snipping overlay closes: the first frames can still be dark, and Windows drops a
 /// duplication opened that early within milliseconds, which left the glass black until the next retry.
 const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
+/// How long Windows may take to keep the taskbar out of the duplication, with room to spare.
+const BAR_LEAVES: Duration = Duration::from_millis(500);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 /// Speed of a pill (96 dpi px/s) at which the rim's highlight leans fully towards the motion.
 const PILL_MOTION_FULL: f32 = 80.0;
@@ -458,6 +460,8 @@ struct Overlay {
     has_frame: bool,
     /// A new duplication was opened: copy its first real frame whatever the dirty rects say.
     need_full: bool,
+    /// Until when a newly opened duplication may still show the taskbar.
+    bar_leaves_until: Instant,
     /// The backdrop holds a change from behind the bar that has not been rendered yet.
     under_pending: bool,
     last_report: Instant,
@@ -615,6 +619,7 @@ impl Overlay {
             snipping_at: None,
             has_frame: false,
             need_full: false,
+            bar_leaves_until: Instant::now(),
             under_pending: false,
             last_report: Instant::now(),
             backdrop_change_at: None,
@@ -739,6 +744,7 @@ impl Overlay {
                 self.dup = Some(d);
                 self.retry_after = None;
                 self.need_full = true;
+                self.bar_leaves_until = Instant::now() + BAR_LEAVES;
                 true
             }
             Err(_) => {
@@ -780,7 +786,9 @@ impl Overlay {
             return Capture::Unavailable;
         };
         let (ox, oy) = (rc.left - out.rect.0, rc.top - out.rect.1);
-        let mut wanted = !self.has_frame || self.need_full;
+        // The first frame can still hold the taskbar, whose icons would stay in the glass: the frame without it changes
+        // exactly the bar's rect, which counts as no news below. So every frame is copied at first.
+        let mut wanted = !self.has_frame || self.need_full || Instant::now() < self.bar_leaves_until;
         let mut copied = false;
         let mut lost = None;
         let mut left = false;
