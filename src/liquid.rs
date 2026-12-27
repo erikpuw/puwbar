@@ -11,7 +11,7 @@ use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, Result};
-use windows::Win32::Foundation::{CloseHandle, LocalFree, E_FAIL, HANDLE, HLOCAL, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, E_FAIL, HANDLE, HLOCAL, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
@@ -31,7 +31,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, DXGI_PRESENT, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+};
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -84,6 +86,8 @@ const MAX_PROBE_RECTS: usize = 8;
 const DESKTOP_SETTLE: Duration = Duration::from_millis(150);
 /// How long Windows may take to keep the taskbar out of the duplication, with room to spare.
 const BAR_LEAVES: Duration = Duration::from_millis(500);
+/// How long the bar must stand still before the screen behind its new place is copied.
+const BAR_SETTLE: Duration = Duration::from_millis(50);
 const WCA_EXCLUDED_FROM_DDA: u32 = 24;
 /// Speed of a pill (96 dpi px/s) at which the rim's highlight leans fully towards the motion.
 const PILL_MOTION_FULL: f32 = 80.0;
@@ -452,6 +456,9 @@ struct Overlay {
     blur_b: Option<Target>,
     tex_size: (u32, u32),
     dup: Option<OutputDup>,
+    /// The bar's place that `dup` was opened for, and since when it has been there.
+    bar: RECT,
+    bar_moved_at: Instant,
     retry_after: Option<Instant>,
     /// Windows was showing another desktop when the duplication was last needed.
     away: bool,
@@ -614,6 +621,8 @@ impl Overlay {
             blur_b: None,
             tex_size: (0, 0),
             dup: None,
+            bar: RECT::default(),
+            bar_moved_at: Instant::now(),
             retry_after: None,
             away: false,
             snipping_at: None,
@@ -701,14 +710,30 @@ impl Overlay {
         Ok(())
     }
 
-    fn ensure_duplication(&mut self, cx: i32, cy: i32) -> bool {
+    /// Frames only carry what changed, so a bar that moved needs a new duplication: its first frame is the whole screen.
+    /// Until that one the glass keeps its last backdrop.
+    fn ensure_duplication(&mut self, rc: RECT) -> bool {
+        let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+        // An auto-hidden bar has slid off the screen: nothing to copy until it is back.
+        if unsafe { MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONULL) }.is_invalid() {
+            self.dup = None;
+            return false;
+        }
         if let Some(d) = &self.dup {
             let (l, t, r, b) = d.rect;
-            if cx >= l && cx < r && cy >= t && cy < b {
+            let same_output = cx >= l && cx < r && cy >= t && cy < b;
+            if same_output && rc == self.bar {
                 return true;
             }
             self.dup = None;
-            self.has_frame = false;
+            self.has_frame &= same_output;
+        }
+        if rc != self.bar {
+            self.bar = rc;
+            self.bar_moved_at = Instant::now();
+        }
+        if self.has_frame && self.bar_moved_at.elapsed() < BAR_SETTLE {
+            return false;
         }
         if !on_input_desktop() {
             self.away = true;
@@ -779,7 +804,7 @@ impl Overlay {
         if self.hold_backdrop(snipping_over(&rc)) {
             return Capture::Reused;
         }
-        if !self.ensure_duplication(rc.left + w / 2, rc.top + h / 2) {
+        if !self.ensure_duplication(rc) {
             return if self.has_frame { Capture::Reused } else { Capture::Unavailable };
         }
         let (Some(out), Some(backdrop)) = (&self.dup, &self.backdrop) else {
@@ -1504,15 +1529,43 @@ mod tests {
             let tray = FindWindowW(w!("Shell_TrayWnd"), None).expect("taskbar");
             let mut rc = RECT::default();
             GetWindowRect(tray, &mut rc).expect("taskbar rect");
-            let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
             assert!(on_input_desktop());
             let mut o = Overlay::new().expect("overlay");
             // As a retry still pending from the switch: it must neither open early nor hold the return up.
             o.away = true;
             o.retry_after = Some(Instant::now() + Duration::from_secs(5));
-            assert!(!o.ensure_duplication(cx, cy));
+            assert!(!o.ensure_duplication(rc));
             std::thread::sleep(DESKTOP_SETTLE + Duration::from_millis(20));
-            assert!(o.ensure_duplication(cx, cy));
+            assert!(o.ensure_duplication(rc));
+        }
+    }
+
+    #[test]
+    #[ignore = "duplicates the live desktop; run explicitly on the desktop"]
+    fn an_auto_hidden_bar_comes_back_with_its_glass() {
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let tray = FindWindowW(w!("Shell_TrayWnd"), None).expect("taskbar");
+            let mut rc = RECT::default();
+            GetWindowRect(tray, &mut rc).expect("taskbar rect");
+            let mut o = Overlay::new().expect("overlay");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !o.has_frame && Instant::now() < deadline {
+                o.capture(rc, 50);
+            }
+            assert!(o.has_frame, "no real frame arrived");
+            // Hidden, the bar keeps a sliver of 2 pixels on the screen.
+            let down = rc.bottom - rc.top - 2;
+            let hidden = RECT { top: rc.top + down, bottom: rc.bottom + down, ..rc };
+            for _ in 0..5 {
+                assert!(o.capture(hidden, 0) == Capture::Reused, "the glass has nothing to show while the bar slides");
+            }
+            let back = Instant::now();
+            while (o.dup.is_none() || o.need_full) && back.elapsed() < Duration::from_secs(3) {
+                assert!(o.capture(rc, 16) != Capture::Unavailable, "the glass is gone after the bar came back");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(back.elapsed() < Duration::from_millis(400), "a fresh backdrop took {:?}", back.elapsed());
         }
     }
 
