@@ -1,0 +1,76 @@
+name: Bug report
+description: Something does not work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check that the bug still happens in the [latest release](https://github.com/erikpuw/puwbar/releases/latest). English and Vietnamese are both fine.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say what you saw and what you expected. A screenshot or short recording helps. Some screen recorders cannot capture Liquid Glass, so a phone picture is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set the style to ...
+        2. Open ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PuwBar version
+      description: Shown at the top left of the Settings window.
+      placeholder: 1.0.32
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Win + R and run winver.
+      placeholder: Windows 11 25H2, build 26200
+    validations:
+      required: true
+  - type: dropdown
+    id: style
+    attributes:
+      label: Taskbar style
+      description: Settings > Look
+      options:
+        - Floating frosted (default)
+        - Liquid Glass
+        - Crystal clear
+        - Flat frosted
+        - Reflection
+        - Fully transparent
+        - Windows 11
+        - Not sure
+  - type: checkboxes
+    id: layout
+    attributes:
+      label: Taskbar setup
+      description: Tick everything that applies.
+      options:
+        - label: Aligned left
+        - label: On the top, left or right edge of the screen
+        - label: System Tray merged with the taskbar
+        - label: System Tray split into groups
+        - label: More than one monitor
+  - type: textarea
+    id: other
+    attributes:
+      label: Other taskbar tools
+      description: Name any Windhawk mod, StartAllBack, ExplorerPatcher or similar tool you use. They can clash with PuwBar.
+  - type: textarea
+    id: display
+    attributes:
+      label: Display setup
+      description: For a visual problem, give the scale of each screen (100%, 150%...) and the graphics card.
