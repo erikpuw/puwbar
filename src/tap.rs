@@ -68,6 +68,7 @@ const SURF_ALL: u32 = 0xFF;
 /// Marks registry masks written by v1.0.19+, so pre-existing masks inherit `SURF_SEARCH` from `SURF_START_MENU` once.
 const SURF_HAS_SEARCH: u32 = 1 << 8;
 const TASK_NAME: &str = "PuwBar";
+const SESSION_MUTEX_NAME: &str = "Local\\PuwBar.Session";
 const STOP_EVENT_NAME: &str = "Local\\PuwBar.StopEvent";
 const READY_EVENT_NAME: &str = "Local\\PuwBar.TapReady";
 const RELOAD_EVENT_NAME: &str = "Local\\PuwBar.ReloadEvent";
@@ -76,6 +77,11 @@ const RESTORED_EVENT_NAME: &str = "Local\\PuwBar.RestoredEvent";
 const RESTORE_WAIT_MS: u32 = 2000;
 /// How long the tap gets to report the taskbar before `nudge_taskbar` helps it.
 const TAP_READY_WAIT_MS: u32 = 2000;
+/// PuwBar comes back after a crash only if it ran at least this long, so a crash at startup cannot loop.
+const RELAUNCH_MIN_UPTIME: Duration = Duration::from_secs(60);
+/// Checks for a new Explorer: Windows does not deliver `TaskbarCreated` to an elevated PuwBar.
+const EXPLORER_TIMER: usize = 10;
+const EXPLORER_CHECK_MS: u32 = 3000;
 /// UWP flyout hosts that get the tap (Start, Search, Quick Settings, Notifications/Calendar, Jump Lists).
 const AUXILIARY_HOSTS: [&str; 4] = [
     "ShellExperienceHost.exe",
@@ -812,14 +818,77 @@ unsafe fn terminate_processes_by_name(target_exe: &str) {
     }
 }
 
+/// Signals Explorer's tap to restore the native taskbar and tray cleanly, without restarting Explorer.
+unsafe fn signal_restore(stop_event: HANDLE) {
+    show_hidden_taskbars();
+    let _ = std::fs::write(std::env::temp_dir().join("puwbar_dark_tint.cfg"), b"stop");
+    SetEvent(stop_event);
+}
+
+unsafe fn finish_restore(restored_event: HANDLE) {
+    // Explorer's tap signals this once every saved property is back; the old fixed sleep raced it.
+    WaitForSingleObject(restored_event, RESTORE_WAIT_MS);
+    // Restart stateless UWP flyout hosts so suspended hosts (Start Menu, Quick Settings,
+    // Notifications/Calendar, Jump Lists) immediately revert to 100% native UI and unload the DLL.
+    for host in AUXILIARY_HOSTS {
+        terminate_processes_by_name(host);
+    }
+}
+
+fn spawn_self(args: &[&str]) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).args(args).creation_flags(DETACHED_PROCESS).spawn();
+    }
+}
+
+/// Starts the watcher from a process that ends at once, so ending PuwBar's process tree does not take it along.
+pub fn detach_watcher(pid: &str) {
+    spawn_self(&["--watch", pid]);
+}
+
+/// A crash ends with an NTSTATUS error code (a panic aborts, which gives one too). "End task" does not.
+fn should_relaunch(exit_code: u32, uptime: Duration) -> bool {
+    exit_code >= 0xC000_0000 && uptime >= RELAUNCH_MIN_UPTIME
+}
+
+/// The watcher process: waits for PuwBar to end. If it ended without restoring the taskbar, does that in its place, and
+/// starts PuwBar again after a crash.
+pub fn watch(pid: u32) {
+    unsafe {
+        let started = std::time::Instant::now();
+        let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let stop_event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE, 0, wide(STOP_EVENT_NAME).as_ptr());
+        let restored_event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(RESTORED_EVENT_NAME).as_ptr());
+        if process.is_null() || stop_event.is_null() || restored_event.is_null() {
+            return;
+        }
+        WaitForSingleObject(process, INFINITE);
+        let mut code = 0;
+        GetExitCodeProcess(process, &mut code);
+        // The stop event is set by every regular exit, which restores the taskbar itself.
+        if WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0 {
+            return;
+        }
+        // Held while restoring, so a new PuwBar cannot start in the middle of it.
+        let mutex = CreateMutexW(null(), 0, wide(SESSION_MUTEX_NAME).as_ptr());
+        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        signal_restore(stop_event);
+        finish_restore(restored_event);
+        for handle in [process, stop_event, restored_event, mutex] {
+            CloseHandle(handle);
+        }
+        if should_relaunch(code, started.elapsed()) {
+            spawn_self(&[]);
+        }
+    }
+}
+
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         unsafe {
-            show_hidden_taskbars();
-            // Signal Explorer TAP to restore native taskbar/tray cleanly without restarting Explorer.
-            let cfg = std::env::temp_dir().join("puwbar_dark_tint.cfg");
-            let _ = std::fs::write(&cfg, b"stop");
-            SetEvent(self.stop_event);
+            signal_restore(self.stop_event);
             // The host watcher must be gone before hosts are killed, otherwise it re-attaches the tap to the
             // freshly restarted host while the config still says "stop" and glass lingers there.
             if let Some(watcher) = self.hosts_watcher.take() {
@@ -828,13 +897,7 @@ impl Drop for SessionGuard {
             if let Some(listener) = self.stop_listener.take() {
                 let _ = listener.join();
             }
-            // Explorer's tap signals this once every saved property is back; the old fixed sleep raced it.
-            WaitForSingleObject(self.restored_event, RESTORE_WAIT_MS);
-            // Restart stateless UWP flyout hosts so suspended hosts (Start Menu, Quick Settings,
-            // Notifications/Calendar, Jump Lists) immediately revert to 100% native UI and unload the DLL.
-            for host in AUXILIARY_HOSTS {
-                terminate_processes_by_name(host);
-            }
+            finish_restore(self.restored_event);
             for handle in [
                 self.stop_event,
                 self.ready_event,
@@ -1113,7 +1176,26 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     }
 }
 
+/// Explorer restarted: re-adds the tray icon and attaches the tap to the new process. Does nothing for the Explorer that
+/// already has the tap, and is tried again by the timer when it fails.
+unsafe fn follow_explorer(hwnd: HWND) {
+    let Ok(pid) = explorer_pid() else { return };
+    if pid == EXPLORER_PID.with(|p| p.get()) {
+        return;
+    }
+    let icon = TRAY_ICON_HANDLE.with(|h| h.get()) as HICON;
+    if !icon.is_null() {
+        add_tray_icon(hwnd, icon);
+    }
+    let Some(dll) = DLL_PATH.with(|p| p.borrow().clone()) else { return };
+    let ready = READY_HANDLE.with(|r| r.get()) as HANDLE;
+    if attach_tap_with_retry(&dll, ready, Duration::from_secs(10)).is_ok() {
+        EXPLORER_PID.with(|p| p.set(pid));
+    }
+}
+
 thread_local! {
+    static EXPLORER_PID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DLL_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static READY_HANDLE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
@@ -1134,6 +1216,10 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_HOTKEY if w == EXIT_HOTKEY as usize => {
             PostQuitMessage(0);
+            return 0;
+        }
+        WM_TIMER if w == EXPLORER_TIMER => {
+            follow_explorer(hwnd);
             return 0;
         }
         WM_TIMER if w == 9 => {
@@ -1159,17 +1245,7 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         _ => {}
     }
     if msg != 0 && msg == TASKBAR_CREATED.with(|c| c.get()) {
-        // Explorer restarted: re-add tray icon and re-attach TAP after a brief delay.
-        let icon = TRAY_ICON_HANDLE.with(|h| h.get()) as HICON;
-        if !icon.is_null() {
-            add_tray_icon(hwnd, icon);
-        }
-        let dll = DLL_PATH.with(|p| p.borrow().clone());
-        let ready = READY_HANDLE.with(|r| r.get()) as HANDLE;
-        if let Some(dll) = dll {
-            ResetEvent(ready);
-            let _ = attach_tap_with_retry(&dll, ready, Duration::from_secs(10));
-        }
+        follow_explorer(hwnd);
         return 0;
     }
     DefWindowProcW(hwnd, msg, w, l)
@@ -1178,7 +1254,7 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
 pub fn run(seconds: Option<u32>) -> Result<(), String> {
     let dll_path = tap_dll_path()?;
     unsafe {
-        let mutex = CreateMutexW(null(), 0, wide("Local\\PuwBar.Session").as_ptr());
+        let mutex = CreateMutexW(null(), 0, wide(SESSION_MUTEX_NAME).as_ptr());
         if mutex.is_null() {
             return Err("Không tạo được khóa phiên PuwBar.".into());
         }
@@ -1215,6 +1291,8 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             return Err("Không tạo được sự kiện điều khiển PuwBar.".into());
         }
         ResetEvent(stop_event);
+        ResetEvent(restored_event);
+        spawn_self(&["--guard-session", &std::process::id().to_string()]);
         let mut guard = SessionGuard {
             stop_event,
             ready_event,
@@ -1242,6 +1320,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         let attach_res = attach_tap_with_retry(&dll_path, ready_event, Duration::from_secs(30));
         SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
         attach_res?;
+        EXPLORER_PID.with(|p| p.set(explorer_pid().unwrap_or(0)));
 
         refresh_autostart();
         spawn_split_tray_settle_reload(reload_event);
@@ -1283,6 +1362,7 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         RELOAD_HANDLE.with(|r| r.set(reload_event as isize));
         TRAY_ICON_HANDLE.with(|h| h.set(icon as isize));
         add_tray_icon(hwnd, icon);
+        SetTimer(hwnd, EXPLORER_TIMER, EXPLORER_CHECK_MS, None);
 
         // Never blocks startup: if another app already owns the combination, exit stays available from the tray menu.
         let hotkey_ok = RegisterHotKey(
@@ -1331,6 +1411,16 @@ mod tests {
             !xml.contains("<Delay>"),
             "taskbar must start before delayed startup apps"
         );
+    }
+
+    #[test]
+    fn only_a_crash_after_a_while_starts_puwbar_again() {
+        let long = RELAUNCH_MIN_UPTIME;
+        assert!(should_relaunch(0xC000_0005, long));
+        assert!(should_relaunch(0xC000_0409, long));
+        assert!(!should_relaunch(0xC000_0005, Duration::from_secs(5)), "a crash at startup must not loop");
+        assert!(!should_relaunch(1, long), "End task is the user's choice");
+        assert!(!should_relaunch(0, long));
     }
 
     #[test]

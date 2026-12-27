@@ -28,4 +28,6 @@ lto = true
 codegen-units = 1
 opt-level = "s"
 strip = true
+# A panic in any thread ends PuwBar, so the watcher can bring it back instead of leaving it half alive.
+panic = "abort"
 debug = "line-tables-only"

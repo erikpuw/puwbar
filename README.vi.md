@@ -91,6 +91,7 @@ Gộp khay vào taskbar, chia khay thành từng nhóm, hoặc dùng cả hai.
 | **Ngôn ngữ** | Tiếng Việt, Anh, Trung (giản thể), Nhật, Hàn và Thái. Khi cài mới, app dùng ngôn ngữ của Windows. Đổi trong **Cài đặt → Hệ thống**. |
 | **Khởi động cùng Windows** | Hỏi quyền quản trị một lần để chạy ngay khi đăng nhập. Nếu bạn từ chối, app vẫn tự chạy nhưng chậm hơn một chút. |
 | **Thoát** | Chuột phải vào icon ở khay, chọn **Thoát PuwBar** để trở về taskbar mặc định. Nếu không bấm được icon, nhấn `Ctrl+Alt+Shift+X`. |
+| **Tự phục hồi** | Nếu PuwBar bị sập, taskbar mặc định trở lại rồi PuwBar tự mở lại. Nếu sập ngay trong phút đầu, PuwBar sẽ không tự mở lại. |
 | **Gỡ cài đặt** | Mở **Installed apps** trong Cài đặt Windows rồi gỡ PuwBar. |
 
 PuwBar hoạt động bên trong Windows Explorer khi đang chạy và không thay file nào của Windows.

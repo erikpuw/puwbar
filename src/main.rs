@@ -14,6 +14,13 @@ mod ui;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, pid] = args.as_slice() {
+        match mode.as_str() {
+            "--guard-session" => return tap::detach_watcher(pid),
+            "--watch" => return tap::watch(pid.parse().unwrap_or(0)),
+            _ => {}
+        }
+    }
     let result = if args.iter().any(|a| {
         matches!(
             a.as_str(),

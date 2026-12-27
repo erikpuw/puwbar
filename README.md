@@ -91,6 +91,7 @@ Merge the tray with the taskbar, split it into groups, or do both.
 | **Languages** | Vietnamese, English, Simplified Chinese, Japanese, Korean and Thai. A new install starts in your Windows display language. Switch in **Settings → System**. |
 | **Start with Windows** | Asks for administrator permission once so it can start right at sign-in. If you decline, it still starts, just a little later. |
 | **Exit** | Right-click the tray icon and choose **Exit PuwBar** to get the default taskbar back. If you cannot reach the icon, press `Ctrl+Alt+Shift+X`. |
+| **Recovery** | If PuwBar crashes, the default taskbar comes back and PuwBar starts again by itself. If it crashes within its first minute, it stays closed. |
 | **Uninstall** | Open **Installed apps** in Windows Settings and remove PuwBar. |
 
 PuwBar works inside Windows Explorer while it is running. It does not replace any Windows files.
