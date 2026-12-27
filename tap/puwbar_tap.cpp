@@ -2587,12 +2587,8 @@ public:
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_advised = SUCCEEDED(hr);
+                m_adoptTrees.store(!IsAuxiliaryHostProcess() && !HasTaskbarFrameLocked());
             }
-        }
-
-        if (HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.TapReady")) {
-            SetEvent(ready);
-            CloseHandle(ready);
         }
 
         StartWatcher();
@@ -2630,6 +2626,7 @@ public:
             std::wstring parentType;
             bool inMainTaskbarBackground = false;
             bool hasDispatcher = false;
+            bool const adopt = m_adoptTrees.load();
             IXamlDiagnostics* diag = nullptr;
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -2641,7 +2638,7 @@ public:
                 inMainTaskbarBackground = HasAncestorNameLocked(relation.Parent, L"BackgroundControl");
                 hasDispatcher = (m_dispatcher != nullptr);
                 std::wstring effectiveParentPreview = inMainTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
-                if (!IsInteresting(meta.type, meta.name, effectiveParentPreview) && hasDispatcher) {
+                if (!IsInteresting(meta.type, meta.name, effectiveParentPreview) && hasDispatcher && !adopt) {
                     return S_OK;
                 }
                 diag = m_diag;
@@ -2658,6 +2655,7 @@ public:
             winrt::Windows::Foundation::IInspectable insp{raw, winrt::take_ownership_from_abi};
             if (auto depObj = insp.try_as<xaml::DependencyObject>()) {
                 CaptureDispatcher(depObj);
+                if (adopt) ScheduleAdoptTree(depObj);
                 std::wstring effectiveParent = inMainTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
                 if (IsInteresting(meta.type, meta.name, effectiveParent)) {
                     {
@@ -2701,6 +2699,81 @@ public:
     }
 
 private:
+    bool HasTaskbarFrameLocked() const {
+        return std::any_of(m_meta.begin(), m_meta.end(), [](auto const& e) { return e.second.type == L"Taskbar.TaskbarFrame"; });
+    }
+
+    // Once a XAML thread older than the taskbar's has ended, Windows no longer lists the taskbar to a tap that attaches
+    // later: attaching succeeds but reports nothing, until Explorer restarts. Elements added afterwards are still
+    // reported, so the first one leads to the tree it sits in. Queued: its branch may not be in the tree yet.
+    void ScheduleAdoptTree(xaml::DependencyObject const& obj) {
+        try {
+            auto dispatcher = obj.Dispatcher();
+            if (!dispatcher) return;
+            AddRef();
+            try {
+                dispatcher.RunAsync(
+                    winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    [this, weak = winrt::make_weak(obj)]() {
+                        if (auto el = weak.get()) AdoptTree(el);
+                        Release();
+                    });
+            } catch (...) {
+                Release();
+            }
+        } catch (...) {
+        }
+    }
+
+    void AdoptTree(xaml::DependencyObject const& obj) {
+        try {
+            xaml::DependencyObject root = obj;
+            while (auto parent = media::VisualTreeHelper::GetParent(root)) root = parent;
+            std::vector<std::pair<xaml::DependencyObject, TrackedElement>> found;
+            {
+                std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                for (auto const& r : m_adoptedRoots) {
+                    if (auto known = r.get(); known && known == root) return;
+                }
+                m_adoptedRoots.push_back(winrt::make_weak(root));
+            }
+            // Styling adds elements, so everything is collected before anything is styled.
+            CollectInteresting(root, L"", false, found);
+            for (auto const& [el, t] : found) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+                    bool known = std::any_of(m_tracked.begin(), m_tracked.end(), [&el = el](TrackedElement const& k) {
+                        auto cur = k.target.get();
+                        return cur && cur == el;
+                    });
+                    if (known) continue;
+                    m_tracked.push_back(t);
+                }
+                ApplyStyleIfMatch(el, t.type, t.name, t.parentType);
+            }
+        } catch (...) {
+        }
+    }
+
+    static void CollectInteresting(
+        xaml::DependencyObject const& node,
+        std::wstring const& parentType,
+        bool inTaskbarBackground,
+        std::vector<std::pair<xaml::DependencyObject, TrackedElement>>& found) {
+        std::wstring type(winrt::get_class_name(node));
+        std::wstring name;
+        if (auto fe = node.try_as<xaml::FrameworkElement>()) name = fe.Name();
+        std::wstring effectiveParent = inTaskbarBackground ? L"Taskbar.BackgroundControl" : parentType;
+        if (IsInteresting(type, name, effectiveParent)) {
+            found.emplace_back(node, TrackedElement{winrt::make_weak(node), type, name, effectiveParent});
+        }
+        inTaskbarBackground = inTaskbarBackground || name == L"BackgroundControl";
+        int count = media::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < count; ++i) {
+            CollectInteresting(media::VisualTreeHelper::GetChild(node, i), type, inTaskbarBackground, found);
+        }
+    }
+
     void CaptureDispatcher(xaml::DependencyObject const& obj) {
         try {
             std::lock_guard<std::recursive_mutex> lock(m_mutex);
@@ -3361,6 +3434,11 @@ private:
             {
                 std::lock_guard<std::recursive_mutex> lock(m_mutex);
                 m_taskbarFrame = winrt::make_weak(obj);
+            }
+            // Only now is PuwBar really attached: Windows reports success even when the tap never sees the taskbar.
+            if (HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PuwBar.TapReady")) {
+                SetEvent(ready);
+                CloseHandle(ready);
             }
             UpdateMergedDockLayout();
             return;
@@ -4691,6 +4769,8 @@ private:
     winrt::Windows::UI::Core::CoreDispatcher m_dispatcher{nullptr};
     std::unordered_map<InstanceHandle, ElementMeta> m_meta;
     std::vector<TrackedElement> m_tracked;
+    std::atomic<bool> m_adoptTrees{false}; // the taskbar was not listed on attach (ScheduleAdoptTree)
+    std::vector<winrt::weak_ref<xaml::DependencyObject>> m_adoptedRoots;
     std::vector<SavedProp> m_saved;
     std::vector<SavedPropCallback> m_propCallbacks;
     std::vector<SavedSizeCallback> m_sizeCallbacks;

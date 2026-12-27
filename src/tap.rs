@@ -74,6 +74,8 @@ const RELOAD_EVENT_NAME: &str = "Local\\PuwBar.ReloadEvent";
 const RESTORED_EVENT_NAME: &str = "Local\\PuwBar.RestoredEvent";
 /// How long exit waits for Explorer's tap to finish putting the native taskbar back.
 const RESTORE_WAIT_MS: u32 = 2000;
+/// How long the tap gets to report the taskbar before `nudge_taskbar` helps it.
+const TAP_READY_WAIT_MS: u32 = 2000;
 /// UWP flyout hosts that get the tap (Start, Search, Quick Settings, Notifications/Calendar, Jump Lists).
 const AUXILIARY_HOSTS: [&str; 4] = [
     "ShellExperienceHost.exe",
@@ -593,6 +595,7 @@ unsafe fn attach_tap_pid(
     dll_path: &Path,
     ready_event: Option<HANDLE>,
 ) -> Result<(), String> {
+    // Success only means Windows accepted the request: the tap sets `ready_event` once it holds the taskbar.
     let xaml = LoadLibraryExW(
         wide("Windows.UI.Xaml.dll").as_ptr(),
         null_mut(),
@@ -625,7 +628,11 @@ unsafe fn attach_tap_pid(
         );
         if hr >= 0 {
             if let Some(ev) = ready_event {
-                WaitForSingleObject(ev, 2000);
+                let mut attempts = 0;
+                while WaitForSingleObject(ev, TAP_READY_WAIT_MS) == WAIT_TIMEOUT && attempts < 3 {
+                    nudge_taskbar();
+                    attempts += 1;
+                }
             }
             FreeLibrary(xaml);
             return Ok(());
@@ -637,6 +644,38 @@ unsafe fn attach_tap_pid(
         "Không gắn được PuwBar vào XAML (PID {pid}, HRESULT 0x{:08X}).",
         last_hr as u32
     ))
+}
+
+/// Shows a window outside the screen for a moment, so Explorer adds a button to the taskbar. A tap that Windows did not
+/// list the taskbar to finds it through that new element.
+unsafe fn nudge_taskbar() {
+    let hwnd = CreateWindowExW(
+        WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
+        wide("STATIC").as_ptr(),
+        wide("PuwBar").as_ptr(),
+        WS_POPUP,
+        -32000,
+        -32000,
+        1,
+        1,
+        null_mut(),
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    );
+    if hwnd.is_null() {
+        return;
+    }
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    let mut msg: MSG = std::mem::zeroed();
+    while std::time::Instant::now() < until {
+        while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&msg);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    DestroyWindow(hwnd);
 }
 
 unsafe fn attach_tap(dll_path: &Path, ready_event: HANDLE) -> Result<(), String> {
