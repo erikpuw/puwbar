@@ -1,5 +1,6 @@
 use crate::desktop::wide;
 use crate::lang::Lang;
+use crate::text::Text;
 use std::{
     mem::size_of,
     os::windows::process::CommandExt,
@@ -78,6 +79,13 @@ const RESTORED_EVENT_NAME: &str = "Local\\PuwBar.RestoredEvent";
 const RESTORE_WAIT_MS: u32 = 2000;
 /// How long the tap gets to report the taskbar before `nudge_taskbar` helps it.
 const TAP_READY_WAIT_MS: u32 = 2000;
+/// Windows numbers the XAML threads of a process from 1 up and never reuses a number, so in an Explorer that has opened
+/// and closed many of them the taskbar can have a high one. A number nobody has costs about 0.1 ms.
+const EXPLORER_XAML_THREADS: u32 = 1000;
+/// The other hosts have few XAML threads, and one that refuses the tap is asked again every two seconds.
+const HOST_XAML_THREADS: u32 = 32;
+/// HRESULT of ERROR_NOT_FOUND: no XAML thread has that number.
+const NOT_FOUND: i32 = 0x8007_0490u32 as i32;
 /// PuwBar comes back after a crash only if it ran at least this long, so a crash at startup cannot loop.
 const RELAUNCH_MIN_UPTIME: Duration = Duration::from_secs(60);
 /// Checks for a new Explorer: Windows does not deliver `TaskbarCreated` to an elevated PuwBar.
@@ -608,37 +616,55 @@ unsafe fn find_auxiliary_host_pids() -> [u32; AUXILIARY_HOSTS.len()] {
     found
 }
 
-unsafe fn explorer_pid() -> Result<u32, String> {
+unsafe fn explorer_pid() -> Option<u32> {
     let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
-    if tray.is_null() {
-        return Err("Không tìm thấy taskbar Windows (Shell_TrayWnd).".into());
-    }
     let mut pid = 0u32;
     GetWindowThreadProcessId(tray, &mut pid);
-    if pid == 0 {
-        return Err("Không đọc được PID của explorer.exe.".into());
-    }
-    Ok(pid)
+    (pid != 0).then_some(pid)
 }
 
+/// The last Windows error as a failed HRESULT.
+unsafe fn last_error() -> i32 {
+    (GetLastError() & 0xFFFF | 0x8007_0000) as i32
+}
+
+/// Calls `open` with the name of each XAML thread's connection, from 1 to `limit`, until one is accepted. When none is,
+/// returns the first answer other than "no such thread", which says more.
+fn open_first_connection(limit: u32, mut open: impl FnMut(&str) -> i32) -> Result<(), i32> {
+    let mut error = NOT_FOUND;
+    for number in 1..=limit {
+        let hr = open(&format!("VisualDiagConnection{number}"));
+        if hr >= 0 {
+            return Ok(());
+        }
+        if error == NOT_FOUND {
+            error = hr;
+        }
+    }
+    Err(error)
+}
+
+/// Success only means Windows accepted the request: the tap sets `ready_event` once it holds the taskbar. An error is the
+/// HRESULT.
 unsafe fn attach_tap_pid(
     pid: u32,
     dll_path: &Path,
     ready_event: Option<HANDLE>,
-) -> Result<(), String> {
-    // Success only means Windows accepted the request: the tap sets `ready_event` once it holds the taskbar.
+    xaml_threads: u32,
+) -> Result<(), i32> {
     let xaml = LoadLibraryExW(
         wide("Windows.UI.Xaml.dll").as_ptr(),
         null_mut(),
         LOAD_LIBRARY_SEARCH_SYSTEM32,
     );
     if xaml.is_null() {
-        return Err("Không nạp được Windows.UI.Xaml.dll.".into());
+        return Err(last_error());
     }
     let proc = GetProcAddress(xaml, c"InitializeXamlDiagnosticsEx".as_ptr().cast());
     let Some(proc) = proc else {
+        let error = last_error();
         FreeLibrary(xaml);
-        return Err("Không tìm thấy InitializeXamlDiagnosticsEx trong Windows.UI.Xaml.dll.".into());
+        return Err(error);
     };
     let init: InitXamlDiagExFn = std::mem::transmute(proc);
     let dll_w = wide(&dll_path.to_string_lossy());
@@ -646,35 +672,18 @@ unsafe fn attach_tap_pid(
         ResetEvent(ev);
     }
 
-    let mut last_hr = -1i32;
-    for idx in 1..=32 {
-        let endpoint = wide(&format!("VisualDiagConnection{idx}"));
-        let hr = init(
-            endpoint.as_ptr(),
-            pid,
-            null(),
-            dll_w.as_ptr(),
-            CLSID_PUWBAR_TAP,
-            null(),
-        );
-        if hr >= 0 {
-            if let Some(ev) = ready_event {
-                let mut attempts = 0;
-                while WaitForSingleObject(ev, TAP_READY_WAIT_MS) == WAIT_TIMEOUT && attempts < 3 {
-                    nudge_taskbar();
-                    attempts += 1;
-                }
-            }
-            FreeLibrary(xaml);
-            return Ok(());
+    let opened = open_first_connection(xaml_threads, |name| {
+        init(wide(name).as_ptr(), pid, null(), dll_w.as_ptr(), CLSID_PUWBAR_TAP, null())
+    });
+    if let (Ok(()), Some(ev)) = (opened, ready_event) {
+        let mut attempts = 0;
+        while WaitForSingleObject(ev, TAP_READY_WAIT_MS) == WAIT_TIMEOUT && attempts < 3 {
+            nudge_taskbar();
+            attempts += 1;
         }
-        last_hr = hr;
     }
     FreeLibrary(xaml);
-    Err(format!(
-        "Không gắn được PuwBar vào XAML (PID {pid}, HRESULT 0x{:08X}).",
-        last_hr as u32
-    ))
+    opened
 }
 
 /// Shows a window outside the screen for a moment, so Explorer adds a button to the taskbar. A tap that Windows did not
@@ -709,9 +718,19 @@ unsafe fn nudge_taskbar() {
     DestroyWindow(hwnd);
 }
 
-unsafe fn attach_tap(dll_path: &Path, ready_event: HANDLE) -> Result<(), String> {
-    let pid = explorer_pid()?;
-    attach_tap_pid(pid, dll_path, Some(ready_event))
+unsafe fn attach_tap(dll_path: &Path, ready_event: HANDLE) -> Result<(), i32> {
+    let pid = explorer_pid().ok_or(NOT_FOUND)?;
+    attach_tap_pid(pid, dll_path, Some(ready_event), EXPLORER_XAML_THREADS)
+}
+
+/// What to tell the user when the tap could not be attached. `other_taskbar`: there is a taskbar, but without the XAML of
+/// Windows 11's own, as when a tool has brought the older one back.
+fn attach_error_text(t: &Text, error: i32, other_taskbar: bool) -> String {
+    if other_taskbar {
+        t.other_taskbar.to_string()
+    } else {
+        t.attach_failed.replace("{code}", &format!("0x{error:08X}"))
+    }
 }
 
 fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::thread::JoinHandle<()> {
@@ -723,7 +742,7 @@ fn spawn_auxiliary_hosts_watcher(dll_path: PathBuf, stop_event: HANDLE) -> std::
             let pids = find_auxiliary_host_pids();
             for (i, pid) in pids.into_iter().enumerate() {
                 if pid != 0 {
-                    if pid != attached[i] && attach_tap_pid(pid, &dll_path, None).is_ok() {
+                    if pid != attached[i] && attach_tap_pid(pid, &dll_path, None, HOST_XAML_THREADS).is_ok() {
                         attached[i] = pid;
                     }
                 } else {
@@ -808,7 +827,7 @@ unsafe fn attach_tap_with_retry(
     dll_path: &Path,
     ready_event: HANDLE,
     max_wait: Duration,
-) -> Result<(), String> {
+) -> Result<(), i32> {
     let deadline = std::time::Instant::now() + max_wait;
     // Wait tightly for Explorer's XAML taskbar bridge before probing COM endpoints.
     while !explorer_xaml_ready() && std::time::Instant::now() < deadline {
@@ -1208,7 +1227,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
 /// Explorer restarted: re-adds the tray icon and attaches the tap to the new process. Does nothing for the Explorer that
 /// already has the tap, and is tried again by the timer when it fails.
 unsafe fn follow_explorer(hwnd: HWND) {
-    let Ok(pid) = explorer_pid() else { return };
+    let Some(pid) = explorer_pid() else { return };
     if pid == EXPLORER_PID.with(|p| p.get()) {
         return;
     }
@@ -1351,7 +1370,10 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS);
         let attach_res = attach_tap_with_retry(&dll_path, ready_event, Duration::from_secs(30));
         SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
-        attach_res?;
+        attach_res.map_err(|error| {
+            let other_taskbar = explorer_pid().is_some() && !explorer_xaml_ready();
+            attach_error_text(read_lang().text(), error, other_taskbar)
+        })?;
         EXPLORER_PID.with(|p| p.set(explorer_pid().unwrap_or(0)));
 
         refresh_autostart();
@@ -1443,6 +1465,28 @@ mod tests {
             !xml.contains("<Delay>"),
             "taskbar must start before delayed startup apps"
         );
+    }
+
+    #[test]
+    fn a_taskbar_with_a_high_xaml_thread_number_is_found() {
+        let taskbar = |name: &str| if name == "VisualDiagConnection41" { 0 } else { NOT_FOUND };
+        assert_eq!(open_first_connection(EXPLORER_XAML_THREADS, taskbar), Ok(()));
+        assert_eq!(open_first_connection(HOST_XAML_THREADS, taskbar), Err(NOT_FOUND));
+
+        const DENIED: i32 = 0x8007_0005u32 as i32;
+        let refused = |name: &str| if name == "VisualDiagConnection2" { DENIED } else { NOT_FOUND };
+        assert_eq!(open_first_connection(EXPLORER_XAML_THREADS, refused), Err(DENIED), "the telling error is kept");
+    }
+
+    #[test]
+    fn a_failed_attach_is_explained_in_every_language() {
+        for lang in Lang::ALL {
+            let t = lang.text();
+            let failed = attach_error_text(t, NOT_FOUND, false);
+            assert!(failed.contains("0x80070490") && !failed.contains('{'), "{lang:?}: {failed}");
+            let other = attach_error_text(t, NOT_FOUND, true);
+            assert!(other.contains("StartAllBack") && other.contains("ExplorerPatcher"), "{lang:?}: {other}");
+        }
     }
 
     #[test]

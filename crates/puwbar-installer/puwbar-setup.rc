@@ -13,12 +13,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "erikpuw"
             VALUE "FileDescription",  "PuwBar Setup - Floating Frosted Glass Taskbar Installer"
-            VALUE "FileVersion",      "1.0.33.0"
+            VALUE "FileVersion",      "1.0.34.0"
             VALUE "InternalName",     "puwbar-setup.exe"
             VALUE "LegalCopyright",   "Copyright (c) 2026 erikpuw (MIT)"
             VALUE "OriginalFilename", "puwbar-setup.exe"
             VALUE "ProductName",      "PuwBar Setup"
-            VALUE "ProductVersion",   "1.0.33"
+            VALUE "ProductVersion",   "1.0.34"
         END
     END
     BLOCK "VarFileInfo"

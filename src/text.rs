@@ -1,4 +1,4 @@
-//! Every translated string of the tray menu and the settings window.
+//! Every translated string of the tray menu, the settings window and the box shown when the taskbar cannot be styled.
 //! `Text` has one field per string, so a language with a missing translation does not compile.
 
 use crate::lang::Lang;
@@ -25,6 +25,10 @@ pub(crate) struct Text {
     pub about_body: &'static str,
     pub author: &'static str,
     pub exit: &'static str,
+    // Error box when the taskbar cannot be styled
+    pub other_taskbar: &'static str,
+    /// `{code}` is the Windows error code.
+    pub attach_failed: &'static str,
     // Page names and hints
     pub version: &'static str,
     pub overview: &'static str,
@@ -89,6 +93,8 @@ const VI: Text = Text {
     about_body: "Tùy biến thanh taskbar gốc Windows 11 thành các cụm kính mờ nổi, giữ nguyên toàn bộ tính năng và system tray gốc.",
     author: "Tác giả",
     exit: "Thoát PuwBar",
+    other_taskbar: "PuwBar chỉ chạy với taskbar của Windows 11, còn máy này đang dùng loại taskbar khác.\n\nNếu đang dùng StartAllBack, ExplorerPatcher hoặc mod Windhawk đổi taskbar, bạn hãy tắt đi rồi mở lại PuwBar. PuwBar không chạy trên Windows 10.",
+    attach_failed: "PuwBar không kết nối được với taskbar.\n\nBạn mở Task Manager, khởi động lại Windows Explorer rồi mở lại PuwBar.\n\nMã lỗi: {code}",
     version: "Phiên bản",
     overview: "Tổng quan",
     overview_hint: "Tình trạng hiện tại của PuwBar. Bấm một thẻ để chỉnh phần đó.",
@@ -164,6 +170,8 @@ const EN: Text = Text {
     about_body: "Styles the native Windows 11 taskbar into floating frosted glass pills while keeping all native taskbar and system tray features.",
     author: "Author",
     exit: "Exit PuwBar",
+    other_taskbar: "PuwBar works with the Windows 11 taskbar, and this PC is using a different one.\n\nIf you use StartAllBack, ExplorerPatcher or a Windhawk mod that changes the taskbar, turn it off and open PuwBar again. PuwBar does not run on Windows 10.",
+    attach_failed: "PuwBar could not connect to the taskbar.\n\nOpen Task Manager, restart Windows Explorer, then open PuwBar again.\n\nError code: {code}",
     version: "Version",
     overview: "Overview",
     overview_hint: "How PuwBar is set up now. Click a card to change that part.",
@@ -239,6 +247,8 @@ const ZH: Text = Text {
     about_body: "将 Windows 11 原生任务栏变为悬浮的毛玻璃胶囊，同时保留任务栏和系统托盘的全部原生功能。",
     author: "作者",
     exit: "退出 PuwBar",
+    other_taskbar: "PuwBar 只支持 Windows 11 自带的任务栏，而这台电脑正在使用另一种任务栏。\n\n如果你在使用 StartAllBack、ExplorerPatcher 或修改任务栏的 Windhawk 模组，请先将其关闭，再重新打开 PuwBar。PuwBar 不支持 Windows 10。",
+    attach_failed: "PuwBar 无法连接到任务栏。\n\n请打开任务管理器，重新启动 Windows 资源管理器，然后再次打开 PuwBar。\n\n错误代码：{code}",
     version: "版本",
     overview: "概览",
     overview_hint: "PuwBar 的当前状态。点击卡片即可调整对应项目。",
@@ -314,6 +324,8 @@ const JA: Text = Text {
     about_body: "Windows 11 標準のタスクバーを、浮かんだすりガラスのピルに変えます。タスクバーとシステムトレイの標準機能はすべてそのまま使えます。",
     author: "作者",
     exit: "PuwBar を終了",
+    other_taskbar: "PuwBar は Windows 11 標準のタスクバー専用ですが、この PC では別のタスクバーが使われています。\n\nStartAllBack、ExplorerPatcher、またはタスクバーを変更する Windhawk の Mod を使っている場合は、オフにしてから PuwBar を開き直してください。PuwBar は Windows 10 では動作しません。",
+    attach_failed: "PuwBar をタスクバーに接続できませんでした。\n\nタスク マネージャーでエクスプローラーを再起動してから、PuwBar を開き直してください。\n\nエラー コード: {code}",
     version: "バージョン",
     overview: "概要",
     overview_hint: "PuwBar の現在の状態です。カードをクリックすると変更できます。",
@@ -389,6 +401,8 @@ const KO: Text = Text {
     about_body: "Windows 11 기본 작업 표시줄을 떠 있는 반투명 유리 모양으로 바꿉니다. 작업 표시줄과 시스템 트레이의 기본 기능은 모두 그대로 유지됩니다.",
     author: "제작자",
     exit: "PuwBar 종료",
+    other_taskbar: "PuwBar는 Windows 11 기본 작업 표시줄에서만 작동하는데, 이 PC는 다른 작업 표시줄을 사용하고 있습니다.\n\nStartAllBack, ExplorerPatcher 또는 작업 표시줄을 바꾸는 Windhawk 모드를 사용 중이라면 끈 다음 PuwBar를 다시 여세요. PuwBar는 Windows 10에서 작동하지 않습니다.",
+    attach_failed: "PuwBar를 작업 표시줄에 연결하지 못했습니다.\n\n작업 관리자에서 Windows 탐색기를 다시 시작한 다음 PuwBar를 다시 여세요.\n\n오류 코드: {code}",
     version: "버전",
     overview: "개요",
     overview_hint: "PuwBar의 현재 상태입니다. 카드를 클릭하면 해당 항목을 변경할 수 있습니다.",
@@ -464,6 +478,8 @@ const TH: Text = Text {
     about_body: "เปลี่ยนแถบงานเดิมของ Windows 11 ให้เป็นกระจกฝ้าแบบลอย โดยยังใช้ฟีเจอร์เดิมของแถบงานและถาดระบบได้ครบทุกอย่าง",
     author: "ผู้พัฒนา",
     exit: "ออกจาก PuwBar",
+    other_taskbar: "PuwBar ใช้ได้กับแถบงานของ Windows 11 เท่านั้น แต่พีซีเครื่องนี้กำลังใช้แถบงานแบบอื่น\n\nหากใช้ StartAllBack, ExplorerPatcher หรือม็อดของ Windhawk ที่เปลี่ยนแถบงาน ให้ปิดก่อน แล้วเปิด PuwBar อีกครั้ง PuwBar ใช้กับ Windows 10 ไม่ได้",
+    attach_failed: "PuwBar เชื่อมต่อกับแถบงานไม่ได้\n\nเปิดตัวจัดการงาน รีสตาร์ต Windows Explorer แล้วเปิด PuwBar อีกครั้ง\n\nรหัสข้อผิดพลาด: {code}",
     version: "เวอร์ชัน",
     overview: "ภาพรวม",
     overview_hint: "สถานะปัจจุบันของ PuwBar คลิกการ์ดเพื่อปรับส่วนนั้น",
