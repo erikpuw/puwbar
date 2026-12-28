@@ -88,7 +88,8 @@ static constexpr uint32_t WIDGET_CPU = 1u << 0;
 static constexpr uint32_t WIDGET_RAM = 1u << 1;
 static constexpr uint32_t WIDGET_NET = 1u << 2;
 static constexpr uint32_t WIDGET_GPU = 1u << 3;
-static constexpr uint32_t WIDGET_ALL = WIDGET_CPU | WIDGET_RAM | WIDGET_NET | WIDGET_GPU;
+static constexpr uint32_t WIDGET_DISK = 1u << 4;
+static constexpr uint32_t WIDGET_ALL = WIDGET_CPU | WIDGET_RAM | WIDGET_NET | WIDGET_GPU | WIDGET_DISK;
 
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
@@ -2094,6 +2095,7 @@ struct WidgetStats { // written by puwbar.exe (src/widget.rs); -1 while unknown
     volatile LONG gpu;
     volatile LONG down; // bytes per second
     volatile LONG up;
+    volatile LONG disk; // free megabytes
 };
 static HANDLE g_widgetMap = nullptr;
 static WidgetStats* g_widgetStats = nullptr;
@@ -2123,7 +2125,7 @@ static constexpr double kWidgetPad = 12.0;
 static constexpr double kWidgetItemGap = 8.0;
 // Room for the longest value is kept free at the end of every item, so the padding there is that much smaller.
 static constexpr double kWidgetEndPad = 6.0;
-static constexpr double kWidgetGap = 6.0;
+static constexpr double kWidgetGap = 6.0; // to the taskbar's own pills; the widgets sit closer to each other (PlaceWidgets)
 static constexpr ULONGLONG kWidgetMoveMs = 180; // away for this long, or until a running dock slide ends, while they change sides
 
 static winrt::hstring PercentText(LONG percent) {
@@ -2131,24 +2133,20 @@ static winrt::hstring PercentText(LONG percent) {
     return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
 }
 
-static winrt::hstring RateText(LONG bytes) {
-    if (bytes < 0) return L"\u2013";
-    wchar_t const* unit = L" KB";
-    double v = bytes / 1024.0;
-    if (v >= 999.5) {
-        v /= 1024.0;
-        unit = L" MB";
-    }
-    if (v >= 999.5) {
-        v /= 1024.0;
-        unit = L" GB";
-    }
-    if (unit[1] == L'K' || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + unit);
+// `v` counts units[unit]; at most three digits come out.
+static winrt::hstring SizeText(double v, size_t unit) {
+    static constexpr wchar_t const* units[] = {L" KB", L" MB", L" GB", L" TB"};
+    if (v < 0.0) return L"\u2013";
+    for (; v >= 999.5 && unit + 1 < ARRAYSIZE(units); ++unit) v /= 1024.0;
+    if (unit == 0 || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + units[unit]);
     wchar_t point[4] = L".";
     GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, point, ARRAYSIZE(point));
     long tenths = std::lround(v * 10.0);
-    return winrt::hstring(std::to_wstring(tenths / 10) + point + std::to_wstring(tenths % 10) + unit);
+    return winrt::hstring(std::to_wstring(tenths / 10) + point + std::to_wstring(tenths % 10) + units[unit]);
 }
+
+static winrt::hstring RateText(LONG bytes) { return SizeText(bytes / 1024.0, 0); }
+static winrt::hstring SpaceText(LONG megabytes) { return SizeText(megabytes, 1); }
 
 static void ClearWidgets() {
     try {
@@ -2218,6 +2216,7 @@ static bool EnsureWidgets() {
         {WIDGET_NET, {MakeWidgetItem(&WidgetStats::down, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
                       MakeWidgetItem(&WidgetStats::up, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")}},
         {WIDGET_GPU, {MakeWidgetItem(&WidgetStats::gpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")}},
+        {WIDGET_DISK, {MakeWidgetItem(&WidgetStats::disk, SpaceText, L"\uEDA2", 16.0, L"Disk", L"888 GB")}},
     };
     for (auto& pill : pills) {
         pill.row = controls::StackPanel{};
@@ -2246,7 +2245,7 @@ static bool EnsureWidgets() {
 // Where each widget pill starts along a horizontal bar (root DIP), or a negative number when it does not show; worked out
 // from where the glass ends up once every slide is over. Centred apps: just before them. Apps at the start: before the tray, or after
 // it when it is merged with them.
-static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double winW, double appsLeft, double appsRight,
+static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, double winW, double appsLeft, double appsRight,
                                         double trayLeft, double trayRight,
                                         std::vector<winrt::Windows::Foundation::Rect> const& extras) {
     std::vector<double> at(g_widgetPills.size(), -1.0);
@@ -2280,17 +2279,22 @@ static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double winW, dou
             hi = from - kWidgetGap;
         }
     }
+    // Only a hairline parts the widgets, so everything here is in whole pixels: rounding must not close it.
+    lo = std::round(lo * scale) / scale;
+    hi = std::round(hi * scale) / scale;
+    double hairline = (std::max)(1.0, std::round(scale)) / scale;
     for (size_t i = 0; i < at.size(); ++i) {
-        if (!(cfg.widgets & g_widgetPills[i].bit)) continue;
-        double width = g_widgetPills[i].width;
+        auto& pill = g_widgetPills[i];
+        if (!(cfg.widgets & pill.bit)) continue;
+        pill.width = std::ceil(pill.width * scale - 0.01) / scale;
         // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
-        if (hi - lo < width + (g_widgetPills[i].shown ? 0.0 : 8.0)) break;
+        if (hi - lo < pill.width + (pill.shown ? 0.0 : 8.0)) break;
         if (side == 2) {
             at[i] = lo;
-            lo += width + gap;
+            lo += pill.width + hairline;
         } else {
-            at[i] = hi - width;
-            hi -= width + gap;
+            at[i] = hi - pill.width;
+            hi -= pill.width + hairline;
         }
     }
     return at;
@@ -2701,7 +2705,7 @@ static void PublishLiquidPills() {
                 if (!vertical && hasAppsPill) {
                     double left = slide.valid ? slide.finalMin : appsX0 + 4.0;
                     double right = slide.valid ? slide.finalMax : appsX1 - 4.0;
-                    at = PlaceWidgets(cfg, winW, left - 2.0, right + 2.0, trayLeft, trayRight, extraRects);
+                    at = PlaceWidgets(cfg, scale, winW, left - 2.0, right + 2.0, trayLeft, trayRight, extraRects);
                 }
                 bool centred = g_widgetSide == 0;
                 g_widgetOnTray = !centred && trayInApps;

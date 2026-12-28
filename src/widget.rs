@@ -9,17 +9,19 @@ use windows_sys::Wdk::Graphics::Direct3D::*;
 use windows_sys::Win32::Foundation::{FILETIME, LUID};
 use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 pub(crate) const CPU: u32 = 1 << 0;
 pub(crate) const RAM: u32 = 1 << 1;
 pub(crate) const NETWORK: u32 = 1 << 2;
 pub(crate) const GPU: u32 = 1 << 3;
-pub(crate) const ALL: u32 = CPU | RAM | NETWORK | GPU;
+pub(crate) const DISK: u32 = 1 << 4;
+pub(crate) const ALL: u32 = CPU | RAM | NETWORK | GPU | DISK;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
-/// All but the memory load is the difference of two readings; the second one comes this soon after switching it on.
+/// All but the memory load and the disk are the difference of two readings; the second one comes this soon after switching it on.
 const FIRST_SAMPLE: Duration = Duration::from_millis(500);
 /// Shown as a dash.
 const UNKNOWN: i32 = -1;
@@ -34,6 +36,8 @@ struct Stats {
     /// Bytes per second.
     down: AtomicI32,
     up: AtomicI32,
+    /// Free megabytes.
+    disk: AtomicI32,
 }
 
 static WIDGETS: AtomicU32 = AtomicU32::new(0);
@@ -76,6 +80,7 @@ fn sample(stats: &Stats) {
         processor = now;
 
         stats.ram.store(if on & RAM != 0 { memory_load() } else { UNKNOWN }, Ordering::Relaxed);
+        stats.disk.store(if on & DISK != 0 { disk_free() } else { UNKNOWN }, Ordering::Relaxed);
 
         let now = if on & NETWORK != 0 { network_bytes() } else { None };
         let (down, up) = match (&network, &now) {
@@ -202,6 +207,20 @@ fn memory_load() -> i32 {
     status.dwMemoryLoad as i32
 }
 
+/// Free megabytes on the drive Windows is on.
+fn disk_free() -> i32 {
+    let mut windows = [0u16; 260];
+    let mut free = 0u64;
+    let ok = unsafe {
+        GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32);
+        GetDiskFreeSpaceExW(windows.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    if ok == 0 {
+        return UNKNOWN;
+    }
+    i32::try_from(free >> 20).unwrap_or(i32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +244,7 @@ mod tests {
     #[test]
     fn windows_reports_plausible_numbers() {
         assert!((1..=100).contains(&memory_load()));
+        assert!(disk_free() > 0);
         let (idle, total) = processor_times();
         assert!(total > 0 && idle <= total);
         assert!(network_bytes().is_some());

@@ -51,7 +51,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 382.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 448.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -1260,7 +1260,8 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
 }
 
 unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
-    for (i, ((name, desc), bit)) in p.s.widget_names.iter().zip([widget::CPU, widget::RAM, widget::NETWORK, widget::GPU]).enumerate() {
+    let bits = [widget::CPU, widget::RAM, widget::NETWORK, widget::GPU, widget::DISK];
+    for (i, ((name, desc), bit)) in p.s.widget_names.iter().zip(bits).enumerate() {
         let r = (CX, 128.0 + i as f32 * 66.0, CW, 56.0);
         let act = Act::Widget(bit);
         let hov = p.hov(act);
