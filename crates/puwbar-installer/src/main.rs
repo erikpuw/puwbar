@@ -874,13 +874,11 @@ fn main() {
             create_desktop: false,
             enable_startup_task: true,
         };
-        let _ = perform_install(&opts);
-        return;
+        std::process::exit(i32::from(perform_install(&opts).is_err()));
     }
     if args.iter().any(|a| a == "--silent-uninstall") {
         let dir = current_install_dir();
-        let _ = perform_uninstall(&dir);
-        return;
+        std::process::exit(i32::from(perform_uninstall(&dir).is_err()));
     }
 
     let mode = if self_is_uninstaller || args.iter().any(|a| a == "--uninstall") {
