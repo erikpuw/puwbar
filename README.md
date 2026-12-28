@@ -88,7 +88,7 @@ Merge the tray with the taskbar, split it into groups, or do both.
 | **Lightweight** | Uses very little memory and almost no CPU when idle. |
 | **Windows features** | Tray icons, hidden icons, right-click menus, Start and window previews work as usual. |
 | **Position** | Follows your Windows settings, on any screen edge, aligned left or center. |
-| **Widgets** | Show processor, memory, network and graphics use on glass pills beside the taskbar. Processor and memory share one pill. Network and graphics each get their own. Off by default. Turn each one on in **Settings → Widgets**. The pills hide one by one when the taskbar runs out of room. They also hide when it sits on the left or right edge of the screen. |
+| **Widgets** | Show processor, memory, network and graphics use on glass pills beside the taskbar. Each one gets its own pill. Off by default. Turn each one on in **Settings → Widgets**. The pills hide one by one when the taskbar runs out of room. They also hide when it sits on the left or right edge of the screen. |
 | **Languages** | Vietnamese, English, Simplified Chinese, Japanese, Korean and Thai. A new install starts in your Windows display language. Switch in **Settings → System**. |
 | **Start with Windows** | Asks for administrator permission once so it can start right at sign-in. If you decline, it still starts, just a little later. |
 | **Exit** | Right-click the tray icon and choose **Exit PuwBar** to get the default taskbar back. If you cannot reach the icon, press `Ctrl+Alt+Shift+X`. |

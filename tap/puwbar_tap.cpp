@@ -2086,8 +2086,8 @@ static void AlignOverflowPopupToChevron() {
     }
 }
 
-// The widgets: extra pills of the current glass beside the taskbar's own. Processor and memory share one; every other
-// widget has its own. Their text sits on a canvas of PuwBar's own, like the glass; nothing of Windows moves for them.
+// The widgets: extra pills of the current glass beside the taskbar's own, one for each widget. Their text sits on a canvas
+// of PuwBar's own, like the glass; nothing of Windows moves for them.
 struct WidgetStats { // written by puwbar.exe (src/widget.rs); -1 while unknown
     volatile LONG cpu; // percent
     volatile LONG ram;
@@ -2098,7 +2098,6 @@ struct WidgetStats { // written by puwbar.exe (src/widget.rs); -1 while unknown
 static HANDLE g_widgetMap = nullptr;
 static WidgetStats* g_widgetStats = nullptr;
 struct WidgetItem {
-    uint32_t bit = 0;
     volatile LONG WidgetStats::* stat = nullptr;
     winrt::hstring (*format)(LONG) = nullptr;
     controls::StackPanel root{nullptr};
@@ -2106,8 +2105,10 @@ struct WidgetItem {
     double width = 0.0;
 };
 struct WidgetPill {
-    controls::StackPanel row{nullptr};
+    uint32_t bit = 0; // WIDGET_*
     std::vector<WidgetItem> items;
+    controls::StackPanel row{nullptr};
+    double width = 0.0;
     double left = 0.0; // on g_widgetCanvas, DIP
     bool shown = false;
 };
@@ -2172,10 +2173,9 @@ static void ClearWidgets() {
     g_widgetMap = nullptr;
 }
 
-static WidgetItem MakeWidgetItem(uint32_t bit, volatile LONG WidgetStats::* stat, winrt::hstring (*format)(LONG),
-                                 wchar_t const* icon, double iconSize, wchar_t const* name, wchar_t const* longest) {
+static WidgetItem MakeWidgetItem(volatile LONG WidgetStats::* stat, winrt::hstring (*format)(LONG), wchar_t const* icon,
+                                 double iconSize, wchar_t const* name, wchar_t const* longest) {
     WidgetItem it;
-    it.bit = bit;
     it.stat = stat;
     it.format = format;
     it.root = controls::StackPanel{};
@@ -2211,19 +2211,25 @@ static bool EnsureWidgets() {
     controls::Grid::SetColumnSpan(canvas, 64);
     media::TranslateTransform follow;
     canvas.RenderTransform(follow);
-    // 16 is the size of the tray icons.
-    std::vector<WidgetPill> pills(3);
-    pills[0].items = {MakeWidgetItem(WIDGET_CPU, &WidgetStats::cpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%"),
-                      MakeWidgetItem(WIDGET_RAM, &WidgetStats::ram, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")};
-    pills[1].items = {MakeWidgetItem(WIDGET_NET, &WidgetStats::down, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
-                      MakeWidgetItem(WIDGET_NET, &WidgetStats::up, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")};
-    pills[2].items = {MakeWidgetItem(WIDGET_GPU, &WidgetStats::gpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")};
+    // 16 is the size of the tray icons. Memory is the nearest, so the two read processor, memory before centred apps.
+    std::vector<WidgetPill> pills{
+        {WIDGET_RAM, {MakeWidgetItem(&WidgetStats::ram, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")}},
+        {WIDGET_CPU, {MakeWidgetItem(&WidgetStats::cpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")}},
+        {WIDGET_NET, {MakeWidgetItem(&WidgetStats::down, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
+                      MakeWidgetItem(&WidgetStats::up, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")}},
+        {WIDGET_GPU, {MakeWidgetItem(&WidgetStats::gpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")}},
+    };
     for (auto& pill : pills) {
         pill.row = controls::StackPanel{};
         pill.row.Orientation(controls::Orientation::Horizontal);
         pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
+        pill.row.Spacing(kWidgetItemGap);
         pill.row.Visibility(xaml::Visibility::Collapsed);
-        for (auto const& it : pill.items) pill.row.Children().Append(it.root);
+        pill.width = kWidgetPad + kWidgetEndPad + kWidgetItemGap * (pill.items.size() - 1);
+        for (auto const& it : pill.items) {
+            pill.row.Children().Append(it.root);
+            pill.width += it.width;
+        }
         canvas.Children().Append(pill.row);
     }
     // Above the glass, which is the first child, and under everything of Windows.
@@ -2235,15 +2241,6 @@ static bool EnsureWidgets() {
     g_widgetFollow = follow;
     g_widgetPills = std::move(pills);
     return true;
-}
-
-// Zero when nothing on this pill is switched on.
-static double WidgetWidth(WidgetPill const& pill, uint32_t widgets) {
-    double w = 0.0;
-    for (auto const& it : pill.items) {
-        if (widgets & it.bit) w += it.width + (w > 0.0 ? kWidgetItemGap : 0.0);
-    }
-    return w > 0.0 ? w + kWidgetPad + kWidgetEndPad : 0.0;
 }
 
 // Where each widget pill starts along a horizontal bar (root DIP), or a negative number when it does not show; worked out
@@ -2284,8 +2281,8 @@ static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double winW, dou
         }
     }
     for (size_t i = 0; i < at.size(); ++i) {
-        double width = WidgetWidth(g_widgetPills[i], cfg.widgets);
-        if (width <= 0.0) continue;
+        if (!(cfg.widgets & g_widgetPills[i].bit)) continue;
+        double width = g_widgetPills[i].width;
         // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
         if (hi - lo < width + (g_widgetPills[i].shown ? 0.0 : 8.0)) break;
         if (side == 2) {
@@ -2334,22 +2331,12 @@ static void AnchorWidgets(xaml::UIElement const& start, float maxLeft) {
 }
 
 // Puts the numbers on a widget's pill, or hides them when it does not show.
-static void SyncWidgetPill(WidgetPill& pill, uint32_t widgets, xaml::ElementTheme theme, double top, double height) {
-    auto show = [](xaml::UIElement const& el, bool on) {
-        auto want = on ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
-        if (el.Visibility() != want) el.Visibility(want);
-    };
-    show(pill.row, pill.shown);
+static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double top, double height) {
+    auto want = pill.shown ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+    if (pill.row.Visibility() != want) pill.row.Visibility(want);
     if (!pill.shown) return;
     if (pill.row.RequestedTheme() != theme) pill.row.RequestedTheme(theme);
-    bool first = true;
     for (auto const& it : pill.items) {
-        bool on = (widgets & it.bit) != 0;
-        show(it.root, on);
-        if (!on) continue;
-        double left = first ? 0.0 : kWidgetItemGap;
-        first = false;
-        if (it.root.Margin().Left != left) it.root.Margin(xaml::Thickness{left, 0.0, 0.0, 0.0});
         auto text = it.format(g_widgetStats ? g_widgetStats->*it.stat : -1);
         if (it.value.Text() != text) it.value.Text(text);
     }
@@ -2728,11 +2715,11 @@ static void PublishLiquidPills() {
                     pill.shown = at[i] >= 0.0 && rects.size() < kLiquidMaxPills;
                     if (pill.shown) {
                         double from = at[i] + (centred ? appsToGo : 0.0);
-                        rects.push_back(makeRawDipPill(from, topIn, from + WidgetWidth(pill, cfg.widgets), bottom));
+                        rects.push_back(makeRawDipPill(from, topIn, from + pill.width, bottom));
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
                     }
-                    SyncWidgetPill(pill, cfg.widgets, theme, topIn - base.Y, bottom - topIn);
+                    SyncWidgetPill(pill, theme, topIn - base.Y, bottom - topIn);
                 }
             }
         } catch (...) {
