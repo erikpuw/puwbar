@@ -56,6 +56,24 @@ const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 382.0, 340.0, 494.0];
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
 }
+
+/// Length of the scrollbar, which runs beside the scrolling body only, below the title and the close button.
+const BAR_H: f32 = H - 12.0 - BODY_TOP;
+/// Width of the strip along the window edge that takes the mouse for the thin scrollbar.
+const BAR_HIT_W: f32 = 18.0;
+
+/// Screen y and height of the scrollbar thumb, on a page that scrolls.
+fn scroll_thumb(page: u8, scroll: f32) -> (f32, f32) {
+    let (max, view) = (max_scroll(page), H - BODY_TOP);
+    let height = BAR_H * view / (view + max);
+    (BODY_TOP + scroll / max * (BAR_H - height), height)
+}
+
+/// The scroll offset that puts the top of the thumb at screen y `top`.
+fn scroll_from_thumb(page: u8, top: f32) -> f32 {
+    let (_, height) = scroll_thumb(page, 0.0);
+    ((top - BODY_TOP) / (BAR_H - height)).clamp(0.0, 1.0) * max_scroll(page)
+}
 const PAD: f32 = 30.0;
 const CX: f32 = NAV_W + PAD;
 const CW: f32 = W - CX - PAD;
@@ -94,6 +112,7 @@ enum Act {
     /// Opens or closes the language list.
     LangList,
     Lang(Lang),
+    Scrollbar,
     Reapply,
     Exit,
     Close,
@@ -122,6 +141,8 @@ struct State {
     reduce: bool,
     /// Active slider drag: (action, track_left, track_width).
     dragging: Option<(Act, f32, f32)>,
+    /// Active scrollbar drag: how far below the top of the thumb the mouse holds it.
+    thumb_grab: Option<f32>,
 }
 
 thread_local! {
@@ -227,6 +248,7 @@ pub fn open(owner: HWND) {
                 page_start: Instant::now(),
                 reduce: !animations_enabled(),
                 dragging: None,
+                thumb_grab: None,
             })
         });
         ShowWindow(hwnd, SW_SHOW);
@@ -297,6 +319,21 @@ unsafe fn update_slider_drag(hwnd: HWND, x: f32, commit: bool) -> bool {
     true
 }
 
+/// Scrolls the page with the mouse while the scrollbar is held.
+unsafe fn update_scroll_drag(hwnd: HWND, y: f32) -> bool {
+    let mut held = false;
+    with_state(|st| {
+        if let Some(grab) = st.thumb_grab {
+            held = true;
+            st.scroll = scroll_from_thumb(st.page, y - grab);
+        }
+    });
+    if held {
+        InvalidateRect(hwnd, null(), 0);
+    }
+    held
+}
+
 fn with_state(f: impl FnOnce(&mut State)) {
     STATE.with(|s| {
         if let Some(st) = s.borrow_mut().as_mut() {
@@ -330,7 +367,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSEMOVE => {
             let k = GetDpiForWindow(hwnd) as f32 / 96.0;
             let (x, y) = xy(l, k);
-            if update_slider_drag(hwnd, x, false) {
+            if update_slider_drag(hwnd, x, false) || update_scroll_drag(hwnd, y) {
                 return 0;
             }
             let hot = hit_at(x, y);
@@ -369,9 +406,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             let (x, y) = xy(l, k);
             if let Some((r, act)) = hit_rect_at(x, y) {
                 if matches!(act, Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur) {
-                    with_state(|st| st.dragging = Some((act, r.0 + 8.0, (r.2 - 16.0).max(1.0))));
                     SetCapture(hwnd);
+                    with_state(|st| st.dragging = Some((act, r.0 + 8.0, (r.2 - 16.0).max(1.0))));
                     update_slider_drag(hwnd, x, true);
+                    return 0;
+                }
+                if act == Act::Scrollbar {
+                    SetCapture(hwnd);
+                    with_state(|st| {
+                        let (top, height) = scroll_thumb(st.page, st.scroll);
+                        // A press beside the thumb brings its middle under the mouse.
+                        let on_thumb = y >= top && y < top + height;
+                        st.thumb_grab = Some(if on_thumb { y - top } else { height / 2.0 });
+                    });
+                    update_scroll_drag(hwnd, y);
                     return 0;
                 }
                 ReleaseCapture();
@@ -382,12 +430,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_LBUTTONUP => {
             let k = GetDpiForWindow(hwnd) as f32 / 96.0;
             let (x, _) = xy(l, k);
-            let was_dragging = STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.dragging.is_some()));
-            if was_dragging {
-                update_slider_drag(hwnd, x, true);
-                with_state(|st| st.dragging = None);
-                ReleaseCapture();
-            }
+            update_slider_drag(hwnd, x, true);
+            ReleaseCapture();
+            return 0;
+        }
+        // The button came up, or another window took the mouse mid-drag.
+        WM_CAPTURECHANGED => {
+            with_state(|st| {
+                st.dragging = None;
+                st.thumb_grab = None;
+            });
             return 0;
         }
         WM_MOUSEWHEEL => {
@@ -464,7 +516,7 @@ unsafe fn run(hwnd: HWND, act: Act) {
             tap::apply_popup_theme(t);
             with_state(|st| st.prefs.popup_theme = t);
         }
-        Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur => {}
+        Act::TaskbarTint | Act::PopupTint | Act::TaskbarBlur | Act::PopupBlur | Act::Scrollbar => {}
         Act::TrayLayout(bit) => {
             let mut next = None;
             with_state(|st| next = Some(st.prefs.tray_layout ^ bit));
@@ -901,11 +953,10 @@ unsafe fn draw(
     p.dy = 0.0;
     p.clip_top = f32::MIN;
 
-    let max = max_scroll(page);
-    if max > 0.0 {
-        let track = H - 24.0;
-        let thumb = track * H / (H + max);
-        p.fill((W - 8.0, 12.0 + scroll / max * (track - thumb), 3.0, thumb), 1.5, 0x40FFFFFF);
+    if max_scroll(page) > 0.0 {
+        let (top, height) = scroll_thumb(page, scroll);
+        p.fill((W - 8.0, top, 3.0, height), 1.5, 0x40FFFFFF);
+        p.hit((W - BAR_HIT_W, BODY_TOP, BAR_HIT_W, H - BODY_TOP), Act::Scrollbar);
     }
 
     // Navigation
@@ -1299,4 +1350,23 @@ unsafe fn page_about(p: &mut Pen) {
     p.stroke(ex, 19.0, 0x66FFFFFF, 1.0);
     p.text(ex, p.s.exit, 13.0, false, TEXT, 1);
     p.hit(ex, Act::Exit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scrollbar_stays_beside_the_body_and_follows_the_mouse() {
+        for page in (0..PAGE_BOTTOM.len() as u8).filter(|p| max_scroll(*p) > 0.0) {
+            let max = max_scroll(page);
+            for scroll in [0.0, max * 0.3, max] {
+                let (top, height) = scroll_thumb(page, scroll);
+                assert!(top >= BODY_TOP && top + height <= H - 11.9, "page {page} at {scroll}: {top}, {height}");
+                assert!((scroll_from_thumb(page, top) - scroll).abs() < 0.01, "page {page} at {scroll}");
+            }
+            assert_eq!(scroll_from_thumb(page, 0.0), 0.0);
+            assert_eq!(scroll_from_thumb(page, H), max);
+        }
+    }
 }
