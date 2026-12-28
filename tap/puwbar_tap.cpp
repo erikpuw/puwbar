@@ -2089,18 +2089,20 @@ static void AlignOverflowPopupToChevron() {
 
 // The widgets: extra pills of the current glass beside the taskbar's own, one for each widget. Their text sits on a canvas
 // of PuwBar's own, like the glass; nothing of Windows moves for them.
-struct WidgetStats { // written by puwbar.exe (src/widget.rs); -1 while unknown
-    volatile LONG cpu; // percent
-    volatile LONG ram;
-    volatile LONG gpu;
-    volatile LONG down; // bytes per second
-    volatile LONG up;
-    volatile LONG disk; // free megabytes
+enum WidgetStat : size_t { // the numbers puwbar.exe writes (src/widget.rs), a LONG each; -1 while unknown
+    kStatCpu, // percent
+    kStatRam,
+    kStatGpu,
+    kStatDown, // bytes per second
+    kStatUp,
+    kStatDisk, // free megabytes of each drive, A: to Z:
+    kStatCount = kStatDisk + 26,
 };
 static HANDLE g_widgetMap = nullptr;
-static WidgetStats* g_widgetStats = nullptr;
+static volatile LONG* g_widgetStats = nullptr;
 struct WidgetItem {
-    volatile LONG WidgetStats::* stat = nullptr;
+    size_t stat = 0; // WidgetStat
+    std::wstring label; // before the number
     winrt::hstring (*format)(LONG) = nullptr;
     controls::StackPanel root{nullptr};
     controls::TextBlock value{nullptr};
@@ -2118,6 +2120,7 @@ static winrt::weak_ref<controls::Panel> g_widgetHost;
 static winrt::weak_ref<xaml::UIElement> g_widgetStart; // the anchor of centred apps
 static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{nullptr};
 static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
+static std::wstring g_widgetDrives; // what the disk widget was made for
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
 
@@ -2133,12 +2136,13 @@ static winrt::hstring PercentText(LONG percent) {
     return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
 }
 
-// `v` counts units[unit]; at most three digits come out.
+// `v` counts units[unit]; at most three digits come out, and a decimal only in a larger unit.
 static winrt::hstring SizeText(double v, size_t unit) {
     static constexpr wchar_t const* units[] = {L" KB", L" MB", L" GB", L" TB"};
     if (v < 0.0) return L"\u2013";
+    bool whole = v < 999.5;
     for (; v >= 999.5 && unit + 1 < ARRAYSIZE(units); ++unit) v /= 1024.0;
-    if (unit == 0 || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + units[unit]);
+    if (whole || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + units[unit]);
     wchar_t point[4] = L".";
     GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, point, ARRAYSIZE(point));
     long tenths = std::lround(v * 10.0);
@@ -2163,39 +2167,56 @@ static void ClearWidgets() {
     g_widgetStart = {};
     g_widgetBase = nullptr;
     g_widgetPills.clear();
+    g_widgetDrives.clear();
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
-    if (g_widgetStats) UnmapViewOfFile(g_widgetStats);
+    if (g_widgetStats) UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
     if (g_widgetMap) CloseHandle(g_widgetMap);
     g_widgetStats = nullptr;
     g_widgetMap = nullptr;
 }
 
-static WidgetItem MakeWidgetItem(volatile LONG WidgetStats::* stat, winrt::hstring (*format)(LONG), wchar_t const* icon,
-                                 double iconSize, wchar_t const* name, wchar_t const* longest) {
+// `icon` is null for a number that goes with the one before it.
+static WidgetItem MakeWidgetItem(size_t stat, winrt::hstring (*format)(LONG), wchar_t const* icon, double iconSize,
+                                 wchar_t const* name, wchar_t const* longest, std::wstring const& label = {}) {
     WidgetItem it;
     it.stat = stat;
+    it.label = label;
     it.format = format;
     it.root = controls::StackPanel{};
     it.root.Orientation(controls::Orientation::Horizontal);
-    controls::TextBlock glyph;
-    glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
-    glyph.FontSize(iconSize);
-    glyph.Text(icon);
-    glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
-    xaml::Automation::AutomationProperties::SetName(glyph, name);
-    it.value = controls::TextBlock{};
-    it.value.FontSize(12.0); // as the taskbar clock
-    it.value.Text(longest);
-    for (auto const& t : {glyph, it.value}) {
+    auto add = [&](controls::TextBlock const& t) {
         t.IsTextScaleFactorEnabled(false);
         t.VerticalAlignment(xaml::VerticalAlignment::Center);
         t.Measure(winrt::Windows::Foundation::Size{1000.0f, 1000.0f});
         it.width += std::ceil(t.DesiredSize().Width);
         it.root.Children().Append(t);
+    };
+    if (icon) {
+        controls::TextBlock glyph;
+        glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+        glyph.FontSize(iconSize);
+        glyph.Text(icon);
+        glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
+        xaml::Automation::AutomationProperties::SetName(glyph, name);
+        add(glyph);
     }
+    it.value = controls::TextBlock{};
+    it.value.FontSize(12.0); // as the taskbar clock
+    it.value.Text(label + longest);
+    add(it.value);
     it.value.Width(std::ceil(it.value.DesiredSize().Width));
     return it;
+}
+
+static void SetWidgetItems(WidgetPill& pill, std::vector<WidgetItem> items) {
+    pill.row.Children().Clear();
+    pill.width = kWidgetPad + kWidgetEndPad + kWidgetItemGap * (items.size() - 1);
+    for (auto const& it : items) {
+        pill.row.Children().Append(it.root);
+        pill.width += it.width;
+    }
+    pill.items = std::move(items);
 }
 
 static bool EnsureWidgets() {
@@ -2209,28 +2230,22 @@ static bool EnsureWidgets() {
     controls::Grid::SetColumnSpan(canvas, 64);
     media::TranslateTransform follow;
     canvas.RenderTransform(follow);
-    // 16 is the size of the tray icons. Memory is the nearest, so the two read processor, memory before centred apps.
-    std::vector<WidgetPill> pills{
-        {WIDGET_RAM, {MakeWidgetItem(&WidgetStats::ram, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")}},
-        {WIDGET_CPU, {MakeWidgetItem(&WidgetStats::cpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")}},
-        {WIDGET_NET, {MakeWidgetItem(&WidgetStats::down, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
-                      MakeWidgetItem(&WidgetStats::up, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")}},
-        {WIDGET_GPU, {MakeWidgetItem(&WidgetStats::gpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")}},
-        {WIDGET_DISK, {MakeWidgetItem(&WidgetStats::disk, SpaceText, L"\uEDA2", 16.0, L"Disk", L"888 GB")}},
-    };
+    // Memory is the nearest, so the two read processor, memory before centred apps.
+    std::vector<WidgetPill> pills{{WIDGET_RAM}, {WIDGET_CPU}, {WIDGET_NET}, {WIDGET_GPU}, {WIDGET_DISK}};
     for (auto& pill : pills) {
         pill.row = controls::StackPanel{};
         pill.row.Orientation(controls::Orientation::Horizontal);
         pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
         pill.row.Spacing(kWidgetItemGap);
         pill.row.Visibility(xaml::Visibility::Collapsed);
-        pill.width = kWidgetPad + kWidgetEndPad + kWidgetItemGap * (pill.items.size() - 1);
-        for (auto const& it : pill.items) {
-            pill.row.Children().Append(it.root);
-            pill.width += it.width;
-        }
         canvas.Children().Append(pill.row);
     }
+    // 16 is the size of the tray icons. The disk widget is filled by SyncWidgetDrives.
+    SetWidgetItems(pills[0], {MakeWidgetItem(kStatRam, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")});
+    SetWidgetItems(pills[1], {MakeWidgetItem(kStatCpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")});
+    SetWidgetItems(pills[2], {MakeWidgetItem(kStatDown, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
+                              MakeWidgetItem(kStatUp, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")});
+    SetWidgetItems(pills[3], {MakeWidgetItem(kStatGpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")});
     // Above the glass, which is the first child, and under everything of Windows.
     uint32_t at = 0;
     if (g_nativePillCanvas && host.Children().IndexOf(g_nativePillCanvas, at)) ++at;
@@ -2285,7 +2300,7 @@ static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, do
     double hairline = (std::max)(1.0, std::round(scale)) / scale;
     for (size_t i = 0; i < at.size(); ++i) {
         auto& pill = g_widgetPills[i];
-        if (!(cfg.widgets & pill.bit)) continue;
+        if (!(cfg.widgets & pill.bit) || pill.items.empty()) continue;
         pill.width = std::ceil(pill.width * scale - 0.01) / scale;
         // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
         if (hi - lo < pill.width + (pill.shown ? 0.0 : 8.0)) break;
@@ -2334,6 +2349,38 @@ static void AnchorWidgets(xaml::UIElement const& start, float maxLeft) {
     }
 }
 
+static LONG WidgetValue(size_t stat) {
+    return g_widgetStats ? g_widgetStats[stat] : -1;
+}
+
+// Gives the disk widget, the last pill, a number for each drive there is, in the order of their letters. Free space hardly
+// changes, so no room is kept for a longer number: the widget fits what it shows and is made anew when that changes.
+static void SyncWidgetDrives() {
+    struct Drive {
+        size_t stat;
+        std::wstring letter;
+        winrt::hstring free;
+    };
+    std::vector<Drive> drives;
+    std::wstring all;
+    for (size_t i = 0; i < 26; ++i) {
+        LONG free = WidgetValue(kStatDisk + i);
+        if (free < 0) continue;
+        drives.push_back({kStatDisk + i, {static_cast<wchar_t>(L'A' + i), L':', L' '}, SpaceText(free)});
+        all += drives.back().letter + drives.back().free;
+    }
+    if (drives.empty() || all == g_widgetDrives) return; // none at all: not measured yet
+    g_widgetDrives = all;
+    std::vector<WidgetItem> items;
+    for (auto const& d : drives) {
+        auto it = MakeWidgetItem(d.stat, SpaceText, items.empty() ? L"\uEDA2" : nullptr, 16.0, L"Disk", d.free.c_str(), d.letter);
+        it.root.Padding(xaml::Thickness{0.0, 0.0, kWidgetPad - kWidgetEndPad, 0.0});
+        it.width += kWidgetPad - kWidgetEndPad;
+        items.push_back(std::move(it));
+    }
+    SetWidgetItems(g_widgetPills.back(), std::move(items));
+}
+
 // Puts the numbers on a widget's pill, or hides them when it does not show.
 static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double top, double height) {
     auto want = pill.shown ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
@@ -2341,7 +2388,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
     if (!pill.shown) return;
     if (pill.row.RequestedTheme() != theme) pill.row.RequestedTheme(theme);
     for (auto const& it : pill.items) {
-        auto text = it.format(g_widgetStats ? g_widgetStats->*it.stat : -1);
+        auto text = it.label + it.format(WidgetValue(it.stat));
         if (it.value.Text() != text) it.value.Text(text);
     }
     if (controls::Canvas::GetLeft(pill.row) != pill.left) controls::Canvas::SetLeft(pill.row, pill.left);
@@ -2353,7 +2400,7 @@ static void OpenWidgetStats() {
     if (g_widgetStats) return;
     g_widgetMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\PuwBar.Stats");
     if (!g_widgetMap) return;
-    g_widgetStats = static_cast<WidgetStats*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, sizeof(WidgetStats)));
+    g_widgetStats = static_cast<LONG*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, kStatCount * sizeof(LONG)));
     if (!g_widgetStats) {
         CloseHandle(g_widgetMap);
         g_widgetMap = nullptr;
@@ -2698,6 +2745,7 @@ static void PublishLiquidPills() {
             }
             if (EnsureWidgets()) {
                 OpenWidgetStats();
+                SyncWidgetDrives();
                 // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
                 bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
                 auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
