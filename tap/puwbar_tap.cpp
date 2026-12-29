@@ -2156,7 +2156,7 @@ static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{null
 static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
 static std::wstring g_widgetDrives; // drive letters (ring) or full text (classic) the disk widget was built for
 static int g_widgetGpuMode = -1; // 1=iGPU, 2=dGPU, 3=both
-static int g_widgetCompactStyle = -1; // 0=classic v1.0.35, 1=ring/square with arcs, 2=plain no ring (with %/GB)
+static int g_widgetCompactStyle = -1; // 0=classic v1.0.35, 1=ring circle, 2=ring square, 3=plain no ring
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
 
@@ -2169,6 +2169,8 @@ static constexpr double kGaugeCenter = 19.5;
 // Odd 39x39 inside the 41x41 pill leaves an exact 1.0 DIP integer margin on all sides (no XAML rounding drift).
 static constexpr double kGaugeCy = 19.5;
 static constexpr double kGaugeRadius = 17.2;
+static constexpr double kGaugeRadiusSquare = 16.0;
+static double GaugeRadiusForMode(int mode) { return mode == 2 ? kGaugeRadiusSquare : kGaugeRadius; }
 static constexpr double kGaugePad = 1.0;
 static constexpr double kGaugeGap = 1.0;
 static constexpr double kArcStart = -132.0;
@@ -2315,7 +2317,8 @@ static shapes::Path MakeArcPath(double strokeThickness, media::Brush const& stro
 }
 
 static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, wchar_t const* bottomText,
-                                   bool bottomIsIcon, wchar_t const* name, bool showArc = true) {
+                                   bool bottomIsIcon, wchar_t const* name, bool showArc = true,
+                                   double radius = kGaugeRadius) {
     WidgetGauge g;
     g.kind = GaugeKind::Single;
     g.statVal = statVal;
@@ -2330,7 +2333,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
 
     if (showArc) {
         g.track = MakeArcPath(2.6, MakeColorBrush(46, 255, 255, 255));
-        g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
+        g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, radius, kArcStart, kArcEnd, true));
         g.root.Children().Append(g.track);
 
         g.active = MakeArcPath(2.6, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
@@ -2343,7 +2346,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.numText.IsTextScaleFactorEnabled(false);
     g.numText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.numText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 3.5 : 8.5});
+    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 2.5 : 8.5});
     g.numText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
     g.numText.LineHeight(showArc ? 13.4 : 13.0);
     g.numText.FontSize(showArc ? 13.0 : 12.5);
@@ -2374,7 +2377,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     return g;
 }
 
-static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
+static WidgetGauge MakeDualNetGauge(bool showArcs = true, double radius = kGaugeRadius) {
     WidgetGauge g;
     g.kind = GaugeKind::DualNet;
     g.statVal = kStatDown;
@@ -2392,7 +2395,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
 
     if (showArcs) {
         g.track = MakeArcPath(2.6, trackBrush);
-        g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, -kDualTopGap, true));
+        g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, radius, kArcStart, -kDualTopGap, true));
         g.root.Children().Append(g.track);
 
         g.active = MakeArcPath(2.6, downBrush);
@@ -2400,7 +2403,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
         g.root.Children().Append(g.active);
 
         g.track2 = MakeArcPath(2.6, trackBrush);
-        g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, kDualTopGap, false));
+        g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, radius, kArcEnd, kDualTopGap, false));
         g.root.Children().Append(g.track2);
 
         g.active2 = MakeArcPath(2.6, upBrush);
@@ -2412,7 +2415,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     center.Orientation(controls::Orientation::Vertical);
     center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 5.0 : 8.5});
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 4.2 : 8.5});
     center.Spacing(showArcs ? 0.8 : 1.0);
 
     auto makeNetRow = [&](wchar_t const* arrowGlyph, media::SolidColorBrush const& brush,
@@ -2541,7 +2544,8 @@ static bool EnsureWidgets(int mode) {
     if (!host) return false;
     if (g_widgetCanvas && g_widgetHost.get() == host && g_widgetCompactStyle == mode) return true;
     bool compactStyle = mode != 0;
-    bool showArc = mode == 1;
+    bool showArc = (mode == 1 || mode == 2);
+    double r = GaugeRadiusForMode(mode);
     ClearWidgets();
     controls::Canvas canvas;
     canvas.IsHitTestVisible(false);
@@ -2572,10 +2576,10 @@ static bool EnsureWidgets(int mode) {
     }
     if (compactStyle) {
         std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
-        ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM", showArc));
-        cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"\uEEA1", true, L"CPU", showArc));
-        netGauges.push_back(MakeDualNetGauge(showArc));
-        gpuGauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc));
+        ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM", showArc, r));
+        cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"\uEEA1", true, L"CPU", showArc, r));
+        netGauges.push_back(MakeDualNetGauge(showArc, r));
+        gpuGauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc, r));
         SetWidgetGauges(pills[0], std::move(ramGauges));
         SetWidgetGauges(pills[1], std::move(cpuGauges));
         SetWidgetGauges(pills[2], std::move(netGauges));
@@ -2708,15 +2712,16 @@ static void SyncWidgetGpus() {
     int mode = (hasI ? 1 : 0) | (hasD ? 2 : 0);
     if (mode == 0 || mode == g_widgetGpuMode) return;
     g_widgetGpuMode = mode;
-    bool showArc = g_widgetCompactStyle == 1;
+    bool showArc = (g_widgetCompactStyle == 1 || g_widgetCompactStyle == 2);
+    double r = GaugeRadiusForMode(g_widgetCompactStyle);
     std::vector<WidgetGauge> gauges;
     if (mode == 3) {
-        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"iGPU", false, L"iGPU", showArc));
-        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"dGPU", false, L"dGPU", showArc));
+        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"iGPU", false, L"iGPU", showArc, r));
+        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"dGPU", false, L"dGPU", showArc, r));
     } else if (mode == 1) {
-        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"\uF211", true, L"GPU", showArc));
+        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"\uF211", true, L"GPU", showArc, r));
     } else {
-        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc));
+        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc, r));
     }
     SetWidgetGauges(g_widgetPills[3], std::move(gauges));
 }
@@ -2730,12 +2735,13 @@ static void SyncWidgetDrives() {
     }
     if (letters.empty() || letters == g_widgetDrives) return; // none at all: not measured yet
     g_widgetDrives = letters;
-    bool showArc = g_widgetCompactStyle == 1;
+    bool showArc = (g_widgetCompactStyle == 1 || g_widgetCompactStyle == 2);
+    double r = GaugeRadiusForMode(g_widgetCompactStyle);
     std::vector<WidgetGauge> gauges;
     for (wchar_t c : letters) {
         size_t i = static_cast<size_t>(c - L'A');
         wchar_t lbl[3] = {c, L':', 0};
-        gauges.push_back(MakeSingleGauge(kStatDiskFree + i, kStatDiskPct + i, true, lbl, false, lbl, showArc));
+        gauges.push_back(MakeSingleGauge(kStatDiskFree + i, kStatDiskPct + i, true, lbl, false, lbl, showArc, r));
     }
     SetWidgetGauges(g_widgetPills.back(), std::move(gauges));
 }
@@ -2809,6 +2815,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
         subBrush = darkInt ? MakeColorBrush(178, 255, 255, 255) : MakeColorBrush(165, 15, 23, 42);
     }
 
+    double r = GaugeRadiusForMode(g_widgetCompactStyle);
     for (auto& g : pill.gauges) {
         bool themeChanged = g.lastDark != darkInt;
         if (themeChanged) {
@@ -2852,7 +2859,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                     g.active.Visibility(xaml::Visibility::Collapsed);
                 } else {
                     double endDeg = kArcStart + (kArcEnd - kArcStart) * (static_cast<double>(pct) / 100.0);
-                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, endDeg, true));
+                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, r, kArcStart, endDeg, true));
                     g.active.Visibility(xaml::Visibility::Visible);
                 }
             }
@@ -2885,7 +2892,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                         g.active.Visibility(xaml::Visibility::Collapsed);
                     } else {
                         double dEnd = kArcStart + (-kDualTopGap - kArcStart) * (static_cast<double>(dPct) / 100.0);
-                        g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, dEnd, true));
+                        g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, r, kArcStart, dEnd, true));
                         g.active.Visibility(xaml::Visibility::Visible);
                     }
                 }
@@ -2895,7 +2902,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                         g.active2.Visibility(xaml::Visibility::Collapsed);
                     } else {
                         double uEnd = kArcEnd - (kArcEnd - kDualTopGap) * (static_cast<double>(uPct) / 100.0);
-                        g.active2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, uEnd, false));
+                        g.active2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, r, kArcEnd, uEnd, false));
                         g.active2.Visibility(xaml::Visibility::Visible);
                     }
                 }
@@ -3257,7 +3264,7 @@ static void PublishLiquidPills() {
             }
             bool compactStyle = (cfg.widgets & WIDGET_COMPACT) != 0;
             uint32_t styleIdx = (cfg.widgets & WIDGET_STYLE_MASK) >> 6; // 0=ring circle, 1=ring square, 2=plain square, 3=plain circle
-            int widgetMode = !compactStyle ? 0 : (styleIdx >= 2 ? 2 : 1);
+            int widgetMode = !compactStyle ? 0 : (styleIdx >= 2 ? 3 : (styleIdx == 1 ? 2 : 1));
             bool circlePill = compactStyle && (styleIdx == 0 || styleIdx == 3);
             if (EnsureWidgets(widgetMode)) {
                 OpenWidgetStats();
