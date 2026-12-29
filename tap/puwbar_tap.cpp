@@ -25,7 +25,6 @@
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
-#include <winrt/Windows.UI.Xaml.Documents.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
@@ -45,7 +44,6 @@
 
 namespace xaml = winrt::Windows::UI::Xaml;
 namespace controls = winrt::Windows::UI::Xaml::Controls;
-namespace docs = winrt::Windows::UI::Xaml::Documents;
 namespace media = winrt::Windows::UI::Xaml::Media;
 namespace shapes = winrt::Windows::UI::Xaml::Shapes;
 namespace comp = winrt::Windows::UI::Composition;
@@ -92,9 +90,10 @@ static constexpr uint32_t WIDGET_RAM = 1u << 1;
 static constexpr uint32_t WIDGET_NET = 1u << 2;
 static constexpr uint32_t WIDGET_GPU = 1u << 3;
 static constexpr uint32_t WIDGET_DISK = 1u << 4;
-static constexpr uint32_t WIDGET_RING = 1u << 5; // off: compact horizontal text style from v1.0.35
+static constexpr uint32_t WIDGET_COMPACT = 1u << 5; // off: compact horizontal text style from v1.0.35
+static constexpr uint32_t WIDGET_SQUARE = 1u << 6;  // with COMPACT: rounded square pills matching taskbar
 static constexpr uint32_t WIDGET_ITEMS = WIDGET_CPU | WIDGET_RAM | WIDGET_NET | WIDGET_GPU | WIDGET_DISK;
-static constexpr uint32_t WIDGET_ALL = WIDGET_ITEMS | WIDGET_RING;
+static constexpr uint32_t WIDGET_ALL = WIDGET_ITEMS | WIDGET_COMPACT | WIDGET_SQUARE;
 
 struct GlassConfig {
     uint32_t surfaces = SURF_ALL;
@@ -2122,9 +2121,8 @@ struct WidgetGauge {
     shapes::Path active{nullptr};
     shapes::Path track2{nullptr};
     shapes::Path active2{nullptr};
-    controls::TextBlock centerText{nullptr};
-    docs::Run numRun{nullptr};
-    docs::Run unitRun{nullptr};
+    controls::TextBlock numText{nullptr};
+    controls::TextBlock unitText{nullptr};
     controls::TextBlock downText{nullptr};
     controls::TextBlock upText{nullptr};
     controls::TextBlock bottomEl{nullptr};
@@ -2154,7 +2152,7 @@ static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{null
 static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
 static std::wstring g_widgetDrives; // drive letters (ring) or full text (classic) the disk widget was built for
 static int g_widgetGpuMode = -1; // 1=iGPU, 2=dGPU, 3=both
-static int g_widgetRingStyle = -1; // 0=classic v1.0.35, 1=ring gauges
+static int g_widgetCompactStyle = -1; // 0=classic v1.0.35, 1=compact gauges (ring or square)
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
 
@@ -2293,7 +2291,7 @@ static void ClearWidgets() {
     g_widgetPills.clear();
     g_widgetDrives.clear();
     g_widgetGpuMode = -1;
-    g_widgetRingStyle = -1;
+    g_widgetCompactStyle = -1;
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
     if (g_widgetStats) UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
@@ -2335,24 +2333,35 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.active.Visibility(xaml::Visibility::Collapsed);
     g.root.Children().Append(g.active);
 
-    g.centerText = controls::TextBlock{};
-    g.centerText.IsTextScaleFactorEnabled(false);
-    g.centerText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
-    g.centerText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 5.5});
-    g.centerText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.centerText.LineHeight(12.0);
-    g.centerText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.numRun = docs::Run{};
-    g.numRun.Text(L"\u2013");
-    g.numRun.FontSize(11.0);
-    g.unitRun = docs::Run{};
-    g.unitRun.Text(L"");
-    g.unitRun.FontSize(7.6);
-    g.unitRun.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-    g.centerText.Inlines().Append(g.numRun);
-    g.centerText.Inlines().Append(g.unitRun);
-    g.root.Children().Append(g.centerText);
+    controls::StackPanel center;
+    center.Orientation(controls::Orientation::Vertical);
+    center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    center.VerticalAlignment(xaml::VerticalAlignment::Center);
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 6.2});
+    center.Spacing(-0.5);
+
+    g.numText = controls::TextBlock{};
+    g.numText.IsTextScaleFactorEnabled(false);
+    g.numText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.numText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.numText.LineHeight(11.6);
+    g.numText.FontSize(11.4);
+    g.numText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.numText.Text(L"\u2013");
+    center.Children().Append(g.numText);
+
+    g.unitText = controls::TextBlock{};
+    g.unitText.IsTextScaleFactorEnabled(false);
+    g.unitText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.unitText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.unitText.LineHeight(6.6);
+    g.unitText.FontSize(6.2);
+    g.unitText.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    g.unitText.Text(L"");
+    g.unitText.Visibility(xaml::Visibility::Collapsed);
+    center.Children().Append(g.unitText);
+
+    g.root.Children().Append(center);
 
     g.bottomEl = controls::TextBlock{};
     g.bottomEl.IsTextScaleFactorEnabled(false);
@@ -2521,11 +2530,11 @@ static void SetWidgetGauges(WidgetPill& pill, std::vector<WidgetGauge> gauges) {
     pill.gauges = std::move(gauges);
 }
 
-static bool EnsureWidgets(bool ringStyle) {
+static bool EnsureWidgets(bool compactStyle) {
     auto host = g_overlayRootGrid.get().try_as<controls::Panel>();
     if (!host) return false;
-    int wantMode = ringStyle ? 1 : 0;
-    if (g_widgetCanvas && g_widgetHost.get() == host && g_widgetRingStyle == wantMode) return true;
+    int wantMode = compactStyle ? 1 : 0;
+    if (g_widgetCanvas && g_widgetHost.get() == host && g_widgetCompactStyle == wantMode) return true;
     ClearWidgets();
     controls::Canvas canvas;
     canvas.IsHitTestVisible(false);
@@ -2541,7 +2550,7 @@ static bool EnsureWidgets(bool ringStyle) {
         pill.box.Visibility(xaml::Visibility::Collapsed);
         pill.row = controls::StackPanel{};
         pill.row.Orientation(controls::Orientation::Horizontal);
-        if (ringStyle) {
+        if (compactStyle) {
             pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Center);
             pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
             pill.row.Spacing(kGaugeGap);
@@ -2554,7 +2563,7 @@ static bool EnsureWidgets(bool ringStyle) {
         pill.box.Children().Append(pill.row);
         canvas.Children().Append(pill.box);
     }
-    if (ringStyle) {
+    if (compactStyle) {
         std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
         ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM"));
         cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"\uEEA1", true, L"CPU"));
@@ -2580,7 +2589,7 @@ static bool EnsureWidgets(bool ringStyle) {
     g_widgetCanvas = canvas;
     g_widgetFollow = follow;
     g_widgetPills = std::move(pills);
-    g_widgetRingStyle = wantMode;
+    g_widgetCompactStyle = wantMode;
     return true;
 }
 
@@ -2625,12 +2634,12 @@ static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, do
     lo = std::round(lo * scale) / scale;
     hi = std::round(hi * scale) / scale;
     double hairline = (std::max)(1.0, std::round(scale)) / scale;
-    bool ringStyle = (cfg.widgets & WIDGET_RING) != 0;
+    bool compactStyle = (cfg.widgets & WIDGET_COMPACT) != 0;
     for (size_t i = 0; i < at.size(); ++i) {
         auto& pill = g_widgetPills[i];
-        bool empty = ringStyle ? pill.gauges.empty() : pill.items.empty();
+        bool empty = compactStyle ? pill.gauges.empty() : pill.items.empty();
         if (!(cfg.widgets & pill.bit) || empty) continue;
-        double w = (ringStyle && pill.gauges.size() == 1) ? pillH : pill.width;
+        double w = (compactStyle && pill.gauges.size() == 1) ? pillH : pill.width;
         w = std::ceil(w * scale - 0.01) / scale;
         pill.width = w;
         // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
@@ -2757,7 +2766,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
     if (!pill.shown) return;
     if (pill.box.RequestedTheme() != theme) pill.box.RequestedTheme(theme);
 
-    if (g_widgetRingStyle == 0) {
+    if (g_widgetCompactStyle == 0) {
         for (auto const& it : pill.items) {
             LONG val = (pill.bit == WIDGET_GPU)
                 ? (std::max)(WidgetValue(kStatGpuIgpu), WidgetValue(kStatGpuDgpu))
@@ -2796,15 +2805,23 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                 numStr = winrt::hstring(std::to_wstring((std::min)(val, 100L)));
                 unitStr = L"%";
             }
-            size_t len = numStr.size() + unitStr.size();
-            double numSz = len >= 5 ? 8.4 : (len == 4 ? 9.6 : 11.0);
-            double unitSz = len >= 5 ? 6.2 : (len == 4 ? 6.8 : 7.6);
-            if (g.numRun.Text() != numStr) g.numRun.Text(numStr);
-            if (g.unitRun.Text() != unitStr) g.unitRun.Text(unitStr);
-            g.numRun.FontSize(numSz);
-            g.unitRun.FontSize(unitSz);
-            g.centerText.Foreground(textBrush);
-            g.unitRun.Foreground(subBrush);
+            size_t numLen = numStr.size();
+            double numSz = numLen >= 4 ? 8.4 : (numLen == 3 ? 9.6 : 11.4);
+            double numLh = numSz + 0.2;
+            bool hasUnit = unitStr.size() > 0;
+            double unitSz = g.isDisk ? 5.8 : 6.2;
+            if (g.numText.Text() != numStr) g.numText.Text(numStr);
+            g.numText.FontSize(numSz);
+            g.numText.LineHeight(numLh);
+            g.numText.Foreground(textBrush);
+            auto wantUnit = hasUnit ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
+            if (g.unitText.Visibility() != wantUnit) g.unitText.Visibility(wantUnit);
+            if (hasUnit) {
+                if (g.unitText.Text() != unitStr) g.unitText.Text(unitStr);
+                g.unitText.FontSize(unitSz);
+                g.unitText.LineHeight(unitSz + 0.4);
+                g.unitText.Foreground(subBrush);
+            }
             if (pct != g.lastPct) {
                 g.lastPct = pct;
                 if (pct <= 0) {
@@ -3208,10 +3225,11 @@ static void PublishLiquidPills() {
                 trayLeft = i ? (std::min)(trayLeft, from) : from;
                 trayRight = i ? (std::max)(trayRight, to) : to;
             }
-            bool ringStyle = (cfg.widgets & WIDGET_RING) != 0;
-            if (EnsureWidgets(ringStyle)) {
+            bool compactStyle = (cfg.widgets & WIDGET_COMPACT) != 0;
+            bool squareStyle = (cfg.widgets & WIDGET_SQUARE) != 0;
+            if (EnsureWidgets(compactStyle)) {
                 OpenWidgetStats();
-                if (ringStyle) {
+                if (compactStyle) {
                     SyncWidgetGpus();
                     SyncWidgetDrives();
                 } else {
@@ -3240,7 +3258,7 @@ static void PublishLiquidPills() {
                     if (pill.shown) {
                         double from = at[i] + (centred ? appsToGo : 0.0);
                         auto wr = makeRawDipPill(from, topIn, from + pill.width, bottom);
-                        if (ringStyle) wr.r = static_cast<float>(pillH * 0.5 * scale);
+                        if (compactStyle && !squareStyle) wr.r = static_cast<float>(pillH * 0.5 * scale);
                         rects.push_back(wr);
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
