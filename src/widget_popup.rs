@@ -83,64 +83,82 @@ struct Palette {
     dark: bool,
 }
 
-/// Picks the popup backdrop palette from PuwBar's active style, theme, and glass tint (0..=100).
-/// Transparent and reflective styles (1, 2, 4) always keep a bordered, fixed legible semi-opaque backdrop.
-fn resolve_palette(style: u32, dark: bool, tint: u32) -> Palette {
-    let t = tint.min(100);
-    let (bg, border) = match style {
-        // Transparent / Reflective styles: force fixed legible semi-opaque frame.
-        1 | 2 | 4 => {
-            if dark {
-                (0xDC101218, 0x2EFFFFFF)
-            } else {
-                (0xE6F4F6FA, 0x260F172A)
-            }
-        }
-        // Windows 11 solid-feel surface.
-        5 => {
-            if dark {
-                (0xF21C1D22, 0x22FFFFFF)
-            } else {
-                (0xF2F3F4F7, 0x1E0F172A)
-            }
-        }
-        // FrostedGlass (0), FlatFrosted (3), LiquidGlass (6): translucent veil over DWM Acrylic blur.
-        _ => {
-            if dark {
-                let alpha = 0x78 + (t * 0x5C / 100);
-                let border = if style == 6 { 0x4AFFFFFF } else { 0x2AFFFFFF };
-                ((alpha << 24) | 0x0E_1016, border)
-            } else {
-                let alpha = 0x88 + (t * 0x44 / 100);
-                let border = if style == 6 { 0xA6FFFFFF } else { 0x300F172A };
-                ((alpha << 24) | 0xF4_F6FA, border)
-            }
-        }
-    };
+/// Mirrors `ComputeGlassDarkAlpha` in `tap/puwbar_tap.cpp`:
+/// glass styles always use a neutral dark veil over the live backdrop (never a milky white fill).
+fn compute_glass_dark_alpha(tint: u32, dark: bool) -> f32 {
+    let pct = tint.min(100) as f32 / 100.0;
     if dark {
-        Palette {
-            bg,
-            border,
-            card: 0x10FFFFFF,
-            card_hot: 0x1BFFFFFF,
-            line: 0x16FFFFFF,
-            text: 0xFFF5F6F8,
-            muted: 0xA6FFFFFF,
-            track: 0x22FFFFFF,
-            dark,
-        }
+        0.12 + pct * 0.64
     } else {
-        Palette {
-            bg,
-            border,
+        pct * 0.38
+    }
+}
+
+fn popup_blur(style: u32, taskbar_blur: u32) -> f32 {
+    match style {
+        1 => 0.0, // Crystal Clear: sharp live backdrop
+        0 | 3 | 6 => (taskbar_blur as f32).clamp(0.0, 30.0),
+        5 => 12.0, // Windows 11 surface
+        _ => 10.0, // Reflect (2) / Clear (4)
+    }
+}
+
+/// Picks the popup backdrop palette from PuwBar's active style, theme, and glass tint (0..=100).
+/// Glass styles (0, 1, 3, 6) match the taskbar with a neutral dark veil and a single thin 1px rim.
+/// Only Windows 11 (5) switches to a Light opaque-ish surface in Light mode.
+fn resolve_palette(style: u32, dark: bool, tint: u32) -> Palette {
+    if style == 5 && !dark {
+        return Palette {
+            bg: 0xD4F3F4F7,
+            border: 0x180F172A,
             card: 0x0C0F172A,
             card_hot: 0x160F172A,
             line: 0x160F172A,
             text: 0xFF111827,
             muted: 0x99111827,
             track: 0x1C0F172A,
-            dark,
+            dark: false,
+        };
+    }
+
+    let (bg, border) = match style {
+        // Transparent / Reflective styles (2, 4): force fixed legible semi-opaque dark frame.
+        2 | 4 => (if dark { 0xD00D0F14 } else { 0xBA0E1016 }, 0x26FFFFFF),
+        // Windows 11 dark surface.
+        5 => (0xCC1E1F24, 0x1EFFFFFF),
+        // Crystal Clear (1): sharp backdrop + neutral dark veil + single thin rim.
+        1 => {
+            let alpha = (compute_glass_dark_alpha(tint, dark) * 0.85).max(0.30);
+            let bg = ((alpha * 255.0).round() as u32) << 24;
+            let border = if dark { 0x30FFFFFF } else { 0x3EFFFFFF };
+            (bg, border)
         }
+        // FrostedGlass (0), FlatFrosted (3), LiquidGlass (6): neutral black veil matching the taskbar.
+        _ => {
+            let min_a = if style == 6 { 0.26 } else { 0.24 };
+            let alpha = compute_glass_dark_alpha(tint, dark).max(min_a);
+            let bg = ((alpha * 255.0).round() as u32) << 24;
+            let border = match style {
+                6 => 0x3AFFFFFF,
+                0 if dark => 0x2AFFFFFF,
+                0 => 0x36FFFFFF,
+                _ if dark => 0x26FFFFFF,
+                _ => 0x30FFFFFF,
+            };
+            (bg, border)
+        }
+    };
+
+    Palette {
+        bg,
+        border,
+        card: 0x14FFFFFF,
+        card_hot: 0x20FFFFFF,
+        line: 0x1AFFFFFF,
+        text: 0xFFF5F6F8,
+        muted: 0xB8FFFFFF,
+        track: 0x26FFFFFF,
+        dark: true,
     }
 }
 
@@ -291,7 +309,6 @@ struct CpuState {
 struct State {
     hwnd: HWND,
     kind: u32,
-    style: u32,
     w: f32,
     h: f32,
     pal: Palette,
@@ -909,10 +926,17 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         }
         let no_round: i32 = 1;
         DwmSetWindowAttribute(hwnd, 33, (&no_round as *const i32).cast(), 4);
-        let dark_val: i32 = i32::from(dark);
+        let dark_val: i32 = i32::from(pal.dark);
         DwmSetWindowAttribute(hwnd, 20, (&dark_val as *const i32).cast(), 4);
 
-        let gfx = match Gfx::new(windows::Win32::Foundation::HWND(hwnd as _), w_px, h_px, RADIUS * k, None) {
+        let gfx = match Gfx::new_with_blur(
+            windows::Win32::Foundation::HWND(hwnd as _),
+            w_px,
+            h_px,
+            RADIUS * k,
+            popup_blur(prefs.style, prefs.taskbar_blur),
+            None,
+        ) {
             Ok(g) => g,
             Err(_) => {
                 DestroyWindow(hwnd);
@@ -924,7 +948,6 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         let mut st = State {
             hwnd,
             kind,
-            style: prefs.style,
             w: POPUP_W,
             h: h_dip,
             pal,
@@ -1151,13 +1174,9 @@ unsafe fn paint(hwnd: HWND) {
             g.rt.SetTransform(&windows_numerics::Matrix3x2::scale(k, k));
             g.rt.Clear(Some(&color(0x00000000)));
 
-            // Outer frame with crisp border (always drawn, including transparent/reflective styles).
+            // Outer frame with single crisp 1px rim (matches taskbar glass pills).
             p.fill((0.0, 0.0, st.w, st.h), RADIUS, p.pal.bg);
             p.stroke((0.0, 0.0, st.w, st.h), RADIUS, p.pal.border, 1.0);
-            if st.style == 6 {
-                let rim = if p.pal.dark { 0x30FFFFFF } else { 0xCCFFFFFF };
-                p.stroke((1.0, 1.0, st.w - 2.0, st.h - 2.0), RADIUS - 1.0, rim, 1.0);
-            }
 
             let title = match st.kind {
                 KIND_CPU => "CPU",
@@ -1322,18 +1341,21 @@ mod tests {
 
     #[test]
     fn transparent_and_reflective_styles_use_fixed_legible_backdrop() {
-        for style in [1u32, 2, 4] {
+        for style in [2u32, 4] {
             let d = resolve_palette(style, true, 50);
             let l = resolve_palette(style, false, 50);
-            assert!((d.bg >> 24) >= 0xD8, "dark style {style} must stay legible");
-            assert!((l.bg >> 24) >= 0xE6, "light style {style} must stay legible");
+            assert!((d.bg >> 24) >= 0xB8, "dark style {style} must stay legible");
+            assert!((l.bg >> 24) >= 0xB8, "light style {style} must stay legible");
             assert!((d.border >> 24) >= 0x20, "dark style {style} must draw border");
             assert!((l.border >> 24) >= 0x20, "light style {style} must draw border");
+            assert!(d.dark && l.dark, "style {style} keeps dark glass surface");
         }
-        assert!(
-            (resolve_palette(6, false, 50).bg >> 24) < 0xC8,
-            "Liquid Glass light at 50% tint must remain translucent"
-        );
+        let lg = resolve_palette(6, false, 50);
+        assert_eq!(lg.bg & 0x00FF_FFFF, 0, "Liquid Glass light must use a neutral black veil, not white");
+        assert!((lg.bg >> 24) <= 0x60, "Liquid Glass light at 50% tint must remain translucent");
+        assert!(lg.dark, "Liquid Glass keeps light text over the dark veil");
+        assert!(!resolve_palette(5, false, 50).dark, "Windows 11 light uses light surface");
+        assert_eq!(popup_blur(1, 6), 0.0, "Crystal Clear must keep sharp backdrop");
     }
 
     #[test]

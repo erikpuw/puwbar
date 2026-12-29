@@ -43,6 +43,11 @@ impl Gfx {
     /// `icon` is premultiplied BGRA pixels (width, height) for the logo, if the exe has one.
     /// `radius` is the window's corner radius in pixels.
     pub unsafe fn new(hwnd: HWND, w: i32, h: i32, radius: f32, icon: Option<(Vec<u8>, u32, u32)>) -> Result<Gfx> {
+        Self::new_with_blur(hwnd, w, h, radius, 10.0, icon)
+    }
+
+    /// Creates a Direct2D/Composition surface with a custom Gaussian blur sigma for the backdrop.
+    pub unsafe fn new_with_blur(hwnd: HWND, w: i32, h: i32, radius: f32, blur: f32, icon: Option<(Vec<u8>, u32, u32)>) -> Result<Gfx> {
         let make = |driver: D3D_DRIVER_TYPE| -> Result<ID3D11Device> {
             let mut dev = None;
             D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
@@ -104,7 +109,7 @@ impl Gfx {
             rt.CreateBitmap(D2D_SIZE_U { width: iw, height: ih }, Some(px.as_ptr().cast()), iw * 4, &bp).ok()
         });
 
-        let glass = Glass::new(hwnd, &swap, w, h, radius)?;
+        let glass = Glass::new_with_blur(hwnd, &swap, w, h, radius, blur)?;
 
         Ok(Gfx {
             rt,

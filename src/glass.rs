@@ -8,7 +8,10 @@ use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl};
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionEffectBrush, CompositionEffectSourceParameter, CompositionStretch, Compositor, ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionBrush, CompositionEffectBrush, CompositionEffectSourceParameter, CompositionStretch, Compositor,
+    ContainerVisual, SpriteVisual,
+};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
 use windows::Win32::Graphics::Direct2D::{
@@ -23,9 +26,6 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 };
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
 use windows_numerics::Vector2;
-
-/// Gaussian blur of the sharp desktop behind the window (same value as PUW Notch).
-const BLUR: f32 = 10.0;
 
 thread_local! {
     static DISPATCHER: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
@@ -117,8 +117,8 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// `radius` is the window's corner radius in pixels; the blur is clipped to that rounded rectangle.
-    pub fn new(hwnd: HWND, swap: &IDXGISwapChain1, w: i32, h: i32, radius: f32) -> Result<Glass> {
+    /// Creates a frosted backdrop with a caller-specified Gaussian blur sigma (`<= 0.05` shows the sharp backdrop).
+    pub fn new_with_blur(hwnd: HWND, swap: &IDXGISwapChain1, w: i32, h: i32, radius: f32, blur: f32) -> Result<Glass> {
         ensure_dispatcher();
         let compositor = Compositor::new()?;
         let desktop: ICompositorDesktopInterop = compositor.cast()?;
@@ -132,7 +132,7 @@ impl Glass {
 
         let backdrop = compositor.CreateSpriteVisual()?;
         backdrop.SetSize(size)?;
-        backdrop.SetBrush(&blur_brush(&compositor)?)?;
+        backdrop.SetBrush(&blur_brush(&compositor, blur)?)?;
         let shape = compositor.CreateRoundedRectangleGeometry()?;
         shape.SetSize(size)?;
         shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
@@ -153,10 +153,13 @@ impl Glass {
     }
 }
 
-fn blur_brush(compositor: &Compositor) -> Result<CompositionEffectBrush> {
+fn blur_brush(compositor: &Compositor, blur: f32) -> Result<CompositionBrush> {
+    if blur <= 0.05 {
+        return compositor.CreateBackdropBrush()?.cast();
+    }
     let source: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?.cast()?;
-    let blur: IGraphicsEffect = GaussianBlurEffect { name: RefCell::new(HSTRING::from("Blur")), blur: BLUR, source }.into();
-    let brush = compositor.CreateEffectFactory(&blur)?.CreateBrush()?;
+    let eff: IGraphicsEffect = GaussianBlurEffect { name: RefCell::new(HSTRING::from("Blur")), blur, source }.into();
+    let brush: CompositionEffectBrush = compositor.CreateEffectFactory(&eff)?.CreateBrush()?;
     brush.SetSourceParameter(&HSTRING::from("Backdrop"), &compositor.CreateBackdropBrush()?)?;
-    Ok(brush)
+    brush.cast()
 }
