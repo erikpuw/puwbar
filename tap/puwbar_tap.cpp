@@ -2125,7 +2125,6 @@ struct WidgetGauge {
     docs::Run unitRun{nullptr};
     controls::TextBlock downText{nullptr};
     controls::TextBlock upText{nullptr};
-    controls::TextBlock netUnitText{nullptr};
     controls::TextBlock bottomEl{nullptr};
 };
 struct WidgetPill {
@@ -2145,16 +2144,14 @@ static std::wstring g_widgetDrives; // drive letters the disk widget was built f
 static int g_widgetGpuMode = -1; // 1=iGPU, 2=dGPU, 3=both
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
-static int g_widgetThemeMode = -1; // 0=light, 1=dark
 
-static constexpr double kGaugeSize = 36.0;
-static constexpr double kGaugeCenter = 18.0;
-// The ring sits a little above the middle of the 36 DIP box so that ring plus bottom label are centred in the pill:
-// 3.5 DIP of glass above the ring, the same below the label.
-static constexpr double kGaugeCy = 17.0;
-static constexpr double kGaugeRadius = 14.0;
-static constexpr double kGaugePad = 4.0;
-static constexpr double kGaugeGap = 3.0;
+static constexpr double kGaugeSize = 38.0;
+static constexpr double kGaugeCenter = 19.0;
+// The ring sits slightly above the middle of the 38 DIP box so ring plus bottom label balance inside the 40 DIP pill.
+static constexpr double kGaugeCy = 18.0;
+static constexpr double kGaugeRadius = 15.6;
+static constexpr double kGaugePad = 3.0;
+static constexpr double kGaugeGap = 2.0;
 static constexpr double kArcStart = -132.0;
 static constexpr double kArcEnd = 132.0;
 static constexpr double kDualTopGap = 8.0;
@@ -2190,8 +2187,8 @@ static media::SolidColorBrush MakeColorBrush(uint8_t a, uint8_t r, uint8_t g, ui
 static media::LinearGradientBrush MakeGaugeGradientBrush() {
     media::LinearGradientBrush brush;
     brush.MappingMode(media::BrushMappingMode::Absolute);
-    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 28.0f});
-    brush.EndPoint(winrt::Windows::Foundation::Point{33.0f, 24.0f});
+    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 30.0f});
+    brush.EndPoint(winrt::Windows::Foundation::Point{35.0f, 25.0f});
     media::GradientStop s0, s1, s2;
     s0.Color(winrt::Windows::UI::Color{255, 0x3d, 0xdc, 0x84});
     s0.Offset(0.0);
@@ -2281,7 +2278,6 @@ static void ClearWidgets() {
     g_widgetGpuMode = -1;
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
-    g_widgetThemeMode = -1;
     if (g_widgetStats) UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
     if (g_widgetMap) CloseHandle(g_widgetMap);
     g_widgetStats = nullptr;
@@ -2313,11 +2309,11 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.root.IsHitTestVisible(false);
     xaml::Automation::AutomationProperties::SetName(g.root, name);
 
-    g.track = MakeArcPath(2.9, MakeColorBrush(46, 255, 255, 255));
+    g.track = MakeArcPath(2.4, MakeColorBrush(46, 255, 255, 255));
     g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
     g.root.Children().Append(g.track);
 
-    g.active = MakeArcPath(2.9, MakeGaugeGradientBrush());
+    g.active = MakeArcPath(2.4, MakeGaugeGradientBrush());
     g.active.Visibility(xaml::Visibility::Collapsed);
     g.root.Children().Append(g.active);
 
@@ -2325,16 +2321,16 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.centerText.IsTextScaleFactorEnabled(false);
     g.centerText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.centerText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 2.0});
+    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 5.5});
     g.centerText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.centerText.LineHeight(10.5);
+    g.centerText.LineHeight(12.0);
     g.centerText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.numRun = docs::Run{};
     g.numRun.Text(L"\u2013");
-    g.numRun.FontSize(9.4);
+    g.numRun.FontSize(11.0);
     g.unitRun = docs::Run{};
     g.unitRun.Text(L"");
-    g.unitRun.FontSize(6.2);
+    g.unitRun.FontSize(7.6);
     g.unitRun.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
     g.centerText.Inlines().Append(g.numRun);
     g.centerText.Inlines().Append(g.unitRun);
@@ -2344,17 +2340,17 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 1.0 : 1.4});
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 0.5 : 0.8});
     if (bottomIsIcon) {
         // An icon font glyph is a square: a fixed line box keeps it from drifting.
         g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-        g.bottomEl.LineHeight(9.5);
+        g.bottomEl.LineHeight(10.0);
         g.bottomEl.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
-        g.bottomEl.FontSize(9.5);
+        g.bottomEl.FontSize(10.0);
     } else {
         // Letters keep the font's own line height: a smaller line box cut the feet off "iGPU" and "dGPU".
         std::wstring lbl(bottomText ? bottomText : L"");
-        g.bottomEl.FontSize(lbl.size() >= 4 ? 6.2 : 7.0);
+        g.bottomEl.FontSize(lbl.size() >= 4 ? 6.8 : 7.8);
         g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     }
     g.bottomEl.Text(bottomText ? bottomText : L"");
@@ -2377,19 +2373,19 @@ static WidgetGauge MakeDualNetGauge() {
     auto upBrush = MakeColorBrush(255, 0xa7, 0x8b, 0xfa);
     auto trackBrush = MakeColorBrush(46, 255, 255, 255);
 
-    g.track = MakeArcPath(2.7, trackBrush);
+    g.track = MakeArcPath(2.4, trackBrush);
     g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, -kDualTopGap, true));
     g.root.Children().Append(g.track);
 
-    g.active = MakeArcPath(2.7, downBrush);
+    g.active = MakeArcPath(2.4, downBrush);
     g.active.Visibility(xaml::Visibility::Collapsed);
     g.root.Children().Append(g.active);
 
-    g.track2 = MakeArcPath(2.7, trackBrush);
+    g.track2 = MakeArcPath(2.4, trackBrush);
     g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, kDualTopGap, false));
     g.root.Children().Append(g.track2);
 
-    g.active2 = MakeArcPath(2.7, upBrush);
+    g.active2 = MakeArcPath(2.4, upBrush);
     g.active2.Visibility(xaml::Visibility::Collapsed);
     g.root.Children().Append(g.active2);
 
@@ -2397,16 +2393,16 @@ static WidgetGauge MakeDualNetGauge() {
     center.Orientation(controls::Orientation::Vertical);
     center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 5.0});
-    center.Spacing(0.0);
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 6.5});
+    center.Spacing(0.5);
 
     g.downText = controls::TextBlock{};
     g.downText.IsTextScaleFactorEnabled(false);
     g.downText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.downText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.downText.LineHeight(7.4);
+    g.downText.LineHeight(9.2);
     g.downText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.downText.FontSize(7.0);
+    g.downText.FontSize(8.8);
     g.downText.Foreground(downBrush);
     g.downText.Text(L"\u2193\u2013");
     center.Children().Append(g.downText);
@@ -2415,22 +2411,12 @@ static WidgetGauge MakeDualNetGauge() {
     g.upText.IsTextScaleFactorEnabled(false);
     g.upText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.upText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.upText.LineHeight(7.4);
+    g.upText.LineHeight(9.2);
     g.upText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.upText.FontSize(7.0);
+    g.upText.FontSize(8.8);
     g.upText.Foreground(upBrush);
     g.upText.Text(L"\u2191\u2013");
     center.Children().Append(g.upText);
-
-    g.netUnitText = controls::TextBlock{};
-    g.netUnitText.IsTextScaleFactorEnabled(false);
-    g.netUnitText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
-    g.netUnitText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.netUnitText.LineHeight(5.4);
-    g.netUnitText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.netUnitText.FontSize(4.6);
-    g.netUnitText.Text(L"MB/s");
-    center.Children().Append(g.netUnitText);
 
     g.root.Children().Append(center);
 
@@ -2438,12 +2424,10 @@ static WidgetGauge MakeDualNetGauge() {
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 1.2});
-    g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.bottomEl.LineHeight(7.0);
-    g.bottomEl.FontSize(6.8);
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 0.8});
+    g.bottomEl.FontSize(7.0);
     g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.bottomEl.Text(L"\u2193\u2191");
+    g.bottomEl.Text(L"MB/s");
     g.root.Children().Append(g.bottomEl);
     return g;
 }
@@ -2669,8 +2653,8 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                 unitStr = L"%";
             }
             size_t len = numStr.size() + unitStr.size();
-            double numSz = len >= 5 ? 7.1 : (len == 4 ? 8.0 : 9.4);
-            double unitSz = len >= 5 ? 4.8 : (len == 4 ? 5.4 : 6.2);
+            double numSz = len >= 5 ? 8.4 : (len == 4 ? 9.6 : 11.0);
+            double unitSz = len >= 5 ? 6.2 : (len == 4 ? 6.8 : 7.6);
             if (g.numRun.Text() != numStr) g.numRun.Text(numStr);
             if (g.unitRun.Text() != unitStr) g.unitRun.Text(unitStr);
             g.numRun.FontSize(numSz);
@@ -2692,13 +2676,15 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             LONG up = WidgetValue(g.statPct);
             auto pair = FormatNetPair(down, up);
             size_t maxLen = (std::max)(pair.down.size(), pair.up.size());
-            double sz = maxLen <= 3 ? 7.2 : (maxLen == 4 ? 6.3 : 5.5);
+            double sz = maxLen <= 3 ? 8.8 : (maxLen == 4 ? 7.8 : 6.8);
+            double lh = sz + 0.4;
             if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
             if (g.upText.Text() != pair.up) g.upText.Text(pair.up);
-            if (g.netUnitText.Text() != pair.unit) g.netUnitText.Text(pair.unit);
+            if (g.bottomEl.Text() != pair.unit) g.bottomEl.Text(pair.unit);
             g.downText.FontSize(sz);
+            g.downText.LineHeight(lh);
             g.upText.FontSize(sz);
-            g.netUnitText.Foreground(subBrush);
+            g.upText.LineHeight(lh);
             g.track2.Stroke(trackBrush);
 
             int dPct = static_cast<int>(std::lround(NetLogPct(down)));
