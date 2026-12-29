@@ -2118,6 +2118,7 @@ struct WidgetGauge {
     int lastPct = -2;
     int lastPct2 = -2;
     int lastDark = -1;
+    double lastFontSz = 0.0;
     controls::Grid root{nullptr};
     shapes::Path track{nullptr};
     shapes::Path active{nullptr};
@@ -2167,7 +2168,7 @@ static constexpr double kGaugeSize = 38.0;
 static constexpr double kGaugeCenter = 19.0;
 // The ring sits slightly above the middle of the 38 DIP box so ring plus bottom label balance inside the 40 DIP pill.
 static constexpr double kGaugeCy = 18.0;
-static constexpr double kGaugeRadius = 15.6;
+static constexpr double kGaugeRadius = 15.2;
 static constexpr double kGaugePad = 3.0;
 static constexpr double kGaugeGap = 2.0;
 static constexpr double kArcStart = -132.0;
@@ -2328,11 +2329,11 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     xaml::Automation::AutomationProperties::SetName(g.root, name);
 
     if (showArc) {
-        g.track = MakeArcPath(2.4, MakeColorBrush(46, 255, 255, 255));
+        g.track = MakeArcPath(3.0, MakeColorBrush(46, 255, 255, 255));
         g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
         g.root.Children().Append(g.track);
 
-        g.active = MakeArcPath(2.4, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
+        g.active = MakeArcPath(3.0, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
                                            : media::Brush(MakeGaugeGradientBrush()));
         g.active.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active);
@@ -2390,19 +2391,19 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     auto trackBrush = MakeColorBrush(46, 255, 255, 255);
 
     if (showArcs) {
-        g.track = MakeArcPath(2.4, trackBrush);
+        g.track = MakeArcPath(3.0, trackBrush);
         g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, -kDualTopGap, true));
         g.root.Children().Append(g.track);
 
-        g.active = MakeArcPath(2.4, downBrush);
+        g.active = MakeArcPath(3.0, downBrush);
         g.active.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active);
 
-        g.track2 = MakeArcPath(2.4, trackBrush);
+        g.track2 = MakeArcPath(3.0, trackBrush);
         g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, kDualTopGap, false));
         g.root.Children().Append(g.track2);
 
-        g.active2 = MakeArcPath(2.4, upBrush);
+        g.active2 = MakeArcPath(3.0, upBrush);
         g.active2.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active2);
     }
@@ -2782,10 +2783,10 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             auto text = it.label + it.format(val);
             if (it.value.Text() != text) it.value.Text(text);
         }
-        if (controls::Canvas::GetLeft(pill.box) != pill.left) controls::Canvas::SetLeft(pill.box, pill.left);
+        if (std::abs(controls::Canvas::GetLeft(pill.box) - pill.left) > 0.01) controls::Canvas::SetLeft(pill.box, pill.left);
         if (std::abs(controls::Canvas::GetTop(pill.box) - top) > 0.01) controls::Canvas::SetTop(pill.box, top);
-        if (pill.box.Width() != pill.width) pill.box.Width(pill.width);
-        if (pill.box.Height() != height) pill.box.Height(height);
+        if (std::abs(pill.box.Width() - pill.width) > 0.01) pill.box.Width(pill.width);
+        if (std::abs(pill.box.Height() - height) > 0.01) pill.box.Height(height);
         return;
     }
 
@@ -2835,8 +2836,11 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                 numLh = numSz + 0.6;
             }
             if (g.numText.Text() != numStr) g.numText.Text(numStr);
-            if (g.numText.FontSize() != numSz) g.numText.FontSize(numSz);
-            if (g.numText.LineHeight() != numLh) g.numText.LineHeight(numLh);
+            if (g.lastFontSz != numSz) {
+                g.lastFontSz = numSz;
+                g.numText.FontSize(numSz);
+                g.numText.LineHeight(numLh);
+            }
             if (themeChanged) g.numText.Foreground(textBrush);
             if (g.showArc && pct != g.lastPct) {
                 g.lastPct = pct;
@@ -2860,10 +2864,13 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
             if (g.upText.Text() != pair.up) g.upText.Text(pair.up);
             if (g.bottomEl.Text() != pair.unit) g.bottomEl.Text(pair.unit);
-            if (g.downText.FontSize() != sz) g.downText.FontSize(sz);
-            if (g.downText.LineHeight() != lh) g.downText.LineHeight(lh);
-            if (g.upText.FontSize() != sz) g.upText.FontSize(sz);
-            if (g.upText.LineHeight() != lh) g.upText.LineHeight(lh);
+            if (g.lastFontSz != sz) {
+                g.lastFontSz = sz;
+                g.downText.FontSize(sz);
+                g.downText.LineHeight(lh);
+                g.upText.FontSize(sz);
+                g.upText.LineHeight(lh);
+            }
             if (g.showArc) {
                 if (themeChanged) g.track2.Stroke(trackBrush);
                 int dPct = static_cast<int>(std::lround(NetLogPct(down)));
@@ -2891,10 +2898,10 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             }
         }
     }
-    if (controls::Canvas::GetLeft(pill.box) != pill.left) controls::Canvas::SetLeft(pill.box, pill.left);
+    if (std::abs(controls::Canvas::GetLeft(pill.box) - pill.left) > 0.01) controls::Canvas::SetLeft(pill.box, pill.left);
     if (std::abs(controls::Canvas::GetTop(pill.box) - top) > 0.01) controls::Canvas::SetTop(pill.box, top);
-    if (pill.box.Width() != pill.width) pill.box.Width(pill.width);
-    if (pill.box.Height() != height) pill.box.Height(height);
+    if (std::abs(pill.box.Width() - pill.width) > 0.01) pill.box.Width(pill.width);
+    if (std::abs(pill.box.Height() - height) > 0.01) pill.box.Height(height);
 }
 
 static void OpenWidgetStats() {

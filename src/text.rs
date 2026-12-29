@@ -114,7 +114,7 @@ const VI: Text = Text {
         ("Ổ đĩa", "Dung lượng còn trống của từng ổ đĩa.")],
     widget_compact: ("Giao diện tinh gọn", "Dùng vòng đo, ô vuông hoặc không vòng. Tắt để về kiểu chữ ngang."),
     widget_styles: [("Vòng đo tròn", "Khung tròn ôm vòng đo."), ("Vòng đo vuông", "Khung vuông bo góc ôm vòng."),
-        ("Không vòng vuông", "Bỏ vòng, khung vuông bo góc."), ("Không vòng tròn", "Bỏ vòng, khung tròn ôm gọn.")],
+        ("Không vòng đo vuông", "Bỏ vòng, khung vuông bo góc."), ("Không vòng đo tròn", "Bỏ vòng, khung tròn ôm gọn.")],
     system: "Hệ thống",
     system_hint: "Cách PuwBar chạy trên máy này.",
     about: "Giới thiệu",
