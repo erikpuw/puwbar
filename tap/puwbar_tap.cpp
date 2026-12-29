@@ -2164,11 +2164,11 @@ static constexpr double kWidgetPad = 12.0;
 static constexpr double kWidgetItemGap = 8.0;
 static constexpr double kWidgetEndPad = 6.0;
 
-static constexpr double kGaugeSize = 38.0;
-static constexpr double kGaugeCenter = 19.0;
-// The ring sits slightly above the middle of the 38 DIP box so ring plus bottom label balance inside the 40 DIP pill.
-static constexpr double kGaugeCy = 18.0;
-static constexpr double kGaugeRadius = 15.2;
+static constexpr double kGaugeSize = 36.0;
+static constexpr double kGaugeCenter = 18.0;
+// The ring sits slightly above the middle of the 36 DIP box so ring plus bottom label balance inside the 40 DIP pill.
+static constexpr double kGaugeCy = 17.5;
+static constexpr double kGaugeRadius = 13.4;
 static constexpr double kGaugePad = 3.0;
 static constexpr double kGaugeGap = 2.0;
 static constexpr double kArcStart = -132.0;
@@ -2206,8 +2206,8 @@ static media::SolidColorBrush MakeColorBrush(uint8_t a, uint8_t r, uint8_t g, ui
 static media::LinearGradientBrush MakeGaugeGradientBrush() {
     media::LinearGradientBrush brush;
     brush.MappingMode(media::BrushMappingMode::Absolute);
-    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 30.0f});
-    brush.EndPoint(winrt::Windows::Foundation::Point{35.0f, 25.0f});
+    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 28.0f});
+    brush.EndPoint(winrt::Windows::Foundation::Point{32.0f, 23.0f});
     media::GradientStop s0, s1, s2;
     s0.Color(winrt::Windows::UI::Color{255, 0x3d, 0xdc, 0x84});
     s0.Offset(0.0);
@@ -2329,11 +2329,11 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     xaml::Automation::AutomationProperties::SetName(g.root, name);
 
     if (showArc) {
-        g.track = MakeArcPath(3.0, MakeColorBrush(46, 255, 255, 255));
+        g.track = MakeArcPath(2.8, MakeColorBrush(46, 255, 255, 255));
         g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
         g.root.Children().Append(g.track);
 
-        g.active = MakeArcPath(3.0, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
+        g.active = MakeArcPath(2.8, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
                                            : media::Brush(MakeGaugeGradientBrush()));
         g.active.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active);
@@ -2343,10 +2343,10 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.numText.IsTextScaleFactorEnabled(false);
     g.numText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.numText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 4.5 : 8.5});
+    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 4.0 : 8.5});
     g.numText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.numText.LineHeight(13.0);
-    g.numText.FontSize(12.5);
+    g.numText.LineHeight(showArc ? 12.0 : 13.0);
+    g.numText.FontSize(showArc ? 11.6 : 12.5);
     g.numText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.numText.Text(L"\u2013");
     g.root.Children().Append(g.numText);
@@ -2391,19 +2391,19 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     auto trackBrush = MakeColorBrush(46, 255, 255, 255);
 
     if (showArcs) {
-        g.track = MakeArcPath(3.0, trackBrush);
+        g.track = MakeArcPath(2.8, trackBrush);
         g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, -kDualTopGap, true));
         g.root.Children().Append(g.track);
 
-        g.active = MakeArcPath(3.0, downBrush);
+        g.active = MakeArcPath(2.8, downBrush);
         g.active.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active);
 
-        g.track2 = MakeArcPath(3.0, trackBrush);
+        g.track2 = MakeArcPath(2.8, trackBrush);
         g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, kDualTopGap, false));
         g.root.Children().Append(g.track2);
 
-        g.active2 = MakeArcPath(3.0, upBrush);
+        g.active2 = MakeArcPath(2.8, upBrush);
         g.active2.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active2);
     }
@@ -2426,7 +2426,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
         arrowOut = controls::TextBlock{};
         arrowOut.IsTextScaleFactorEnabled(false);
         arrowOut.VerticalAlignment(xaml::VerticalAlignment::Center);
-        arrowOut.FontSize(showArcs ? 6.0 : 7.0);
+        arrowOut.FontSize(showArcs ? 5.6 : 7.0);
         arrowOut.Foreground(brush);
         arrowOut.Text(arrowGlyph);
         row.Children().Append(arrowOut);
@@ -2435,9 +2435,9 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
         valOut.IsTextScaleFactorEnabled(false);
         valOut.VerticalAlignment(xaml::VerticalAlignment::Center);
         valOut.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-        valOut.LineHeight(showArcs ? 9.2 : 10.2);
+        valOut.LineHeight(showArcs ? 8.6 : 10.2);
         valOut.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-        valOut.FontSize(showArcs ? 8.8 : 9.8);
+        valOut.FontSize(showArcs ? 8.2 : 9.8);
         valOut.Foreground(brush);
         valOut.Text(L"\u2013");
         row.Children().Append(valOut);
@@ -2454,7 +2454,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
     g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 0.8 : 2.6});
-    g.bottomEl.FontSize(showArcs ? 7.0 : 7.6);
+    g.bottomEl.FontSize(showArcs ? 6.6 : 7.6);
     g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.bottomEl.Text(L"MB/s");
     g.root.Children().Append(g.bottomEl);
@@ -2563,7 +2563,7 @@ static bool EnsureWidgets(int mode) {
             pill.row.Spacing(kGaugeGap);
         } else {
             pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Left);
-            pill.row.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+            pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
             pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
             pill.row.Spacing(kWidgetItemGap);
         }
@@ -2829,8 +2829,8 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             size_t numLen = numStr.size();
             double numSz, numLh;
             if (g.showArc) {
-                numSz = numLen >= 4 ? 9.4 : (numLen == 3 ? 10.6 : 12.5);
-                numLh = numLen >= 4 ? 10.0 : (numLen == 3 ? 11.2 : 13.0);
+                numSz = numLen >= 4 ? 8.8 : (numLen == 3 ? 9.8 : 11.6);
+                numLh = numLen >= 4 ? 9.4 : (numLen == 3 ? 10.4 : 12.0);
             } else {
                 numSz = numLen >= 5 ? 9.4 : (numLen == 4 ? 10.6 : 12.2);
                 numLh = numSz + 0.6;
@@ -2858,7 +2858,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             auto pair = FormatNetPair(down, up);
             size_t maxLen = (std::max)(pair.down.size(), pair.up.size());
             double sz = g.showArc
-                ? (maxLen <= 2 ? 8.8 : (maxLen == 3 ? 7.8 : 6.8))
+                ? (maxLen <= 2 ? 8.2 : (maxLen == 3 ? 7.4 : 6.6))
                 : (maxLen <= 2 ? 9.8 : (maxLen == 3 ? 8.8 : 7.8));
             double lh = sz + 0.4;
             if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
