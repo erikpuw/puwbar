@@ -45,10 +45,31 @@ struct Stats {
     /// Free megabytes and used percent of each drive, A: to Z:.
     disks_free: [AtomicI32; 26],
     disks_used_pct: [AtomicI32; 26],
+    /// Screen rects `[left, top, right, bottom]` written by the tap for clickable pills (0=CPU, 1=RAM, 2=NET, 3=GPU).
+    rects: [[AtomicI32; 4]; 4],
 }
 
 static WIDGETS: AtomicU32 = AtomicU32::new(0);
+static STATS_PTR: OnceLock<&'static Stats> = OnceLock::new();
 static SAMPLER: OnceLock<Option<Thread>> = OnceLock::new();
+
+pub(crate) fn has_clickable() -> bool {
+    WIDGETS.load(Ordering::Relaxed) & (CPU | RAM | NETWORK | GPU) != 0
+}
+
+pub(crate) fn hit_test(x: i32, y: i32) -> Option<(u32, i32, i32)> {
+    let stats = STATS_PTR.get()?;
+    for (i, r) in stats.rects.iter().enumerate() {
+        let l = r[0].load(Ordering::Relaxed);
+        let t = r[1].load(Ordering::Relaxed);
+        let ri = r[2].load(Ordering::Relaxed);
+        let b = r[3].load(Ordering::Relaxed);
+        if ri > l && b > t && x >= l && x <= ri && y >= t && y <= b {
+            return Some((i as u32, (l + ri) / 2, t));
+        }
+    }
+    None
+}
 
 /// Sets which widgets are on. The measuring thread starts with the first one and sleeps while all are off.
 pub(crate) fn set(widgets: u32) {
@@ -61,6 +82,7 @@ pub(crate) fn set(widgets: u32) {
         let view = crate::liquid::shared_section(windows::core::w!("Local\\PuwBar.Stats"), size_of::<Stats>())?;
         // The section stays mapped for as long as the process runs.
         let stats: &'static Stats = unsafe { &*(view as *const Stats) };
+        let _ = STATS_PTR.set(stats);
         let thread = std::thread::Builder::new().name("widget".into()).spawn(move || sample(stats)).ok()?;
         Some(thread.thread().clone())
     });

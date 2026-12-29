@@ -34,6 +34,22 @@ const CLSID_PUWBAR_TAP: GUID = GUID {
 // Emergency exit when the tray menu is unreachable (hung shell). Four keys so it rarely collides with other apps.
 const EXIT_HOTKEY: i32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 10;
+pub(crate) const WIDGET_CLICK: u32 = WM_APP + 20;
+static HOST_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn widget_mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && w == WM_LBUTTONUP as usize && crate::widget::has_clickable() {
+        let pt = (*(l as *const MSLLHOOKSTRUCT)).pt;
+        if let Some((kind, cx, ty)) = crate::widget::hit_test(pt.x, pt.y) {
+            let host = HOST_HWND.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+            if !host.is_null() {
+                let lp = ((ty & 0xffff) << 16) | (cx & 0xffff);
+                PostMessageW(host, WIDGET_CLICK, kind as usize, lp as LPARAM);
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, w, l)
+}
 const TRAY_UID: u32 = 1;
 const CMD_ABOUT: u32 = 1005;
 const CMD_EXIT: u32 = 1006;
@@ -1273,6 +1289,12 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             }
             return 0;
         }
+        WIDGET_CLICK => {
+            let x = (l & 0xffff) as i16 as i32;
+            let y = ((l >> 16) & 0xffff) as i16 as i32;
+            crate::widget_popup::toggle(hwnd, w as u32, x, y);
+            return 0;
+        }
         WM_HOTKEY if w == EXIT_HOTKEY as usize => {
             PostQuitMessage(0);
             return 0;
@@ -1417,6 +1439,8 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
         if hwnd.is_null() {
             return Err(start_error("cannot create the control window"));
         }
+        HOST_HWND.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
+        let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(widget_mouse_hook), null_mut(), 0);
         guard.stop_listener = Some(spawn_stop_listener(stop_event, hwnd));
 
         let icon = load_app_icon(instance);
@@ -1444,6 +1468,11 @@ pub fn run(seconds: Option<u32>) -> Result<(), String> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if !mouse_hook.is_null() {
+            UnhookWindowsHookEx(mouse_hook);
+        }
+        HOST_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
+        crate::widget_popup::close();
         crate::settings::close();
         if hotkey_ok {
             UnregisterHotKey(hwnd, EXIT_HOTKEY);

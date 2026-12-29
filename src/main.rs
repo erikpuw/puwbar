@@ -12,6 +12,7 @@ mod text;
 mod tray;
 mod ui;
 mod widget;
+mod widget_popup;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

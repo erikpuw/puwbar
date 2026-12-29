@@ -2103,7 +2103,8 @@ enum WidgetStat : size_t { // the numbers puwbar.exe writes (src/widget.rs), a L
     kStatUp,
     kStatDiskFree, // free megabytes of each drive, A: to Z:
     kStatDiskPct = kStatDiskFree + 26, // used percent of each drive, A: to Z:
-    kStatCount = kStatDiskPct + 26,
+    kStatRects = kStatDiskPct + 26, // screen rects [l, t, r, b] for clickable pills: 0=CPU, 1=RAM, 2=NET, 3=GPU
+    kStatCount = kStatRects + 16,
 };
 static HANDLE g_widgetMap = nullptr;
 static volatile LONG* g_widgetStats = nullptr;
@@ -2299,7 +2300,10 @@ static void ClearWidgets() {
     g_widgetCompactStyle = -1;
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
-    if (g_widgetStats) UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
+    if (g_widgetStats) {
+        for (size_t i = 0; i < 16; ++i) g_widgetStats[kStatRects + i] = 0;
+        UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
+    }
     if (g_widgetMap) CloseHandle(g_widgetMap);
     g_widgetStats = nullptr;
     g_widgetMap = nullptr;
@@ -2918,9 +2922,9 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
 
 static void OpenWidgetStats() {
     if (g_widgetStats) return;
-    g_widgetMap = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\PuwBar.Stats");
+    g_widgetMap = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Local\\PuwBar.Stats");
     if (!g_widgetMap) return;
-    g_widgetStats = static_cast<LONG*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ, 0, 0, kStatCount * sizeof(LONG)));
+    g_widgetStats = static_cast<LONG*>(MapViewOfFile(g_widgetMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, kStatCount * sizeof(LONG)));
     if (!g_widgetStats) {
         CloseHandle(g_widgetMap);
         g_widgetMap = nullptr;
@@ -3302,6 +3306,25 @@ static void PublishLiquidPills() {
                         rects.push_back(wr);
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
+                        if (g_widgetStats) {
+                            int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : -1)));
+                            if (kind >= 0) {
+                                size_t off = kStatRects + static_cast<size_t>(kind) * 4;
+                                g_widgetStats[off + 0] = rc.left + static_cast<LONG>(std::lround(wr.x));
+                                g_widgetStats[off + 1] = rc.top + static_cast<LONG>(std::lround(wr.y));
+                                g_widgetStats[off + 2] = rc.left + static_cast<LONG>(std::lround(wr.x + wr.w));
+                                g_widgetStats[off + 3] = rc.top + static_cast<LONG>(std::lround(wr.y + wr.h));
+                            }
+                        }
+                    } else if (g_widgetStats) {
+                        int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : -1)));
+                        if (kind >= 0) {
+                            size_t off = kStatRects + static_cast<size_t>(kind) * 4;
+                            g_widgetStats[off + 0] = 0;
+                            g_widgetStats[off + 1] = 0;
+                            g_widgetStats[off + 2] = 0;
+                            g_widgetStats[off + 3] = 0;
+                        }
                     }
                     SyncWidgetPill(pill, theme, topIn - base.Y, pillH);
                 }
