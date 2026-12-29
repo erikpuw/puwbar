@@ -2369,7 +2369,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     } else {
         // Letters keep the font's own line height: a smaller line box cut the feet off "iGPU" and "dGPU".
         std::wstring lbl(bottomText ? bottomText : L"");
-        double fontSz = showArc ? (lbl.size() >= 4 ? 6.4 : 7.4) : (lbl.size() >= 4 ? 7.4 : 8.4);
+        double fontSz = showArc ? (lbl.size() >= 4 ? 6.4 : (lbl.size() == 3 ? 6.8 : 7.4)) : (lbl.size() >= 4 ? 7.4 : 8.2);
         g.bottomEl.FontSize(fontSz);
         g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     }
@@ -2580,8 +2580,8 @@ static bool EnsureWidgets(int mode) {
     }
     if (compactStyle) {
         std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
-        ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM", showArc));
-        cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"\uEEA1", true, L"CPU", showArc));
+        ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"RAM", false, L"RAM", showArc));
+        cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"CPU", false, L"CPU", showArc));
         netGauges.push_back(MakeDualNetGauge(showArc));
         gpuGauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc));
         SetWidgetGauges(pills[0], std::move(ramGauges));
