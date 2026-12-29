@@ -18,12 +18,12 @@ pub(crate) const RAM: u32 = 1 << 1;
 pub(crate) const NETWORK: u32 = 1 << 2;
 pub(crate) const GPU: u32 = 1 << 3;
 pub(crate) const DISK: u32 = 1 << 4;
-/// Compact gauge style (ring or square); off restores the horizontal text style from v1.0.35.
+/// Compact gauge style (ring, square, or no-ring); off restores the horizontal text style from v1.0.35.
 pub(crate) const COMPACT: u32 = 1 << 5;
-/// When `COMPACT` is on: rounded square pills matching the taskbar instead of circular rings.
-pub(crate) const SQUARE: u32 = 1 << 6;
+/// Style selector bits when `COMPACT` is on: 0 = ring, 1 = square, 2 = no ring (with % / GB).
+pub(crate) const STYLE_MASK: u32 = 3 << 6;
 pub(crate) const ITEMS: u32 = CPU | RAM | NETWORK | GPU | DISK;
-pub(crate) const ALL: u32 = ITEMS | COMPACT | SQUARE;
+pub(crate) const ALL: u32 = ITEMS | COMPACT | STYLE_MASK;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 /// All but the memory load and the disks are the difference of two readings; the second one comes this soon after switching it on.
