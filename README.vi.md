@@ -109,6 +109,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 
 Bộ cài nằm ở `dist\puwbar-setup-v<version>-x64.exe`.
 
+## Đóng góp
+
+Cảm ơn tất cả mọi người đã góp sức cho PuwBar.
+
+<a href="https://github.com/erikpuw/puwbar/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=erikpuw/puwbar" alt="Contributors" />
+</a>
+
 ## Ủng hộ
 
 Nếu thích PuwBar, bạn có thể mời mình một ly cà phê: [paypal.me/erikpuw](https://paypal.me/erikpuw).

@@ -109,6 +109,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 
 The installer is written to `dist\puwbar-setup-v<version>-x64.exe`.
 
+## Contributors
+
+Thanks to everyone who has helped improve PuwBar.
+
+<a href="https://github.com/erikpuw/puwbar/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=erikpuw/puwbar" alt="Contributors" />
+</a>
+
 ## Support
 
 If you like PuwBar, you can buy me a coffee: [paypal.me/erikpuw](https://paypal.me/erikpuw).

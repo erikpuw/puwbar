@@ -109,6 +109,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
 
 インストーラーは `dist\puwbar-setup-v<version>-x64.exe` に出力されます。
 
+## コントリビューター
+
+PuwBar の改善に協力してくれた皆さんに感謝します。
+
+<a href="https://github.com/erikpuw/puwbar/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=erikpuw/puwbar" alt="Contributors" />
+</a>
+
 ## 支援
 
 PuwBar を気に入っていただけたら、コーヒーを 1 杯おごってください: [paypal.me/erikpuw](https://paypal.me/erikpuw)
