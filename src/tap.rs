@@ -347,7 +347,7 @@ unsafe fn save_tray_layout(layout: u32) {
 }
 
 unsafe fn read_widgets() -> u32 {
-    read_reg_dword(WIDGETS_VALUE, 0) & crate::widget::ALL
+    read_reg_dword(WIDGETS_VALUE, crate::widget::RING) & crate::widget::ALL
 }
 
 unsafe fn save_widgets(widgets: u32) {
@@ -1558,7 +1558,7 @@ mod tests {
         );
         assert_eq!(format_glass_cfg(SURF_SEARCH, TaskbarStyle::FrostedGlass, 0, 20, 35, 6, 12, 0, 0, 0), "80:0:0:20:35:6:12:0:0:0");
         assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1, 2), "00:2:2:100:100:30:30:2:1:2");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9, 41), "ff:3:2:100:100:30:30:3:2:9");
-        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0, 0), "ff:5:0:20:35:6:12:0:0:0");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9, 73), "ff:3:2:100:100:30:30:3:2:9");
+        assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0, 33), "ff:5:0:20:35:6:12:0:0:33");
     }
 }

@@ -18,7 +18,10 @@ pub(crate) const RAM: u32 = 1 << 1;
 pub(crate) const NETWORK: u32 = 1 << 2;
 pub(crate) const GPU: u32 = 1 << 3;
 pub(crate) const DISK: u32 = 1 << 4;
-pub(crate) const ALL: u32 = CPU | RAM | NETWORK | GPU | DISK;
+/// Circular gradient-arc gauge style; off restores the compact horizontal text style from v1.0.35.
+pub(crate) const RING: u32 = 1 << 5;
+pub(crate) const ITEMS: u32 = CPU | RAM | NETWORK | GPU | DISK;
+pub(crate) const ALL: u32 = ITEMS | RING;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 /// All but the memory load and the disks are the difference of two readings; the second one comes this soon after switching it on.
@@ -47,8 +50,9 @@ static SAMPLER: OnceLock<Option<Thread>> = OnceLock::new();
 
 /// Sets which widgets are on. The measuring thread starts with the first one and sleeps while all are off.
 pub(crate) fn set(widgets: u32) {
-    WIDGETS.store(widgets & ALL, Ordering::Release);
-    if widgets & ALL == 0 && SAMPLER.get().is_none() {
+    let items = widgets & ITEMS;
+    WIDGETS.store(items, Ordering::Release);
+    if items == 0 && SAMPLER.get().is_none() {
         return;
     }
     let sampler = SAMPLER.get_or_init(|| {

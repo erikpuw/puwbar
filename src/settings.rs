@@ -51,7 +51,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 448.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 520.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -1260,9 +1260,18 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
 }
 
 unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
+    let style_row = (CX, 128.0, CW, 56.0);
+    let act = Act::Widget(widget::RING);
+    let hov = p.hov(act);
+    p.fill(style_row, 12.0, mix(CARD, CARD_HOT, hov));
+    p.text((style_row.0 + 16.0, style_row.1 + 8.0, style_row.2 - 90.0, 20.0), p.s.widget_ring.0, 13.5, false, TEXT, 0);
+    p.text((style_row.0 + 16.0, style_row.1 + 29.0, style_row.2 - 90.0, 18.0), p.s.widget_ring.1, 11.0, false, MUTED, 0);
+    p.switch(style_row.0 + style_row.2 - 58.0, style_row.1 + 17.0, widgets & widget::RING != 0, act);
+    p.hit(style_row, act);
+
     let bits = [widget::CPU, widget::RAM, widget::NETWORK, widget::GPU, widget::DISK];
     for (i, ((name, desc), bit)) in p.s.widget_names.iter().zip(bits).enumerate() {
-        let r = (CX, 128.0 + i as f32 * 66.0, CW, 56.0);
+        let r = (CX, 200.0 + i as f32 * 66.0, CW, 56.0);
         let act = Act::Widget(bit);
         let hov = p.hov(act);
         p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));
