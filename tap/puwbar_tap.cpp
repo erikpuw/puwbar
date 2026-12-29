@@ -2768,6 +2768,10 @@ static void SyncWidgetDrivesClassic() {
     SetWidgetItems(g_widgetPills.back(), std::move(items));
 }
 
+static bool NeedsDouble(double cur, double want) {
+    return std::isnan(cur) || std::abs(cur - want) > 0.01;
+}
+
 // Updates numbers, arc fills and theme brushes on a widget pill, or hides it when it does not show.
 static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double top, double height) {
     auto want = pill.shown ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
@@ -2783,10 +2787,10 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             auto text = it.label + it.format(val);
             if (it.value.Text() != text) it.value.Text(text);
         }
-        if (std::abs(controls::Canvas::GetLeft(pill.box) - pill.left) > 0.01) controls::Canvas::SetLeft(pill.box, pill.left);
-        if (std::abs(controls::Canvas::GetTop(pill.box) - top) > 0.01) controls::Canvas::SetTop(pill.box, top);
-        if (std::abs(pill.box.Width() - pill.width) > 0.01) pill.box.Width(pill.width);
-        if (std::abs(pill.box.Height() - height) > 0.01) pill.box.Height(height);
+        if (NeedsDouble(controls::Canvas::GetLeft(pill.box), pill.left)) controls::Canvas::SetLeft(pill.box, pill.left);
+        if (NeedsDouble(controls::Canvas::GetTop(pill.box), top)) controls::Canvas::SetTop(pill.box, top);
+        if (NeedsDouble(pill.box.Width(), pill.width)) pill.box.Width(pill.width);
+        if (NeedsDouble(pill.box.Height(), height)) pill.box.Height(height);
         return;
     }
 
@@ -2898,10 +2902,10 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             }
         }
     }
-    if (std::abs(controls::Canvas::GetLeft(pill.box) - pill.left) > 0.01) controls::Canvas::SetLeft(pill.box, pill.left);
-    if (std::abs(controls::Canvas::GetTop(pill.box) - top) > 0.01) controls::Canvas::SetTop(pill.box, top);
-    if (std::abs(pill.box.Width() - pill.width) > 0.01) pill.box.Width(pill.width);
-    if (std::abs(pill.box.Height() - height) > 0.01) pill.box.Height(height);
+    if (NeedsDouble(controls::Canvas::GetLeft(pill.box), pill.left)) controls::Canvas::SetLeft(pill.box, pill.left);
+    if (NeedsDouble(controls::Canvas::GetTop(pill.box), top)) controls::Canvas::SetTop(pill.box, top);
+    if (NeedsDouble(pill.box.Width(), pill.width)) pill.box.Width(pill.width);
+    if (NeedsDouble(pill.box.Height(), height)) pill.box.Height(height);
 }
 
 static void OpenWidgetStats() {
