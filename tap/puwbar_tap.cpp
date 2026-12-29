@@ -2122,7 +2122,6 @@ struct WidgetGauge {
     shapes::Path track2{nullptr};
     shapes::Path active2{nullptr};
     controls::TextBlock numText{nullptr};
-    controls::TextBlock unitText{nullptr};
     controls::TextBlock downText{nullptr};
     controls::TextBlock upText{nullptr};
     controls::TextBlock bottomEl{nullptr};
@@ -2333,35 +2332,17 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.active.Visibility(xaml::Visibility::Collapsed);
     g.root.Children().Append(g.active);
 
-    controls::StackPanel center;
-    center.Orientation(controls::Orientation::Vertical);
-    center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
-    center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 6.2});
-    center.Spacing(-0.5);
-
     g.numText = controls::TextBlock{};
     g.numText.IsTextScaleFactorEnabled(false);
     g.numText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.numText.VerticalAlignment(xaml::VerticalAlignment::Center);
+    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 4.5});
     g.numText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.numText.LineHeight(11.6);
-    g.numText.FontSize(11.4);
+    g.numText.LineHeight(13.0);
+    g.numText.FontSize(12.5);
     g.numText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.numText.Text(L"\u2013");
-    center.Children().Append(g.numText);
-
-    g.unitText = controls::TextBlock{};
-    g.unitText.IsTextScaleFactorEnabled(false);
-    g.unitText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
-    g.unitText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.unitText.LineHeight(6.6);
-    g.unitText.FontSize(6.2);
-    g.unitText.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-    g.unitText.Text(L"");
-    g.unitText.Visibility(xaml::Visibility::Collapsed);
-    center.Children().Append(g.unitText);
-
-    g.root.Children().Append(center);
+    g.root.Children().Append(g.numText);
 
     g.bottomEl = controls::TextBlock{};
     g.bottomEl.IsTextScaleFactorEnabled(false);
@@ -2793,35 +2774,21 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             LONG val = WidgetValue(g.statVal);
             LONG pctRaw = WidgetValue(g.statPct);
             int pct = pctRaw < 0 ? 0 : static_cast<int>(std::clamp(pctRaw, 0L, 100L));
-            winrt::hstring numStr, unitStr;
+            winrt::hstring numStr;
             if (g.isDisk) {
-                auto p = FormatDiskValue(val);
-                numStr = p.first;
-                unitStr = p.second;
+                numStr = FormatDiskValue(val).first;
             } else if (val < 0) {
                 numStr = L"\u2013";
-                unitStr = L"";
             } else {
                 numStr = winrt::hstring(std::to_wstring((std::min)(val, 100L)));
-                unitStr = L"%";
             }
             size_t numLen = numStr.size();
-            double numSz = numLen >= 4 ? 8.4 : (numLen == 3 ? 9.6 : 11.4);
-            double numLh = numSz + 0.2;
-            bool hasUnit = unitStr.size() > 0;
-            double unitSz = g.isDisk ? 5.8 : 6.2;
+            double numSz = numLen >= 4 ? 9.4 : (numLen == 3 ? 10.6 : 12.5);
+            double numLh = numLen >= 4 ? 10.0 : (numLen == 3 ? 11.2 : 13.0);
             if (g.numText.Text() != numStr) g.numText.Text(numStr);
             g.numText.FontSize(numSz);
             g.numText.LineHeight(numLh);
             g.numText.Foreground(textBrush);
-            auto wantUnit = hasUnit ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
-            if (g.unitText.Visibility() != wantUnit) g.unitText.Visibility(wantUnit);
-            if (hasUnit) {
-                if (g.unitText.Text() != unitStr) g.unitText.Text(unitStr);
-                g.unitText.FontSize(unitSz);
-                g.unitText.LineHeight(unitSz + 0.4);
-                g.unitText.Foreground(subBrush);
-            }
             if (pct != g.lastPct) {
                 g.lastPct = pct;
                 if (pct <= 0) {

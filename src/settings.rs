@@ -1311,8 +1311,7 @@ unsafe fn widget_style_preview(p: &Pen, thumb: R, square: bool) {
         };
         p.line(pt_at(a0), pt_at(a1), col, 2.4);
     }
-    p.text((cx - 12.0, cy - 8.5, 24.0, 12.0), "48", 9.5, true, 0xFFFFFFFF, 1);
-    p.text((cx - 10.0, cy + 1.5, 20.0, 8.0), "%", 5.8, false, 0xBBFFFFFF, 1);
+    p.text((cx - 12.0, cy - 6.5, 24.0, 14.0), "48", 11.0, true, 0xFFFFFFFF, 1);
     p.fill((cx - 4.0, py + size - 7.5, 8.0, 2.2), 1.1, 0x99FFFFFF);
 }
 
