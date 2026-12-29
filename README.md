@@ -19,7 +19,7 @@
 
 > **Download only from the author's source.** PuwBar is published only at [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Copies from other sites may have been modified.
 
-[Install](#install) · [Glass](#glass) · [Seven styles](#seven-styles) · [Matching glass](#matching-glass) · [System Tray](#system-tray) · [Good to know](#good-to-know) · [Build](#build)
+[Install](#install) · [Glass](#glass) · [Seven styles](#seven-styles) · [Matching glass](#matching-glass) · [System Tray](#system-tray) · [Widgets](#widgets) · [Good to know](#good-to-know) · [Build](#build)
 
 ## Install
 
@@ -80,6 +80,18 @@ Merge the tray with the taskbar, split it into groups, or do both.
 <p align="center"><img src="assets/readme/tray.webp" width="100%" alt="Top: apps and tray merged into one bar. Bottom: the same bar split into groups"></p>
 
 <p align="center"><sub>Top: merged. Bottom: merged and split.</sub></p>
+
+## Widgets
+
+Keep an eye on CPU, memory, network, graphics and free disk space beside the taskbar. Click CPU, RAM, network or graphics to see what is using them, and PuwBar clears that memory when you close the popup.
+
+<p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="Taskbar widgets with the Liquid Glass CPU detail popup open above them"></p>
+
+<p align="center"><sub>Real screenshot: compact round rings with the Liquid Glass CPU detail popup open.</sub></p>
+
+<p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="Four compact widget styles stacked: round rings, square rings, square numbers, and round numbers"></p>
+
+<p align="center"><sub>From top to bottom: round rings, square rings, square numbers, and round numbers. Turn off the compact layout switch in <b>Settings → Widgets</b> to return to the classic text row.</sub></p>
 
 ## Good to know
 

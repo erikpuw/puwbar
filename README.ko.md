@@ -19,7 +19,7 @@
 
 > **제작자의 배포처에서만 다운로드하세요.** PuwBar는 [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar)에서만 배포됩니다. 다른 사이트의 파일은 변조되었을 수 있습니다.
 
-[설치](#설치) · [유리](#유리) · [7가지 스타일](#7가지-스타일) · [메뉴에도 같은 유리](#메뉴에도-같은-유리) · [시스템 트레이](#시스템-트레이) · [알아두기](#알아두기) · [빌드](#빌드)
+[설치](#설치) · [유리](#유리) · [7가지 스타일](#7가지-스타일) · [메뉴에도 같은 유리](#메뉴에도-같은-유리) · [시스템 트레이](#시스템-트레이) · [위젯](#위젯) · [알아두기](#알아두기) · [빌드](#빌드)
 
 ## 설치
 
@@ -80,6 +80,18 @@ Windows 11(x64)이 필요합니다. 작업 표시줄 모양을 바꾸는 Windhaw
 <p align="center"><img src="assets/readme/tray.webp" width="100%" alt="위: 앱과 트레이를 하나로 합친 모습. 아래: 같은 표시줄을 묶음으로 나눈 모습"></p>
 
 <p align="center"><sub>위: 합치기. 아래: 합친 뒤 나누기.</sub></p>
+
+## 위젯
+
+작업 표시줄 옆에서 CPU, 메모리, 네트워크, 그래픽 사용량과 드라이브별 남은 공간을 바로 확인합니다. CPU, RAM, 네트워크, 그래픽을 클릭하면 상세 팝업이 열리고 닫을 때 메모리를 정리합니다.
+
+<p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="작업 표시줄 위젯과 위에 열린 Liquid Glass CPU 상세 팝업"></p>
+
+<p align="center"><sub>실제 스크린샷: 원형 링 스타일과 Liquid Glass CPU 상세 팝업.</sub></p>
+
+<p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="네 가지 컴팩트 위젯 스타일: 원형 링, 사각 링, 사각 숫자, 원형 숫자"></p>
+
+<p align="center"><sub>위에서부터 원형 링, 사각 링, 사각 숫자, 원형 숫자입니다. <b>설정 → 위젯</b>에서 컴팩트 레이아웃을 끄면 이전 가로 텍스트로 돌아갑니다.</sub></p>
 
 ## 알아두기
 

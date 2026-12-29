@@ -19,7 +19,7 @@
 
 > **Chỉ tải từ nguồn của tác giả.** PuwBar chỉ được phát hành tại [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar). Bản tải từ nơi khác có thể đã bị chỉnh sửa.
 
-[Cài đặt](#cài-đặt) · [Kính](#kính) · [Bảy kiểu](#bảy-kiểu) · [Kính đồng bộ](#kính-đồng-bộ) · [System Tray](#system-tray) · [Cần biết](#cần-biết) · [Build](#build)
+[Cài đặt](#cài-đặt) · [Kính](#kính) · [Bảy kiểu](#bảy-kiểu) · [Kính đồng bộ](#kính-đồng-bộ) · [System Tray](#system-tray) · [Widgets](#widgets) · [Cần biết](#cần-biết) · [Build](#build)
 
 ## Cài đặt
 
@@ -80,6 +80,18 @@ Gộp khay vào taskbar, chia khay thành từng nhóm, hoặc dùng cả hai.
 <p align="center"><img src="assets/readme/tray.webp" width="100%" alt="Trên: ứng dụng và khay gộp thành một thanh. Dưới: thanh đó chia thành từng nhóm"></p>
 
 <p align="center"><sub>Trên: gộp. Dưới: gộp và chia nhóm.</sub></p>
+
+## Widgets
+
+Xem nhanh CPU, RAM, mạng, GPU và dung lượng còn trống của từng ổ đĩa ngay cạnh taskbar. Bấm vào CPU, RAM, mạng hoặc GPU để mở bảng chi tiết; đóng lại là PuwBar tự dọn RAM.
+
+<p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="Các widget trên taskbar kèm bảng chi tiết CPU kiểu Liquid Glass mở phía trên"></p>
+
+<p align="center"><sub>Ảnh chụp thật: kiểu vòng đo tròn kèm bảng chi tiết CPU kiểu Liquid Glass.</sub></p>
+
+<p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="Bốn kiểu widget tinh gọn xếp chồng: vòng đo tròn, vòng đo vuông, không vòng đo vuông và không vòng đo tròn"></p>
+
+<p align="center"><sub>Từ trên xuống: vòng đo tròn, vòng đo vuông, không vòng đo vuông và không vòng đo tròn. Tắt công tắc Giao diện tinh gọn trong <b>Cài đặt → Widgets</b> để quay về hàng chữ cũ.</sub></p>
 
 ## Cần biết
 

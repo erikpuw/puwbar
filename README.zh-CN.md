@@ -19,7 +19,7 @@
 
 > **请只从作者的发布页下载。** PuwBar 仅在 [github.com/erikpuw/puwbar](https://github.com/erikpuw/puwbar) 发布，其他网站上的副本可能已被篡改。
 
-[安装](#安装) · [玻璃](#玻璃) · [七种样式](#七种样式) · [统一的玻璃效果](#统一的玻璃效果) · [系统托盘](#系统托盘) · [须知](#须知) · [构建](#构建)
+[安装](#安装) · [玻璃](#玻璃) · [七种样式](#七种样式) · [统一的玻璃效果](#统一的玻璃效果) · [系统托盘](#系统托盘) · [小组件](#小组件) · [须知](#须知) · [构建](#构建)
 
 ## 安装
 
@@ -80,6 +80,18 @@
 <p align="center"><img src="assets/readme/tray.webp" width="100%" alt="上：应用和托盘合并为一条。下：同一条拆分成组"></p>
 
 <p align="center"><sub>上：合并。下：合并并拆分。</sub></p>
+
+## 小组件
+
+在任务栏旁实时查看 CPU、内存、网络、显卡和各磁盘的可用空间。点击 CPU、内存、网络或显卡可打开详情弹窗，关闭后自动释放内存。
+
+<p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="任务栏小组件与上方打开的 Liquid Glass CPU 详情弹窗"></p>
+
+<p align="center"><sub>实拍截图：圆形圆环样式与 Liquid Glass 风格的 CPU 详情弹窗。</sub></p>
+
+<p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="四种精简小组件样式：圆形圆环、方形圆环、方形数字、圆形数字"></p>
+
+<p align="center"><sub>从上到下：圆形圆环、方形圆环、方形数字、圆形数字。在<b>设置 → 小组件</b>中关闭精简界面即可切回旧版横排文字。</sub></p>
 
 ## 须知
 
