@@ -2131,6 +2131,7 @@ struct WidgetGauge {
 struct WidgetPill {
     uint32_t bit = 0; // WIDGET_*
     std::vector<WidgetGauge> gauges;
+    controls::Grid box{nullptr};
     controls::StackPanel row{nullptr};
     double width = 0.0;
     double left = 0.0; // on g_widgetCanvas, DIP
@@ -2150,7 +2151,7 @@ static constexpr double kGaugeSize = 36.0;
 static constexpr double kGaugeCenter = 18.0;
 static constexpr double kGaugeRadius = 14.0;
 static constexpr double kGaugePad = 4.0;
-static constexpr double kGaugeGap = 2.0;
+static constexpr double kGaugeGap = 3.0;
 static constexpr double kArcStart = -132.0;
 static constexpr double kArcEnd = 132.0;
 static constexpr double kDualTopGap = 8.0;
@@ -2187,7 +2188,7 @@ static media::LinearGradientBrush MakeGaugeGradientBrush() {
     media::LinearGradientBrush brush;
     brush.MappingMode(media::BrushMappingMode::Absolute);
     brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 28.0f});
-    brush.EndPoint(winrt::Windows::Foundation::Point{31.0f, 10.0f});
+    brush.EndPoint(winrt::Windows::Foundation::Point{33.0f, 24.0f});
     media::GradientStop s0, s1, s2;
     s0.Color(winrt::Windows::UI::Color{255, 0x3d, 0xdc, 0x84});
     s0.Offset(0.0);
@@ -2321,7 +2322,9 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.centerText.IsTextScaleFactorEnabled(false);
     g.centerText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.centerText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 1.5});
+    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 3.0});
+    g.centerText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.centerText.LineHeight(10.5);
     g.centerText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.numRun = docs::Run{};
     g.numRun.Text(L"\u2013");
@@ -2339,6 +2342,8 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
     g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 0.5 : 0.8});
+    g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.bottomEl.LineHeight(bottomIsIcon ? 9.5 : 7.0);
     if (bottomIsIcon) {
         g.bottomEl.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
         g.bottomEl.FontSize(9.5);
@@ -2387,14 +2392,16 @@ static WidgetGauge MakeDualNetGauge() {
     center.Orientation(controls::Orientation::Vertical);
     center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 3.0});
-    center.Spacing(-1.5);
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 6.2});
+    center.Spacing(0.0);
 
     g.downText = controls::TextBlock{};
     g.downText.IsTextScaleFactorEnabled(false);
     g.downText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.downText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.downText.LineHeight(7.4);
     g.downText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.downText.FontSize(7.2);
+    g.downText.FontSize(7.0);
     g.downText.Foreground(downBrush);
     g.downText.Text(L"\u2193\u2013");
     center.Children().Append(g.downText);
@@ -2402,8 +2409,10 @@ static WidgetGauge MakeDualNetGauge() {
     g.upText = controls::TextBlock{};
     g.upText.IsTextScaleFactorEnabled(false);
     g.upText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.upText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.upText.LineHeight(7.4);
     g.upText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.upText.FontSize(7.2);
+    g.upText.FontSize(7.0);
     g.upText.Foreground(upBrush);
     g.upText.Text(L"\u2191\u2013");
     center.Children().Append(g.upText);
@@ -2411,8 +2420,10 @@ static WidgetGauge MakeDualNetGauge() {
     g.netUnitText = controls::TextBlock{};
     g.netUnitText.IsTextScaleFactorEnabled(false);
     g.netUnitText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.netUnitText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.netUnitText.LineHeight(5.4);
     g.netUnitText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-    g.netUnitText.FontSize(4.8);
+    g.netUnitText.FontSize(4.6);
     g.netUnitText.Text(L"MB/s");
     center.Children().Append(g.netUnitText);
 
@@ -2422,8 +2433,10 @@ static WidgetGauge MakeDualNetGauge() {
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 0.4});
-    g.bottomEl.FontSize(7.8);
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 0.2});
+    g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+    g.bottomEl.LineHeight(7.0);
+    g.bottomEl.FontSize(6.8);
     g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.bottomEl.Text(L"\u2193\u2191");
     g.root.Children().Append(g.bottomEl);
@@ -2452,13 +2465,16 @@ static bool EnsureWidgets() {
     // Memory is the nearest, so the two read processor, memory before centred apps.
     std::vector<WidgetPill> pills{{WIDGET_RAM}, {WIDGET_CPU}, {WIDGET_NET}, {WIDGET_GPU}, {WIDGET_DISK}};
     for (auto& pill : pills) {
+        pill.box = controls::Grid{};
+        pill.box.IsHitTestVisible(false);
+        pill.box.Visibility(xaml::Visibility::Collapsed);
         pill.row = controls::StackPanel{};
         pill.row.Orientation(controls::Orientation::Horizontal);
         pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Center);
         pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
         pill.row.Spacing(kGaugeGap);
-        pill.row.Visibility(xaml::Visibility::Collapsed);
-        canvas.Children().Append(pill.row);
+        pill.box.Children().Append(pill.row);
+        canvas.Children().Append(pill.box);
     }
     std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
     ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM"));
@@ -2619,9 +2635,9 @@ static void SyncWidgetDrives() {
 // Updates numbers, arc fills and theme brushes on a widget pill, or hides it when it does not show.
 static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double top, double height) {
     auto want = pill.shown ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
-    if (pill.row.Visibility() != want) pill.row.Visibility(want);
+    if (pill.box.Visibility() != want) pill.box.Visibility(want);
     if (!pill.shown) return;
-    if (pill.row.RequestedTheme() != theme) pill.row.RequestedTheme(theme);
+    if (pill.box.RequestedTheme() != theme) pill.box.RequestedTheme(theme);
 
     bool dark = (theme == xaml::ElementTheme::Dark);
     auto trackBrush = dark ? MakeColorBrush(46, 255, 255, 255) : MakeColorBrush(38, 15, 23, 42);
@@ -2704,10 +2720,10 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             }
         }
     }
-    if (controls::Canvas::GetLeft(pill.row) != pill.left) controls::Canvas::SetLeft(pill.row, pill.left);
-    if (std::abs(controls::Canvas::GetTop(pill.row) - top) > 0.01) controls::Canvas::SetTop(pill.row, top);
-    if (pill.row.Width() != pill.width) pill.row.Width(pill.width);
-    if (pill.row.Height() != height) pill.row.Height(height);
+    if (controls::Canvas::GetLeft(pill.box) != pill.left) controls::Canvas::SetLeft(pill.box, pill.left);
+    if (std::abs(controls::Canvas::GetTop(pill.box) - top) > 0.01) controls::Canvas::SetTop(pill.box, top);
+    if (pill.box.Width() != pill.width) pill.box.Width(pill.width);
+    if (pill.box.Height() != height) pill.box.Height(height);
 }
 
 static void OpenWidgetStats() {
