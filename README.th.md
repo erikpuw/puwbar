@@ -87,7 +87,7 @@
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="วิดเจ็ตบนทาสก์บาร์พร้อมหน้าต่างรายละเอียด CPU แบบ Liquid Glass ด้านบน"></p>
 
-<p align="center"><sub>ภาพหน้าจอจริง: รูปแบบวงแหวนกลมพร้อมหน้าต่างรายละเอียด CPU แบบ Liquid Glass</sub></p>
+<p align="center"><sub>รูปแบบวงแหวนกลมพร้อมหน้าต่างรายละเอียด CPU แบบ Liquid Glass</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="วิดเจ็ตแบบกะทัดรัด 4 แบบ: วงแหวนกลม วงแหวนสี่เหลี่ยม ตัวเลขสี่เหลี่ยม และตัวเลขกลม"></p>
 

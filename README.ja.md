@@ -87,7 +87,7 @@ Windows 11 (x64) が必要です。タスクバーの見た目を変える Windh
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="タスクバーのウィジェットと上に開いた Liquid Glass の CPU 詳細ポップアップ"></p>
 
-<p align="center"><sub>実際のスクリーンショット: 円形リングと Liquid Glass の CPU 詳細ポップアップ。</sub></p>
+<p align="center"><sub>円形リングと Liquid Glass の CPU 詳細ポップアップ。</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="4 つのコンパクト表示: 円形リング、四角リング、四角数字、円形数字"></p>
 

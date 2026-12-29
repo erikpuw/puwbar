@@ -87,7 +87,7 @@ Xem nhanh CPU, RAM, mạng, GPU và dung lượng còn trống của từng ổ 
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="Các widget trên taskbar kèm bảng chi tiết CPU kiểu Liquid Glass mở phía trên"></p>
 
-<p align="center"><sub>Ảnh chụp thật: kiểu vòng đo tròn kèm bảng chi tiết CPU kiểu Liquid Glass.</sub></p>
+<p align="center"><sub>Kiểu vòng đo tròn kèm bảng chi tiết CPU kiểu Liquid Glass.</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="Bốn kiểu widget tinh gọn xếp chồng: vòng đo tròn, vòng đo vuông, không vòng đo vuông và không vòng đo tròn"></p>
 

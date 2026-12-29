@@ -87,7 +87,7 @@ Windows 11(x64)이 필요합니다. 작업 표시줄 모양을 바꾸는 Windhaw
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="작업 표시줄 위젯과 위에 열린 Liquid Glass CPU 상세 팝업"></p>
 
-<p align="center"><sub>실제 스크린샷: 원형 링 스타일과 Liquid Glass CPU 상세 팝업.</sub></p>
+<p align="center"><sub>원형 링 스타일과 Liquid Glass CPU 상세 팝업.</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="네 가지 컴팩트 위젯 스타일: 원형 링, 사각 링, 사각 숫자, 원형 숫자"></p>
 

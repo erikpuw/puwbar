@@ -87,7 +87,7 @@ Keep an eye on CPU, memory, network, graphics and free disk space beside the tas
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="Taskbar widgets with the Liquid Glass CPU detail popup open above them"></p>
 
-<p align="center"><sub>Real screenshot: compact round rings with the Liquid Glass CPU detail popup open.</sub></p>
+<p align="center"><sub>Compact round rings with the Liquid Glass CPU detail popup open.</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="Four compact widget styles stacked: round rings, square rings, square numbers, and round numbers"></p>
 

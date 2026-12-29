@@ -87,7 +87,7 @@
 
 <p align="center"><img src="assets/readme/widgets.webp" width="100%" alt="任务栏小组件与上方打开的 Liquid Glass CPU 详情弹窗"></p>
 
-<p align="center"><sub>实拍截图：圆形圆环样式与 Liquid Glass 风格的 CPU 详情弹窗。</sub></p>
+<p align="center"><sub>圆形圆环样式与 Liquid Glass 风格的 CPU 详情弹窗。</sub></p>
 
 <p align="center"><img src="assets/readme/widgets-styles.webp" width="100%" alt="四种精简小组件样式：圆形圆环、方形圆环、方形数字、圆形数字"></p>
 
