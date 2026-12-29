@@ -2149,6 +2149,9 @@ static int g_widgetThemeMode = -1; // 0=light, 1=dark
 
 static constexpr double kGaugeSize = 36.0;
 static constexpr double kGaugeCenter = 18.0;
+// The ring sits a little above the middle of the 36 DIP box so that ring plus bottom label are centred in the pill:
+// 3.5 DIP of glass above the ring, the same below the label.
+static constexpr double kGaugeCy = 17.0;
 static constexpr double kGaugeRadius = 14.0;
 static constexpr double kGaugePad = 4.0;
 static constexpr double kGaugeGap = 3.0;
@@ -2311,7 +2314,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     xaml::Automation::AutomationProperties::SetName(g.root, name);
 
     g.track = MakeArcPath(2.9, MakeColorBrush(46, 255, 255, 255));
-    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, kArcEnd, true));
+    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
     g.root.Children().Append(g.track);
 
     g.active = MakeArcPath(2.9, MakeGaugeGradientBrush());
@@ -2322,7 +2325,7 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.centerText.IsTextScaleFactorEnabled(false);
     g.centerText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.centerText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 3.0});
+    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 2.0});
     g.centerText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
     g.centerText.LineHeight(10.5);
     g.centerText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
@@ -2341,15 +2344,17 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 0.5 : 0.8});
-    g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.bottomEl.LineHeight(bottomIsIcon ? 9.5 : 7.0);
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 1.0 : 1.4});
     if (bottomIsIcon) {
+        // An icon font glyph is a square: a fixed line box keeps it from drifting.
+        g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
+        g.bottomEl.LineHeight(9.5);
         g.bottomEl.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
         g.bottomEl.FontSize(9.5);
     } else {
+        // Letters keep the font's own line height: a smaller line box cut the feet off "iGPU" and "dGPU".
         std::wstring lbl(bottomText ? bottomText : L"");
-        g.bottomEl.FontSize(lbl.size() >= 4 ? 5.6 : 6.6);
+        g.bottomEl.FontSize(lbl.size() >= 4 ? 6.2 : 7.0);
         g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     }
     g.bottomEl.Text(bottomText ? bottomText : L"");
@@ -2373,7 +2378,7 @@ static WidgetGauge MakeDualNetGauge() {
     auto trackBrush = MakeColorBrush(46, 255, 255, 255);
 
     g.track = MakeArcPath(2.7, trackBrush);
-    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, -kDualTopGap, true));
+    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, -kDualTopGap, true));
     g.root.Children().Append(g.track);
 
     g.active = MakeArcPath(2.7, downBrush);
@@ -2381,7 +2386,7 @@ static WidgetGauge MakeDualNetGauge() {
     g.root.Children().Append(g.active);
 
     g.track2 = MakeArcPath(2.7, trackBrush);
-    g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcEnd, kDualTopGap, false));
+    g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, kDualTopGap, false));
     g.root.Children().Append(g.track2);
 
     g.active2 = MakeArcPath(2.7, upBrush);
@@ -2392,7 +2397,7 @@ static WidgetGauge MakeDualNetGauge() {
     center.Orientation(controls::Orientation::Vertical);
     center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 6.2});
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 5.0});
     center.Spacing(0.0);
 
     g.downText = controls::TextBlock{};
@@ -2433,7 +2438,7 @@ static WidgetGauge MakeDualNetGauge() {
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 0.2});
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 1.2});
     g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
     g.bottomEl.LineHeight(7.0);
     g.bottomEl.FontSize(6.8);
@@ -2678,7 +2683,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                     g.active.Visibility(xaml::Visibility::Collapsed);
                 } else {
                     double endDeg = kArcStart + (kArcEnd - kArcStart) * (static_cast<double>(pct) / 100.0);
-                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, endDeg, true));
+                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, endDeg, true));
                     g.active.Visibility(xaml::Visibility::Visible);
                 }
             }
@@ -2704,7 +2709,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                     g.active.Visibility(xaml::Visibility::Collapsed);
                 } else {
                     double dEnd = kArcStart + (-kDualTopGap - kArcStart) * (static_cast<double>(dPct) / 100.0);
-                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, dEnd, true));
+                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, dEnd, true));
                     g.active.Visibility(xaml::Visibility::Visible);
                 }
             }
@@ -2714,7 +2719,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                     g.active2.Visibility(xaml::Visibility::Collapsed);
                 } else {
                     double uEnd = kArcEnd - (kArcEnd - kDualTopGap) * (static_cast<double>(uPct) / 100.0);
-                    g.active2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcEnd, uEnd, false));
+                    g.active2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcEnd, uEnd, false));
                     g.active2.Visibility(xaml::Visibility::Visible);
                 }
             }
