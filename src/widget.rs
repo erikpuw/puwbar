@@ -32,12 +32,14 @@ struct Stats {
     /// Percent.
     cpu: AtomicI32,
     ram: AtomicI32,
-    gpu: AtomicI32,
+    gpu_igpu: AtomicI32,
+    gpu_dgpu: AtomicI32,
     /// Bytes per second.
     down: AtomicI32,
     up: AtomicI32,
-    /// Free megabytes of each drive, A: to Z:.
-    disks: [AtomicI32; 26],
+    /// Free megabytes and used percent of each drive, A: to Z:.
+    disks_free: [AtomicI32; 26],
+    disks_used_pct: [AtomicI32; 26],
 }
 
 static WIDGETS: AtomicU32 = AtomicU32::new(0);
@@ -67,7 +69,7 @@ type Counters = Vec<(u64, u64)>;
 fn sample(stats: &Stats) {
     let mut processor: Option<(u64, u64)> = None;
     let mut network: Option<(Instant, Counters, Counters)> = None;
-    let mut graphics: Option<(Instant, Counters)> = None;
+    let mut graphics: Option<(Instant, Counters, Counters)> = None;
     loop {
         let on = WIDGETS.load(Ordering::Acquire);
         let first = on & CPU != 0 && processor.is_none()
@@ -80,9 +82,12 @@ fn sample(stats: &Stats) {
         processor = now;
 
         stats.ram.store(if on & RAM != 0 { memory_load() } else { UNKNOWN }, Ordering::Relaxed);
-        let free = if on & DISK != 0 { disks_free() } else { [UNKNOWN; 26] };
-        for (disk, free) in stats.disks.iter().zip(free) {
-            disk.store(free, Ordering::Relaxed);
+        let (free, used_pct) = if on & DISK != 0 { disks_info() } else { ([UNKNOWN; 26], [UNKNOWN; 26]) };
+        for (slot, val) in stats.disks_free.iter().zip(free) {
+            slot.store(val, Ordering::Relaxed);
+        }
+        for (slot, val) in stats.disks_used_pct.iter().zip(used_pct) {
+            slot.store(val, Ordering::Relaxed);
         }
 
         let now = if on & NETWORK != 0 { network_bytes() } else { None };
@@ -99,16 +104,22 @@ fn sample(stats: &Stats) {
         network = now;
 
         let now = if on & GPU != 0 { graphics_times() } else { None };
-        let load = match (&graphics, &now) {
-            // The busiest engine of any graphics card, as Task Manager shows it.
-            (Some((then, before)), Some((at, now))) => {
+        let (igpu_load, dgpu_load) = match (&graphics, &now) {
+            (Some((then, igpu0, dgpu0)), Some((at, igpu1, dgpu1))) => {
                 let ticks = at.duration_since(*then).as_nanos() as f64 / 100.0;
-                let busy = growth(before, now).max().unwrap_or(0) as f64;
-                (busy / ticks * 100.0).round().min(100.0) as i32
+                let class_load = |before: &Counters, after: &Counters| {
+                    if after.is_empty() || ticks <= 0.0 {
+                        return UNKNOWN;
+                    }
+                    let busy = growth(before, after).max().unwrap_or(0) as f64;
+                    (busy / ticks * 100.0).round().min(100.0) as i32
+                };
+                (class_load(igpu0, igpu1), class_load(dgpu0, dgpu1))
             }
-            _ => UNKNOWN,
+            _ => (UNKNOWN, UNKNOWN),
         };
-        stats.gpu.store(load, Ordering::Relaxed);
+        stats.gpu_igpu.store(igpu_load, Ordering::Relaxed);
+        stats.gpu_dgpu.store(dgpu_load, Ordering::Relaxed);
         graphics = now;
 
         if on == 0 {
@@ -152,9 +163,19 @@ fn network_bytes() -> Option<(Instant, Counters, Counters)> {
     Some((Instant::now(), down, up))
 }
 
-/// Time each engine of each graphics card has been running, in units of 100 ns. Asking does not wake a sleeping card.
-fn graphics_times() -> Option<(Instant, Counters)> {
-    let mut times = Vec::new();
+/// Time each engine of each hardware graphics card has been running, split into integrated (iGPU) and discrete (dGPU),
+/// in units of 100 ns. Asking does not wake a sleeping card.
+fn graphics_times() -> Option<(Instant, Counters, Counters)> {
+    const RENDER_SUPPORTED: u32 = 1 << 0;
+    const SOFTWARE_DEVICE: u32 = 1 << 2;
+    const HYBRID_DISCRETE: u32 = 1 << 4;
+    const HYBRID_INTEGRATED: u32 = 1 << 5;
+    const INDIRECT_DISPLAY: u32 = 1 << 6;
+    const DETACHABLE: u32 = 1 << 10;
+    const INTEGRATED_VRAM_MAX: u64 = 512 * 1024 * 1024;
+
+    let mut igpu = Vec::new();
+    let mut dgpu = Vec::new();
     unsafe {
         let mut cards: [D3DKMT_ADAPTERINFO; 16] = std::mem::zeroed();
         let mut list = D3DKMT_ENUMADAPTERS2 { NumAdapters: cards.len() as u32, pAdapters: cards.as_mut_ptr() };
@@ -162,17 +183,46 @@ fn graphics_times() -> Option<(Instant, Counters)> {
             return None;
         }
         for card in &cards[..list.NumAdapters as usize] {
+            let mut adapter_type: D3DKMT_ADAPTERTYPE = std::mem::zeroed();
+            let mut q_type = D3DKMT_QUERYADAPTERINFO {
+                hAdapter: card.hAdapter,
+                Type: KMTQAITYPE_ADAPTERTYPE,
+                pPrivateDriverData: (&raw mut adapter_type).cast(),
+                PrivateDriverDataSize: size_of::<D3DKMT_ADAPTERTYPE>() as u32,
+            };
+            let has_type = D3DKMTQueryAdapterInfo(&mut q_type) >= 0;
+            let flags = adapter_type.Anonymous.Value;
+            if has_type && (flags & RENDER_SUPPORTED == 0 || flags & (SOFTWARE_DEVICE | INDIRECT_DISPLAY) != 0) {
+                D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: card.hAdapter });
+                continue;
+            }
+            let is_integrated = if has_type && flags & HYBRID_INTEGRATED != 0 {
+                true
+            } else if has_type && flags & (HYBRID_DISCRETE | DETACHABLE) != 0 {
+                false
+            } else {
+                let mut seg: D3DKMT_SEGMENTSIZEINFO = std::mem::zeroed();
+                let mut q_seg = D3DKMT_QUERYADAPTERINFO {
+                    hAdapter: card.hAdapter,
+                    Type: KMTQAITYPE_GETSEGMENTSIZE,
+                    pPrivateDriverData: (&raw mut seg).cast(),
+                    PrivateDriverDataSize: size_of::<D3DKMT_SEGMENTSIZEINFO>() as u32,
+                };
+                D3DKMTQueryAdapterInfo(&mut q_seg) >= 0 && seg.DedicatedVideoMemorySize <= INTEGRATED_VRAM_MAX
+            };
             D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: card.hAdapter });
+
+            let target = if is_integrated { &mut igpu } else { &mut dgpu };
             let Some(info) = graphics_statistics(card.AdapterLuid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0) else { continue };
             for engine in 0..info.AdapterInformation.NodeCount {
                 if let Some(info) = graphics_statistics(card.AdapterLuid, D3DKMT_QUERYSTATISTICS_NODE, engine) {
                     let id = u64::from(card.AdapterLuid.LowPart) << 32 | u64::from(engine);
-                    times.push((id, info.NodeInformation.GlobalInformation.RunningTime as u64));
+                    target.push((id, info.NodeInformation.GlobalInformation.RunningTime as u64));
                 }
             }
         }
     }
-    Some((Instant::now(), times))
+    Some((Instant::now(), igpu, dgpu))
 }
 
 unsafe fn graphics_statistics(card: LUID, kind: D3DKMT_QUERYSTATISTICS_TYPE, engine: u32) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
@@ -210,20 +260,31 @@ fn memory_load() -> i32 {
     status.dwMemoryLoad as i32
 }
 
-/// Free megabytes on each drive, A: to Z:. Only hard disks and SSDs count: no USB sticks, discs or network drives.
-fn disks_free() -> [i32; 26] {
+/// Free megabytes and used percent on each drive, A: to Z:. Only hard disks and SSDs count: no USB sticks, discs or network drives.
+fn disks_info() -> ([i32; 26], [i32; 26]) {
     const DRIVE_FIXED: u32 = 3;
     let drives = unsafe { GetLogicalDrives() };
-    std::array::from_fn(|i| {
+    let mut free_out = [UNKNOWN; 26];
+    let mut used_out = [UNKNOWN; 26];
+    for i in 0..26 {
         let root = [u16::from(b'A') + i as u16, u16::from(b':'), u16::from(b'\\'), 0];
         let mut free = 0u64;
+        let mut total = 0u64;
         let ok = drives & 1 << i != 0
             && unsafe {
                 GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED
-                    && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) != 0
+                    && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0
             };
-        if ok { i32::try_from(free >> 20).unwrap_or(i32::MAX) } else { UNKNOWN }
-    })
+        if ok {
+            free_out[i] = i32::try_from(free >> 20).unwrap_or(i32::MAX);
+            used_out[i] = if total > 0 {
+                ((total.saturating_sub(free) as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as i32
+            } else {
+                0
+            };
+        }
+    }
+    (free_out, used_out)
 }
 
 #[cfg(test)]
@@ -249,7 +310,8 @@ mod tests {
     #[test]
     fn windows_reports_plausible_numbers() {
         assert!((1..=100).contains(&memory_load()));
-        assert!(disks_free().iter().any(|free| *free > 0));
+        let (free, used_pct) = disks_info();
+        assert!(free.iter().zip(used_pct).any(|(f, p)| *f > 0 && (0..=100).contains(&p)));
         let (idle, total) = processor_times();
         assert!(total > 0 && idle <= total);
         assert!(network_bytes().is_some());

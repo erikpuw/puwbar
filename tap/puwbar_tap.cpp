@@ -21,9 +21,11 @@
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Documents.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
@@ -43,6 +45,7 @@
 
 namespace xaml = winrt::Windows::UI::Xaml;
 namespace controls = winrt::Windows::UI::Xaml::Controls;
+namespace docs = winrt::Windows::UI::Xaml::Documents;
 namespace media = winrt::Windows::UI::Xaml::Media;
 namespace shapes = winrt::Windows::UI::Xaml::Shapes;
 namespace comp = winrt::Windows::UI::Composition;
@@ -2087,30 +2090,47 @@ static void AlignOverflowPopupToChevron() {
     }
 }
 
-// The widgets: extra pills of the current glass beside the taskbar's own, one for each widget. Their text sits on a canvas
-// of PuwBar's own, like the glass; nothing of Windows moves for them.
+// The widgets: circular gradient-arc pills of the current glass beside the taskbar's own, one capsule per widget.
+// Single gauges sit in a perfect circle; multi-GPU and multi-disk gauges share one stadium capsule. Their visuals live
+// on a canvas of PuwBar's own, like the glass; nothing of Windows moves for them.
 enum WidgetStat : size_t { // the numbers puwbar.exe writes (src/widget.rs), a LONG each; -1 while unknown
     kStatCpu, // percent
     kStatRam,
-    kStatGpu,
+    kStatGpuIgpu,
+    kStatGpuDgpu,
     kStatDown, // bytes per second
     kStatUp,
-    kStatDisk, // free megabytes of each drive, A: to Z:
-    kStatCount = kStatDisk + 26,
+    kStatDiskFree, // free megabytes of each drive, A: to Z:
+    kStatDiskPct = kStatDiskFree + 26, // used percent of each drive, A: to Z:
+    kStatCount = kStatDiskPct + 26,
 };
 static HANDLE g_widgetMap = nullptr;
 static volatile LONG* g_widgetStats = nullptr;
-struct WidgetItem {
-    size_t stat = 0; // WidgetStat
-    std::wstring label; // before the number
-    winrt::hstring (*format)(LONG) = nullptr;
-    controls::StackPanel root{nullptr};
-    controls::TextBlock value{nullptr};
-    double width = 0.0;
+
+enum class GaugeKind { Single, DualNet };
+struct WidgetGauge {
+    GaugeKind kind = GaugeKind::Single;
+    size_t statVal = 0; // CPU/RAM/GPU percent, or disk free MB, or down bytes/s
+    size_t statPct = 0; // arc fill percent (for Disk: kStatDiskPct + i; for DualNet: up bytes/s)
+    bool isDisk = false;
+    int lastPct = -2;
+    int lastPct2 = -2;
+    controls::Grid root{nullptr};
+    shapes::Path track{nullptr};
+    shapes::Path active{nullptr};
+    shapes::Path track2{nullptr};
+    shapes::Path active2{nullptr};
+    controls::TextBlock centerText{nullptr};
+    docs::Run numRun{nullptr};
+    docs::Run unitRun{nullptr};
+    controls::TextBlock downText{nullptr};
+    controls::TextBlock upText{nullptr};
+    controls::TextBlock netUnitText{nullptr};
+    controls::TextBlock bottomEl{nullptr};
 };
 struct WidgetPill {
     uint32_t bit = 0; // WIDGET_*
-    std::vector<WidgetItem> items;
+    std::vector<WidgetGauge> gauges;
     controls::StackPanel row{nullptr};
     double width = 0.0;
     double left = 0.0; // on g_widgetCanvas, DIP
@@ -2120,37 +2140,123 @@ static winrt::weak_ref<controls::Panel> g_widgetHost;
 static winrt::weak_ref<xaml::UIElement> g_widgetStart; // the anchor of centred apps
 static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{nullptr};
 static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
-static std::wstring g_widgetDrives; // what the disk widget was made for
+static std::wstring g_widgetDrives; // drive letters the disk widget was built for
+static int g_widgetGpuMode = -1; // 1=iGPU, 2=dGPU, 3=both
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
+static int g_widgetThemeMode = -1; // 0=light, 1=dark
 
-static constexpr double kWidgetPad = 12.0;
-static constexpr double kWidgetItemGap = 8.0;
-// Room for the longest value is kept free at the end of every item, so the padding there is that much smaller.
-static constexpr double kWidgetEndPad = 6.0;
+static constexpr double kGaugeSize = 36.0;
+static constexpr double kGaugeCenter = 18.0;
+static constexpr double kGaugeRadius = 14.0;
+static constexpr double kGaugePad = 4.0;
+static constexpr double kGaugeGap = 2.0;
+static constexpr double kArcStart = -132.0;
+static constexpr double kArcEnd = 132.0;
+static constexpr double kDualTopGap = 8.0;
 static constexpr double kWidgetGap = 6.0; // to the taskbar's own pills; the widgets sit closer to each other (PlaceWidgets)
 static constexpr ULONGLONG kWidgetMoveMs = 180; // away for this long, or until a running dock slide ends, while they change sides
 
-static winrt::hstring PercentText(LONG percent) {
-    if (percent < 0) return L"\u2013";
-    return winrt::hstring(std::to_wstring((std::min)(percent, 100L)) + L"%");
+static winrt::Windows::Foundation::Point GaugePolar(double cx, double cy, double r, double deg) {
+    constexpr double kPi = 3.14159265358979323846;
+    double rad = (deg - 90.0) * kPi / 180.0;
+    return {static_cast<float>(cx + r * std::cos(rad)), static_cast<float>(cy + r * std::sin(rad))};
 }
 
-// `v` counts units[unit]; at most three digits come out, and a decimal only in a larger unit.
-static winrt::hstring SizeText(double v, size_t unit) {
-    static constexpr wchar_t const* units[] = {L" KB", L" MB", L" GB", L" TB"};
-    if (v < 0.0) return L"\u2013";
-    bool whole = v < 999.5;
-    for (; v >= 999.5 && unit + 1 < ARRAYSIZE(units); ++unit) v /= 1024.0;
-    if (whole || v >= 9.95) return winrt::hstring(std::to_wstring(std::lround(v)) + units[unit]);
-    wchar_t point[4] = L".";
-    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, point, ARRAYSIZE(point));
-    long tenths = std::lround(v * 10.0);
-    return winrt::hstring(std::to_wstring(tenths / 10) + point + std::to_wstring(tenths % 10) + units[unit]);
+static media::PathGeometry MakeArcGeometry(double cx, double cy, double r, double startDeg, double endDeg, bool cw) {
+    media::PathGeometry geo;
+    media::PathFigure fig;
+    fig.IsClosed(false);
+    fig.IsFilled(false);
+    fig.StartPoint(GaugePolar(cx, cy, r, startDeg));
+    media::ArcSegment seg;
+    seg.Point(GaugePolar(cx, cy, r, endDeg));
+    seg.Size(winrt::Windows::Foundation::Size{static_cast<float>(r), static_cast<float>(r)});
+    seg.SweepDirection(cw ? media::SweepDirection::Clockwise : media::SweepDirection::Counterclockwise);
+    seg.IsLargeArc(std::abs(endDeg - startDeg) > 180.0);
+    fig.Segments().Append(seg);
+    geo.Figures().Append(fig);
+    return geo;
 }
 
-static winrt::hstring RateText(LONG bytes) { return SizeText(bytes / 1024.0, 0); }
-static winrt::hstring SpaceText(LONG megabytes) { return SizeText(megabytes, 1); }
+static media::SolidColorBrush MakeColorBrush(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
+    return media::SolidColorBrush(winrt::Windows::UI::Color{a, r, g, b});
+}
+
+static media::LinearGradientBrush MakeGaugeGradientBrush() {
+    media::LinearGradientBrush brush;
+    brush.MappingMode(media::BrushMappingMode::Absolute);
+    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 28.0f});
+    brush.EndPoint(winrt::Windows::Foundation::Point{31.0f, 10.0f});
+    media::GradientStop s0, s1, s2;
+    s0.Color(winrt::Windows::UI::Color{255, 0x3d, 0xdc, 0x84});
+    s0.Offset(0.0);
+    s1.Color(winrt::Windows::UI::Color{255, 0xff, 0xb0, 0x20});
+    s1.Offset(0.52);
+    s2.Color(winrt::Windows::UI::Color{255, 0xff, 0x4d, 0x6d});
+    s2.Offset(1.0);
+    brush.GradientStops().Append(s0);
+    brush.GradientStops().Append(s1);
+    brush.GradientStops().Append(s2);
+    return brush;
+}
+
+static double NetLogPct(LONG bytesPerSec) {
+    if (bytesPerSec <= 0) return 0.0;
+    double kb = static_cast<double>(bytesPerSec) / 1024.0;
+    double pct = (std::log10(kb + 1.0) / std::log10(500.0 * 1024.0 + 1.0)) * 100.0;
+    return std::clamp(pct, 8.0, 100.0);
+}
+
+struct NetPairText {
+    winrt::hstring down;
+    winrt::hstring up;
+    winrt::hstring unit;
+};
+
+static winrt::hstring FormatCompactOneDecimal(double v) {
+    if (v > 0.0 && v < 10.0) {
+        long tenths = std::lround(v * 10.0);
+        if (tenths % 10 != 0) {
+            return winrt::hstring(std::to_wstring(tenths / 10) + L"." + std::to_wstring(tenths % 10));
+        }
+        return winrt::hstring(std::to_wstring(tenths / 10));
+    }
+    return winrt::hstring(std::to_wstring(std::lround(v)));
+}
+
+static NetPairText FormatNetPair(LONG downBytes, LONG upBytes) {
+    if (downBytes < 0 && upBytes < 0) return {L"\u2193\u2013", L"\u2191\u2013", L"MB/s"};
+    double d = downBytes > 0 ? static_cast<double>(downBytes) / (1024.0 * 1024.0) : 0.0;
+    double u = upBytes > 0 ? static_cast<double>(upBytes) / (1024.0 * 1024.0) : 0.0;
+    double peak = (std::max)(d, u);
+    if (peak < 1.0) {
+        return {winrt::hstring(L"\u2193" + std::to_wstring(std::lround(d * 1024.0))),
+                winrt::hstring(L"\u2191" + std::to_wstring(std::lround(u * 1024.0))), L"KB/s"};
+    }
+    if (peak < 1000.0) {
+        return {winrt::hstring(L"\u2193" + std::wstring(FormatCompactOneDecimal(d).c_str())),
+                winrt::hstring(L"\u2191" + std::wstring(FormatCompactOneDecimal(u).c_str())), L"MB/s"};
+    }
+    return {winrt::hstring(L"\u2193" + std::wstring(FormatCompactOneDecimal(d / 1024.0).c_str())),
+            winrt::hstring(L"\u2191" + std::wstring(FormatCompactOneDecimal(u / 1024.0).c_str())), L"GB/s"};
+}
+
+static std::pair<winrt::hstring, winrt::hstring> FormatDiskValue(LONG megabytes) {
+    if (megabytes < 0) return {L"\u2013", L""};
+    static constexpr wchar_t const* units[] = {L"MB", L"GB", L"TB"};
+    double v = static_cast<double>(megabytes);
+    size_t unit = 0;
+    while (v >= 999.5 && unit + 1 < ARRAYSIZE(units)) {
+        v /= 1024.0;
+        ++unit;
+    }
+    if (unit >= 1 && v < 9.95) {
+        long tenths = std::lround(v * 10.0);
+        return {winrt::hstring(std::to_wstring(tenths / 10) + L"." + std::to_wstring(tenths % 10)), units[unit]};
+    }
+    return {winrt::hstring(std::to_wstring(std::lround(v))), units[unit]};
+}
 
 static void ClearWidgets() {
     try {
@@ -2168,55 +2274,168 @@ static void ClearWidgets() {
     g_widgetBase = nullptr;
     g_widgetPills.clear();
     g_widgetDrives.clear();
+    g_widgetGpuMode = -1;
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
+    g_widgetThemeMode = -1;
     if (g_widgetStats) UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
     if (g_widgetMap) CloseHandle(g_widgetMap);
     g_widgetStats = nullptr;
     g_widgetMap = nullptr;
 }
 
-// `icon` is null for a number that goes with the one before it.
-static WidgetItem MakeWidgetItem(size_t stat, winrt::hstring (*format)(LONG), wchar_t const* icon, double iconSize,
-                                 wchar_t const* name, wchar_t const* longest, std::wstring const& label = {}) {
-    WidgetItem it;
-    it.stat = stat;
-    it.label = label;
-    it.format = format;
-    it.root = controls::StackPanel{};
-    it.root.Orientation(controls::Orientation::Horizontal);
-    auto add = [&](controls::TextBlock const& t) {
-        t.IsTextScaleFactorEnabled(false);
-        t.VerticalAlignment(xaml::VerticalAlignment::Center);
-        t.Measure(winrt::Windows::Foundation::Size{1000.0f, 1000.0f});
-        it.width += std::ceil(t.DesiredSize().Width);
-        it.root.Children().Append(t);
-    };
-    if (icon) {
-        controls::TextBlock glyph;
-        glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
-        glyph.FontSize(iconSize);
-        glyph.Text(icon);
-        glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
-        xaml::Automation::AutomationProperties::SetName(glyph, name);
-        add(glyph);
-    }
-    it.value = controls::TextBlock{};
-    it.value.FontSize(12.0); // as the taskbar clock
-    it.value.Text(label + longest);
-    add(it.value);
-    it.value.Width(std::ceil(it.value.DesiredSize().Width));
-    return it;
+static shapes::Path MakeArcPath(double strokeThickness, media::Brush const& stroke) {
+    shapes::Path p;
+    p.Width(kGaugeSize);
+    p.Height(kGaugeSize);
+    p.StrokeThickness(strokeThickness);
+    p.StrokeStartLineCap(media::PenLineCap::Round);
+    p.StrokeEndLineCap(media::PenLineCap::Round);
+    p.Stroke(stroke);
+    p.IsHitTestVisible(false);
+    return p;
 }
 
-static void SetWidgetItems(WidgetPill& pill, std::vector<WidgetItem> items) {
-    pill.row.Children().Clear();
-    pill.width = kWidgetPad + kWidgetEndPad + kWidgetItemGap * (items.size() - 1);
-    for (auto const& it : items) {
-        pill.row.Children().Append(it.root);
-        pill.width += it.width;
+static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, wchar_t const* bottomText,
+                                   bool bottomIsIcon, wchar_t const* name) {
+    WidgetGauge g;
+    g.kind = GaugeKind::Single;
+    g.statVal = statVal;
+    g.statPct = statPct;
+    g.isDisk = isDisk;
+    g.root = controls::Grid{};
+    g.root.Width(kGaugeSize);
+    g.root.Height(kGaugeSize);
+    g.root.IsHitTestVisible(false);
+    xaml::Automation::AutomationProperties::SetName(g.root, name);
+
+    g.track = MakeArcPath(2.9, MakeColorBrush(46, 255, 255, 255));
+    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, kArcEnd, true));
+    g.root.Children().Append(g.track);
+
+    g.active = MakeArcPath(2.9, MakeGaugeGradientBrush());
+    g.active.Visibility(xaml::Visibility::Collapsed);
+    g.root.Children().Append(g.active);
+
+    g.centerText = controls::TextBlock{};
+    g.centerText.IsTextScaleFactorEnabled(false);
+    g.centerText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.centerText.VerticalAlignment(xaml::VerticalAlignment::Center);
+    g.centerText.Margin(xaml::Thickness{0.0, 0.0, 0.0, 1.5});
+    g.centerText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.numRun = docs::Run{};
+    g.numRun.Text(L"\u2013");
+    g.numRun.FontSize(9.4);
+    g.unitRun = docs::Run{};
+    g.unitRun.Text(L"");
+    g.unitRun.FontSize(6.2);
+    g.unitRun.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    g.centerText.Inlines().Append(g.numRun);
+    g.centerText.Inlines().Append(g.unitRun);
+    g.root.Children().Append(g.centerText);
+
+    g.bottomEl = controls::TextBlock{};
+    g.bottomEl.IsTextScaleFactorEnabled(false);
+    g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, bottomIsIcon ? 0.5 : 0.8});
+    if (bottomIsIcon) {
+        g.bottomEl.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+        g.bottomEl.FontSize(9.5);
+    } else {
+        std::wstring lbl(bottomText ? bottomText : L"");
+        g.bottomEl.FontSize(lbl.size() >= 4 ? 5.6 : 6.6);
+        g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     }
-    pill.items = std::move(items);
+    g.bottomEl.Text(bottomText ? bottomText : L"");
+    g.root.Children().Append(g.bottomEl);
+    return g;
+}
+
+static WidgetGauge MakeDualNetGauge() {
+    WidgetGauge g;
+    g.kind = GaugeKind::DualNet;
+    g.statVal = kStatDown;
+    g.statPct = kStatUp;
+    g.root = controls::Grid{};
+    g.root.Width(kGaugeSize);
+    g.root.Height(kGaugeSize);
+    g.root.IsHitTestVisible(false);
+    xaml::Automation::AutomationProperties::SetName(g.root, L"Network");
+
+    auto downBrush = MakeColorBrush(255, 0x38, 0xbd, 0xf8);
+    auto upBrush = MakeColorBrush(255, 0xa7, 0x8b, 0xfa);
+    auto trackBrush = MakeColorBrush(46, 255, 255, 255);
+
+    g.track = MakeArcPath(2.7, trackBrush);
+    g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, -kDualTopGap, true));
+    g.root.Children().Append(g.track);
+
+    g.active = MakeArcPath(2.7, downBrush);
+    g.active.Visibility(xaml::Visibility::Collapsed);
+    g.root.Children().Append(g.active);
+
+    g.track2 = MakeArcPath(2.7, trackBrush);
+    g.track2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcEnd, kDualTopGap, false));
+    g.root.Children().Append(g.track2);
+
+    g.active2 = MakeArcPath(2.7, upBrush);
+    g.active2.Visibility(xaml::Visibility::Collapsed);
+    g.root.Children().Append(g.active2);
+
+    controls::StackPanel center;
+    center.Orientation(controls::Orientation::Vertical);
+    center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    center.VerticalAlignment(xaml::VerticalAlignment::Center);
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, 3.0});
+    center.Spacing(-1.5);
+
+    g.downText = controls::TextBlock{};
+    g.downText.IsTextScaleFactorEnabled(false);
+    g.downText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.downText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.downText.FontSize(7.2);
+    g.downText.Foreground(downBrush);
+    g.downText.Text(L"\u2193\u2013");
+    center.Children().Append(g.downText);
+
+    g.upText = controls::TextBlock{};
+    g.upText.IsTextScaleFactorEnabled(false);
+    g.upText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.upText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.upText.FontSize(7.2);
+    g.upText.Foreground(upBrush);
+    g.upText.Text(L"\u2191\u2013");
+    center.Children().Append(g.upText);
+
+    g.netUnitText = controls::TextBlock{};
+    g.netUnitText.IsTextScaleFactorEnabled(false);
+    g.netUnitText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.netUnitText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.netUnitText.FontSize(4.8);
+    g.netUnitText.Text(L"MB/s");
+    center.Children().Append(g.netUnitText);
+
+    g.root.Children().Append(center);
+
+    g.bottomEl = controls::TextBlock{};
+    g.bottomEl.IsTextScaleFactorEnabled(false);
+    g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+    g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, 0.4});
+    g.bottomEl.FontSize(7.8);
+    g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
+    g.bottomEl.Text(L"\u2193\u2191");
+    g.root.Children().Append(g.bottomEl);
+    return g;
+}
+
+static void SetWidgetGauges(WidgetPill& pill, std::vector<WidgetGauge> gauges) {
+    pill.row.Children().Clear();
+    size_t n = gauges.size();
+    for (auto const& g : gauges) pill.row.Children().Append(g.root);
+    pill.width = (n <= 1) ? 40.0 : (kGaugePad * 2.0 + n * kGaugeSize + (n - 1) * kGaugeGap);
+    pill.gauges = std::move(gauges);
 }
 
 static bool EnsureWidgets() {
@@ -2235,17 +2454,21 @@ static bool EnsureWidgets() {
     for (auto& pill : pills) {
         pill.row = controls::StackPanel{};
         pill.row.Orientation(controls::Orientation::Horizontal);
-        pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
-        pill.row.Spacing(kWidgetItemGap);
+        pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Center);
+        pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
+        pill.row.Spacing(kGaugeGap);
         pill.row.Visibility(xaml::Visibility::Collapsed);
         canvas.Children().Append(pill.row);
     }
-    // 16 is the size of the tray icons. The disk widget is filled by SyncWidgetDrives.
-    SetWidgetItems(pills[0], {MakeWidgetItem(kStatRam, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")});
-    SetWidgetItems(pills[1], {MakeWidgetItem(kStatCpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")});
-    SetWidgetItems(pills[2], {MakeWidgetItem(kStatDown, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
-                              MakeWidgetItem(kStatUp, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")});
-    SetWidgetItems(pills[3], {MakeWidgetItem(kStatGpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")});
+    std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
+    ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"\uEEA0", true, L"RAM"));
+    cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"\uEEA1", true, L"CPU"));
+    netGauges.push_back(MakeDualNetGauge());
+    gpuGauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU"));
+    SetWidgetGauges(pills[0], std::move(ramGauges));
+    SetWidgetGauges(pills[1], std::move(cpuGauges));
+    SetWidgetGauges(pills[2], std::move(netGauges));
+    SetWidgetGauges(pills[3], std::move(gpuGauges));
     // Above the glass, which is the first child, and under everything of Windows.
     uint32_t at = 0;
     if (g_nativePillCanvas && host.Children().IndexOf(g_nativePillCanvas, at)) ++at;
@@ -2260,8 +2483,8 @@ static bool EnsureWidgets() {
 // Where each widget pill starts along a horizontal bar (root DIP), or a negative number when it does not show; worked out
 // from where the glass ends up once every slide is over. Centred apps: just before them. Apps at the start: before the tray, or after
 // it when it is merged with them.
-static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, double winW, double appsLeft, double appsRight,
-                                        double trayLeft, double trayRight,
+static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, double winW, double pillH,
+                                        double appsLeft, double appsRight, double trayLeft, double trayRight,
                                         std::vector<winrt::Windows::Foundation::Rect> const& extras) {
     std::vector<double> at(g_widgetPills.size(), -1.0);
     bool merged = (cfg.trayLayout & TRAY_MERGED) != 0;
@@ -2300,16 +2523,18 @@ static std::vector<double> PlaceWidgets(GlassConfig const& cfg, double scale, do
     double hairline = (std::max)(1.0, std::round(scale)) / scale;
     for (size_t i = 0; i < at.size(); ++i) {
         auto& pill = g_widgetPills[i];
-        if (!(cfg.widgets & pill.bit) || pill.items.empty()) continue;
-        pill.width = std::ceil(pill.width * scale - 0.01) / scale;
+        if (!(cfg.widgets & pill.bit) || pill.gauges.empty()) continue;
+        double w = (pill.gauges.size() == 1) ? pillH : pill.width;
+        w = std::ceil(w * scale - 0.01) / scale;
+        pill.width = w;
         // A little more room is asked for to come back than to stay, so it does not flicker at the limit.
-        if (hi - lo < pill.width + (pill.shown ? 0.0 : 8.0)) break;
+        if (hi - lo < w + (pill.shown ? 0.0 : 8.0)) break;
         if (side == 2) {
             at[i] = lo;
-            lo += pill.width + hairline;
+            lo += w + hairline;
         } else {
-            at[i] = hi - pill.width;
-            hi -= pill.width + hairline;
+            at[i] = hi - w;
+            hi -= w + hairline;
         }
     }
     return at;
@@ -2353,46 +2578,135 @@ static LONG WidgetValue(size_t stat) {
     return g_widgetStats ? g_widgetStats[stat] : -1;
 }
 
-// Gives the disk widget, the last pill, a number for each drive there is, in the order of their letters. Free space hardly
-// changes, so no room is kept for a longer number: the widget fits what it shows and is made anew when that changes.
-static void SyncWidgetDrives() {
-    struct Drive {
-        size_t stat;
-        std::wstring letter;
-        winrt::hstring free;
-    };
-    std::vector<Drive> drives;
-    std::wstring all;
-    for (size_t i = 0; i < 26; ++i) {
-        LONG free = WidgetValue(kStatDisk + i);
-        if (free < 0) continue;
-        drives.push_back({kStatDisk + i, {static_cast<wchar_t>(L'A' + i), L':', L' '}, SpaceText(free)});
-        all += drives.back().letter + drives.back().free;
+// Switches the GPU pill between 1 circular gauge (single GPU with icon) and 2 gauges (iGPU + dGPU in one capsule).
+static void SyncWidgetGpus() {
+    if (g_widgetPills.size() < 4) return;
+    bool hasI = WidgetValue(kStatGpuIgpu) >= 0;
+    bool hasD = WidgetValue(kStatGpuDgpu) >= 0;
+    int mode = (hasI ? 1 : 0) | (hasD ? 2 : 0);
+    if (mode == 0 || mode == g_widgetGpuMode) return;
+    g_widgetGpuMode = mode;
+    std::vector<WidgetGauge> gauges;
+    if (mode == 3) {
+        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"iGPU", false, L"iGPU"));
+        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"dGPU", false, L"dGPU"));
+    } else if (mode == 1) {
+        gauges.push_back(MakeSingleGauge(kStatGpuIgpu, kStatGpuIgpu, false, L"\uF211", true, L"GPU"));
+    } else {
+        gauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU"));
     }
-    if (drives.empty() || all == g_widgetDrives) return; // none at all: not measured yet
-    g_widgetDrives = all;
-    std::vector<WidgetItem> items;
-    for (auto const& d : drives) {
-        auto it = MakeWidgetItem(d.stat, SpaceText, items.empty() ? L"\uEDA2" : nullptr, 16.0, L"Disk", d.free.c_str(), d.letter);
-        it.root.Padding(xaml::Thickness{0.0, 0.0, kWidgetPad - kWidgetEndPad, 0.0});
-        it.width += kWidgetPad - kWidgetEndPad;
-        items.push_back(std::move(it));
-    }
-    SetWidgetItems(g_widgetPills.back(), std::move(items));
+    SetWidgetGauges(g_widgetPills[3], std::move(gauges));
 }
 
-// Puts the numbers on a widget's pill, or hides them when it does not show.
+// Gives the disk widget, the last pill, one circular gauge per fixed drive. Only rebuilt when the drive list changes.
+static void SyncWidgetDrives() {
+    if (g_widgetPills.empty()) return;
+    std::wstring letters;
+    for (size_t i = 0; i < 26; ++i) {
+        if (WidgetValue(kStatDiskFree + i) >= 0) letters.push_back(static_cast<wchar_t>(L'A' + i));
+    }
+    if (letters.empty() || letters == g_widgetDrives) return; // none at all: not measured yet
+    g_widgetDrives = letters;
+    std::vector<WidgetGauge> gauges;
+    for (wchar_t c : letters) {
+        size_t i = static_cast<size_t>(c - L'A');
+        wchar_t lbl[3] = {c, L':', 0};
+        gauges.push_back(MakeSingleGauge(kStatDiskFree + i, kStatDiskPct + i, true, lbl, false, lbl));
+    }
+    SetWidgetGauges(g_widgetPills.back(), std::move(gauges));
+}
+
+// Updates numbers, arc fills and theme brushes on a widget pill, or hides it when it does not show.
 static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double top, double height) {
     auto want = pill.shown ? xaml::Visibility::Visible : xaml::Visibility::Collapsed;
     if (pill.row.Visibility() != want) pill.row.Visibility(want);
     if (!pill.shown) return;
     if (pill.row.RequestedTheme() != theme) pill.row.RequestedTheme(theme);
-    for (auto const& it : pill.items) {
-        auto text = it.label + it.format(WidgetValue(it.stat));
-        if (it.value.Text() != text) it.value.Text(text);
+
+    bool dark = (theme == xaml::ElementTheme::Dark);
+    auto trackBrush = dark ? MakeColorBrush(46, 255, 255, 255) : MakeColorBrush(38, 15, 23, 42);
+    auto textBrush = dark ? MakeColorBrush(255, 244, 246, 250) : MakeColorBrush(255, 17, 24, 39);
+    auto subBrush = dark ? MakeColorBrush(178, 255, 255, 255) : MakeColorBrush(165, 15, 23, 42);
+
+    for (auto& g : pill.gauges) {
+        g.track.Stroke(trackBrush);
+        g.bottomEl.Foreground(subBrush);
+        if (g.kind == GaugeKind::Single) {
+            LONG val = WidgetValue(g.statVal);
+            LONG pctRaw = WidgetValue(g.statPct);
+            int pct = pctRaw < 0 ? 0 : static_cast<int>(std::clamp(pctRaw, 0L, 100L));
+            winrt::hstring numStr, unitStr;
+            if (g.isDisk) {
+                auto p = FormatDiskValue(val);
+                numStr = p.first;
+                unitStr = p.second;
+            } else if (val < 0) {
+                numStr = L"\u2013";
+                unitStr = L"";
+            } else {
+                numStr = winrt::hstring(std::to_wstring((std::min)(val, 100L)));
+                unitStr = L"%";
+            }
+            size_t len = numStr.size() + unitStr.size();
+            double numSz = len >= 5 ? 7.1 : (len == 4 ? 8.0 : 9.4);
+            double unitSz = len >= 5 ? 4.8 : (len == 4 ? 5.4 : 6.2);
+            if (g.numRun.Text() != numStr) g.numRun.Text(numStr);
+            if (g.unitRun.Text() != unitStr) g.unitRun.Text(unitStr);
+            g.numRun.FontSize(numSz);
+            g.unitRun.FontSize(unitSz);
+            g.centerText.Foreground(textBrush);
+            g.unitRun.Foreground(subBrush);
+            if (pct != g.lastPct) {
+                g.lastPct = pct;
+                if (pct <= 0) {
+                    g.active.Visibility(xaml::Visibility::Collapsed);
+                } else {
+                    double endDeg = kArcStart + (kArcEnd - kArcStart) * (static_cast<double>(pct) / 100.0);
+                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, endDeg, true));
+                    g.active.Visibility(xaml::Visibility::Visible);
+                }
+            }
+        } else {
+            LONG down = WidgetValue(g.statVal);
+            LONG up = WidgetValue(g.statPct);
+            auto pair = FormatNetPair(down, up);
+            size_t maxLen = (std::max)(pair.down.size(), pair.up.size());
+            double sz = maxLen <= 3 ? 7.2 : (maxLen == 4 ? 6.3 : 5.5);
+            if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
+            if (g.upText.Text() != pair.up) g.upText.Text(pair.up);
+            if (g.netUnitText.Text() != pair.unit) g.netUnitText.Text(pair.unit);
+            g.downText.FontSize(sz);
+            g.upText.FontSize(sz);
+            g.netUnitText.Foreground(subBrush);
+            g.track2.Stroke(trackBrush);
+
+            int dPct = static_cast<int>(std::lround(NetLogPct(down)));
+            int uPct = static_cast<int>(std::lround(NetLogPct(up)));
+            if (dPct != g.lastPct) {
+                g.lastPct = dPct;
+                if (dPct <= 0) {
+                    g.active.Visibility(xaml::Visibility::Collapsed);
+                } else {
+                    double dEnd = kArcStart + (-kDualTopGap - kArcStart) * (static_cast<double>(dPct) / 100.0);
+                    g.active.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcStart, dEnd, true));
+                    g.active.Visibility(xaml::Visibility::Visible);
+                }
+            }
+            if (uPct != g.lastPct2) {
+                g.lastPct2 = uPct;
+                if (uPct <= 0) {
+                    g.active2.Visibility(xaml::Visibility::Collapsed);
+                } else {
+                    double uEnd = kArcEnd - (kArcEnd - kDualTopGap) * (static_cast<double>(uPct) / 100.0);
+                    g.active2.Data(MakeArcGeometry(kGaugeCenter, kGaugeCenter, kGaugeRadius, kArcEnd, uEnd, false));
+                    g.active2.Visibility(xaml::Visibility::Visible);
+                }
+            }
+        }
     }
     if (controls::Canvas::GetLeft(pill.row) != pill.left) controls::Canvas::SetLeft(pill.row, pill.left);
     if (std::abs(controls::Canvas::GetTop(pill.row) - top) > 0.01) controls::Canvas::SetTop(pill.row, top);
+    if (pill.row.Width() != pill.width) pill.row.Width(pill.width);
     if (pill.row.Height() != height) pill.row.Height(height);
 }
 
@@ -2745,33 +3059,37 @@ static void PublishLiquidPills() {
             }
             if (EnsureWidgets()) {
                 OpenWidgetStats();
+                SyncWidgetGpus();
                 SyncWidgetDrives();
                 // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
                 bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
                 auto theme = dark ? xaml::ElementTheme::Dark : xaml::ElementTheme::Light;
+                double bottom = (std::max)(topIn + 8.0, winH - botIn);
+                double pillH = bottom - topIn;
                 std::vector<double> at(g_widgetPills.size(), -1.0);
                 if (!vertical && hasAppsPill) {
                     double left = slide.valid ? slide.finalMin : appsX0 + 4.0;
                     double right = slide.valid ? slide.finalMax : appsX1 - 4.0;
-                    at = PlaceWidgets(cfg, scale, winW, left - 2.0, right + 2.0, trayLeft, trayRight, extraRects);
+                    at = PlaceWidgets(cfg, scale, winW, pillH, left - 2.0, right + 2.0, trayLeft, trayRight, extraRects);
                 }
                 bool centred = g_widgetSide == 0;
                 g_widgetOnTray = !centred && trayInApps;
                 if (!g_widgetOnTray || !traySliding) g_widgetFollow.X(g_widgetOnTray ? trayShift : 0.0);
                 AnchorWidgets(centred ? firstAppEl : nullptr, edgeMaxLeft);
                 auto base = LiveBoundsToRoot(g_widgetHost.get(), winrt::Windows::Foundation::Rect{0.0f, 0.0f, 0.0f, 0.0f});
-                double bottom = (std::max)(topIn + 8.0, winH - botIn);
                 // Last in the list, so the other pills keep their numbers whether these show or not.
                 for (size_t i = 0; i < at.size(); ++i) {
                     auto& pill = g_widgetPills[i];
                     pill.shown = at[i] >= 0.0 && rects.size() < kLiquidMaxPills;
                     if (pill.shown) {
                         double from = at[i] + (centred ? appsToGo : 0.0);
-                        rects.push_back(makeRawDipPill(from, topIn, from + pill.width, bottom));
+                        auto wr = makeRawDipPill(from, topIn, from + pill.width, bottom);
+                        wr.r = static_cast<float>(pillH * 0.5 * scale);
+                        rects.push_back(wr);
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
                     }
-                    SyncWidgetPill(pill, theme, topIn - base.Y, bottom - topIn);
+                    SyncWidgetPill(pill, theme, topIn - base.Y, pillH);
                 }
             }
         } catch (...) {
