@@ -35,16 +35,27 @@ const CLSID_PUWBAR_TAP: GUID = GUID {
 const EXIT_HOTKEY: i32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 10;
 pub(crate) const WIDGET_CLICK: u32 = WM_APP + 20;
+pub(crate) const WIDGET_CLOSE: u32 = WM_APP + 21;
 static HOST_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 unsafe extern "system" fn widget_mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code >= 0 && w == WM_LBUTTONUP as usize && crate::widget::has_clickable() {
-        let pt = (*(l as *const MSLLHOOKSTRUCT)).pt;
-        if let Some((kind, cx, ty)) = crate::widget::hit_test(pt.x, pt.y) {
-            let host = HOST_HWND.load(std::sync::atomic::Ordering::Relaxed) as HWND;
-            if !host.is_null() {
-                let lp = ((ty & 0xffff) << 16) | (cx & 0xffff);
-                PostMessageW(host, WIDGET_CLICK, kind as usize, lp as LPARAM);
+    if code >= 0 {
+        if (w == WM_LBUTTONDOWN as usize || w == WM_RBUTTONDOWN as usize) && crate::widget_popup::is_open() {
+            let pt = (*(l as *const MSLLHOOKSTRUCT)).pt;
+            if !crate::widget_popup::contains_point(pt.x, pt.y) && crate::widget::hit_test(pt.x, pt.y).is_none() {
+                let host = HOST_HWND.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+                if !host.is_null() {
+                    PostMessageW(host, WIDGET_CLOSE, 0, 0);
+                }
+            }
+        } else if w == WM_LBUTTONUP as usize && crate::widget::has_clickable() {
+            let pt = (*(l as *const MSLLHOOKSTRUCT)).pt;
+            if let Some((kind, cx, ty)) = crate::widget::hit_test(pt.x, pt.y) {
+                let host = HOST_HWND.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+                if !host.is_null() {
+                    let lp = ((ty & 0xffff) << 16) | (cx & 0xffff);
+                    PostMessageW(host, WIDGET_CLICK, kind as usize, lp as LPARAM);
+                }
             }
         }
     }
@@ -1293,6 +1304,10 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let x = (l & 0xffff) as i16 as i32;
             let y = ((l >> 16) & 0xffff) as i16 as i32;
             crate::widget_popup::toggle(hwnd, w as u32, x, y);
+            return 0;
+        }
+        WIDGET_CLOSE => {
+            crate::widget_popup::close();
             return 0;
         }
         WM_HOTKEY if w == EXIT_HOTKEY as usize => {

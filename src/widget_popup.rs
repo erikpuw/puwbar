@@ -13,6 +13,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     ptr::{null, null_mut},
+    sync::atomic::{AtomicI32, Ordering},
     time::Instant,
 };
 use windows::core::w;
@@ -82,32 +83,37 @@ struct Palette {
     dark: bool,
 }
 
-/// Picks the popup backdrop palette from PuwBar's active style and theme.
+/// Picks the popup backdrop palette from PuwBar's active style, theme, and glass tint (0..=100).
 /// Transparent and reflective styles (1, 2, 4) always keep a bordered, fixed legible semi-opaque backdrop.
-fn resolve_palette(style: u32, dark: bool) -> Palette {
+fn resolve_palette(style: u32, dark: bool, tint: u32) -> Palette {
+    let t = tint.min(100);
     let (bg, border) = match style {
         // Transparent / Reflective styles: force fixed legible semi-opaque frame.
         1 | 2 | 4 => {
             if dark {
-                (0xDC101218, 0x28FFFFFF)
+                (0xDC101218, 0x2EFFFFFF)
             } else {
-                (0xEEF4F6FA, 0x240F172A)
+                (0xE6F4F6FA, 0x260F172A)
             }
         }
         // Windows 11 solid-feel surface.
         5 => {
             if dark {
-                (0xF21C1D22, 0x20FFFFFF)
+                (0xF21C1D22, 0x22FFFFFF)
             } else {
                 (0xF2F3F4F7, 0x1E0F172A)
             }
         }
-        // FrostedGlass (0), FlatFrosted (3), LiquidGlass (6).
+        // FrostedGlass (0), FlatFrosted (3), LiquidGlass (6): translucent veil over DWM Acrylic blur.
         _ => {
             if dark {
-                (0xC80E0E12, 0x22FFFFFF)
+                let alpha = 0x78 + (t * 0x5C / 100);
+                let border = if style == 6 { 0x4AFFFFFF } else { 0x2AFFFFFF };
+                ((alpha << 24) | 0x0E_1016, border)
             } else {
-                (0xE8F5F6F9, 0x1F0F172A)
+                let alpha = 0x88 + (t * 0x44 / 100);
+                let border = if style == 6 { 0xA6FFFFFF } else { 0x300F172A };
+                ((alpha << 24) | 0xF4_F6FA, border)
             }
         }
     };
@@ -139,19 +145,10 @@ fn resolve_palette(style: u32, dark: bool) -> Palette {
 }
 
 fn is_dark_theme(prefs: &Prefs) -> bool {
-    match prefs.popup_theme {
+    match prefs.theme {
         1 => false,
         2 => true,
-        _ => {
-            if prefs.style == 5 {
-                match prefs.theme {
-                    1 => return false,
-                    2 => return true,
-                    _ => {}
-                }
-            }
-            windows_prefers_dark()
-        }
+        _ => windows_prefers_dark(),
     }
 }
 
@@ -294,6 +291,7 @@ struct CpuState {
 struct State {
     hwnd: HWND,
     kind: u32,
+    style: u32,
     w: f32,
     h: f32,
     pal: Palette,
@@ -307,6 +305,21 @@ struct State {
     gpu: Option<GpuState>,
     first_tick: bool,
     gpu_btn_rects: Vec<(f32, f32, f32, f32, usize)>,
+}
+
+static POPUP_RECT: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+
+pub(crate) fn is_open() -> bool {
+    POPUP_RECT[2].load(Ordering::Relaxed) > POPUP_RECT[0].load(Ordering::Relaxed)
+        && POPUP_RECT[3].load(Ordering::Relaxed) > POPUP_RECT[1].load(Ordering::Relaxed)
+}
+
+pub(crate) fn contains_point(x: i32, y: i32) -> bool {
+    let l = POPUP_RECT[0].load(Ordering::Relaxed);
+    let t = POPUP_RECT[1].load(Ordering::Relaxed);
+    let r = POPUP_RECT[2].load(Ordering::Relaxed);
+    let b = POPUP_RECT[3].load(Ordering::Relaxed);
+    r > l && b > t && x >= l && x < r && y >= t && y < b
 }
 
 thread_local! {
@@ -861,7 +874,7 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
 
         let prefs = tap::prefs();
         let dark = is_dark_theme(&prefs);
-        let pal = resolve_palette(prefs.style, dark);
+        let pal = resolve_palette(prefs.style, dark, prefs.taskbar_tint);
         let strings = prefs.lang.text();
 
         let gpu_count = if kind == KIND_GPU { enum_gpu_adapters().len() } else { 0 };
@@ -911,6 +924,7 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         let mut st = State {
             hwnd,
             kind,
+            style: prefs.style,
             w: POPUP_W,
             h: h_dip,
             pal,
@@ -927,6 +941,10 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         };
         sample_current(&mut st);
 
+        POPUP_RECT[0].store(x, Ordering::Relaxed);
+        POPUP_RECT[1].store(y, Ordering::Relaxed);
+        POPUP_RECT[2].store(x + w_px, Ordering::Relaxed);
+        POPUP_RECT[3].store(y + h_px, Ordering::Relaxed);
         GFX.with(|g| *g.borrow_mut() = Some(gfx));
         STATE.with(|s| *s.borrow_mut() = Some(st));
         ShowWindow(hwnd, SW_SHOW);
@@ -939,6 +957,9 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
 
 /// Closes the flyout if open, frees every buffer/surface, and trims only PuwBar's own working set.
 pub fn close() {
+    for slot in &POPUP_RECT {
+        slot.store(0, Ordering::Relaxed);
+    }
     let hwnd = STATE.with(|s| s.borrow().as_ref().map(|st| st.hwnd));
     let Some(hwnd) = hwnd else {
         return;
@@ -1133,6 +1154,10 @@ unsafe fn paint(hwnd: HWND) {
             // Outer frame with crisp border (always drawn, including transparent/reflective styles).
             p.fill((0.0, 0.0, st.w, st.h), RADIUS, p.pal.bg);
             p.stroke((0.0, 0.0, st.w, st.h), RADIUS, p.pal.border, 1.0);
+            if st.style == 6 {
+                let rim = if p.pal.dark { 0x30FFFFFF } else { 0xCCFFFFFF };
+                p.stroke((1.0, 1.0, st.w - 2.0, st.h - 2.0), RADIUS - 1.0, rim, 1.0);
+            }
 
             let title = match st.kind {
                 KIND_CPU => "CPU",
@@ -1298,13 +1323,17 @@ mod tests {
     #[test]
     fn transparent_and_reflective_styles_use_fixed_legible_backdrop() {
         for style in [1u32, 2, 4] {
-            let d = resolve_palette(style, true);
-            let l = resolve_palette(style, false);
+            let d = resolve_palette(style, true, 50);
+            let l = resolve_palette(style, false, 50);
             assert!((d.bg >> 24) >= 0xD8, "dark style {style} must stay legible");
-            assert!((l.bg >> 24) >= 0xE8, "light style {style} must stay legible");
+            assert!((l.bg >> 24) >= 0xE6, "light style {style} must stay legible");
             assert!((d.border >> 24) >= 0x20, "dark style {style} must draw border");
             assert!((l.border >> 24) >= 0x20, "light style {style} must draw border");
         }
+        assert!(
+            (resolve_palette(6, false, 50).bg >> 24) < 0xC8,
+            "Liquid Glass light at 50% tint must remain translucent"
+        );
     }
 
     #[test]
