@@ -2117,6 +2117,7 @@ struct WidgetGauge {
     bool showArc = true;
     int lastPct = -2;
     int lastPct2 = -2;
+    int lastDark = -1;
     controls::Grid root{nullptr};
     shapes::Path track{nullptr};
     shapes::Path active{nullptr};
@@ -2331,7 +2332,8 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
         g.track.Data(MakeArcGeometry(kGaugeCenter, kGaugeCy, kGaugeRadius, kArcStart, kArcEnd, true));
         g.root.Children().Append(g.track);
 
-        g.active = MakeArcPath(2.4, MakeGaugeGradientBrush());
+        g.active = MakeArcPath(2.4, isDisk ? media::Brush(MakeColorBrush(255, 0x4c, 0xc2, 0xff))
+                                           : media::Brush(MakeGaugeGradientBrush()));
         g.active.Visibility(xaml::Visibility::Collapsed);
         g.root.Children().Append(g.active);
     }
@@ -2787,14 +2789,28 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
         return;
     }
 
-    bool dark = (theme == xaml::ElementTheme::Dark);
-    auto trackBrush = dark ? MakeColorBrush(46, 255, 255, 255) : MakeColorBrush(38, 15, 23, 42);
-    auto textBrush = dark ? MakeColorBrush(255, 244, 246, 250) : MakeColorBrush(255, 17, 24, 39);
-    auto subBrush = dark ? MakeColorBrush(178, 255, 255, 255) : MakeColorBrush(165, 15, 23, 42);
+    int darkInt = (theme == xaml::ElementTheme::Dark) ? 1 : 0;
+    media::SolidColorBrush trackBrush{nullptr}, textBrush{nullptr}, subBrush{nullptr};
+    bool needTheme = false;
+    for (auto const& g : pill.gauges) {
+        if (g.lastDark != darkInt) {
+            needTheme = true;
+            break;
+        }
+    }
+    if (needTheme) {
+        trackBrush = darkInt ? MakeColorBrush(46, 255, 255, 255) : MakeColorBrush(38, 15, 23, 42);
+        textBrush = darkInt ? MakeColorBrush(255, 244, 246, 250) : MakeColorBrush(255, 17, 24, 39);
+        subBrush = darkInt ? MakeColorBrush(178, 255, 255, 255) : MakeColorBrush(165, 15, 23, 42);
+    }
 
     for (auto& g : pill.gauges) {
-        if (g.track) g.track.Stroke(trackBrush);
-        g.bottomEl.Foreground(subBrush);
+        bool themeChanged = g.lastDark != darkInt;
+        if (themeChanged) {
+            g.lastDark = darkInt;
+            if (g.track) g.track.Stroke(trackBrush);
+            g.bottomEl.Foreground(subBrush);
+        }
         if (g.kind == GaugeKind::Single) {
             LONG val = WidgetValue(g.statVal);
             LONG pctRaw = WidgetValue(g.statPct);
@@ -2819,9 +2835,9 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
                 numLh = numSz + 0.6;
             }
             if (g.numText.Text() != numStr) g.numText.Text(numStr);
-            g.numText.FontSize(numSz);
-            g.numText.LineHeight(numLh);
-            g.numText.Foreground(textBrush);
+            if (g.numText.FontSize() != numSz) g.numText.FontSize(numSz);
+            if (g.numText.LineHeight() != numLh) g.numText.LineHeight(numLh);
+            if (themeChanged) g.numText.Foreground(textBrush);
             if (g.showArc && pct != g.lastPct) {
                 g.lastPct = pct;
                 if (pct <= 0) {
@@ -2844,12 +2860,12 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
             if (g.upText.Text() != pair.up) g.upText.Text(pair.up);
             if (g.bottomEl.Text() != pair.unit) g.bottomEl.Text(pair.unit);
-            g.downText.FontSize(sz);
-            g.downText.LineHeight(lh);
-            g.upText.FontSize(sz);
-            g.upText.LineHeight(lh);
+            if (g.downText.FontSize() != sz) g.downText.FontSize(sz);
+            if (g.downText.LineHeight() != lh) g.downText.LineHeight(lh);
+            if (g.upText.FontSize() != sz) g.upText.FontSize(sz);
+            if (g.upText.LineHeight() != lh) g.upText.LineHeight(lh);
             if (g.showArc) {
-                g.track2.Stroke(trackBrush);
+                if (themeChanged) g.track2.Stroke(trackBrush);
                 int dPct = static_cast<int>(std::lround(NetLogPct(down)));
                 int uPct = static_cast<int>(std::lround(NetLogPct(up)));
                 if (dPct != g.lastPct) {
