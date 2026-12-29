@@ -2164,13 +2164,13 @@ static constexpr double kWidgetPad = 12.0;
 static constexpr double kWidgetItemGap = 8.0;
 static constexpr double kWidgetEndPad = 6.0;
 
-static constexpr double kGaugeSize = 36.0;
-static constexpr double kGaugeCenter = 18.0;
-// The ring sits slightly above the middle of the 36 DIP box so ring plus bottom label balance inside the 40 DIP pill.
-static constexpr double kGaugeCy = 17.5;
-static constexpr double kGaugeRadius = 13.4;
-static constexpr double kGaugePad = 3.0;
-static constexpr double kGaugeGap = 2.0;
+static constexpr double kGaugeSize = 38.0;
+static constexpr double kGaugeCenter = 19.0;
+// Exact concentric center of the 38x38 box and the 41x41 circular glass pill.
+static constexpr double kGaugeCy = 19.0;
+static constexpr double kGaugeRadius = 15.0;
+static constexpr double kGaugePad = 1.5;
+static constexpr double kGaugeGap = 1.5;
 static constexpr double kArcStart = -132.0;
 static constexpr double kArcEnd = 132.0;
 static constexpr double kDualTopGap = 8.0;
@@ -2206,8 +2206,8 @@ static media::SolidColorBrush MakeColorBrush(uint8_t a, uint8_t r, uint8_t g, ui
 static media::LinearGradientBrush MakeGaugeGradientBrush() {
     media::LinearGradientBrush brush;
     brush.MappingMode(media::BrushMappingMode::Absolute);
-    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 28.0f});
-    brush.EndPoint(winrt::Windows::Foundation::Point{32.0f, 23.0f});
+    brush.StartPoint(winrt::Windows::Foundation::Point{5.0f, 30.0f});
+    brush.EndPoint(winrt::Windows::Foundation::Point{33.0f, 24.0f});
     media::GradientStop s0, s1, s2;
     s0.Color(winrt::Windows::UI::Color{255, 0x3d, 0xdc, 0x84});
     s0.Offset(0.0);
@@ -2343,10 +2343,10 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.numText.IsTextScaleFactorEnabled(false);
     g.numText.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.numText.VerticalAlignment(xaml::VerticalAlignment::Center);
-    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 4.0 : 8.5});
+    g.numText.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? 3.5 : 8.5});
     g.numText.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-    g.numText.LineHeight(showArc ? 12.0 : 13.0);
-    g.numText.FontSize(showArc ? 11.6 : 12.5);
+    g.numText.LineHeight(showArc ? 12.6 : 13.0);
+    g.numText.FontSize(showArc ? 12.2 : 12.5);
     g.numText.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.numText.Text(L"\u2013");
     g.root.Children().Append(g.numText);
@@ -2355,9 +2355,9 @@ static WidgetGauge MakeSingleGauge(size_t statVal, size_t statPct, bool isDisk, 
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? (bottomIsIcon ? 0.5 : 0.8) : (bottomIsIcon ? 3.5 : 3.2)});
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArc ? (bottomIsIcon ? 2.5 : 2.6) : (bottomIsIcon ? 3.5 : 3.2)});
     if (bottomIsIcon) {
-        double iconSz = showArc ? 10.0 : 11.5;
+        double iconSz = showArc ? 9.5 : 11.5;
         g.bottomEl.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
         g.bottomEl.LineHeight(iconSz);
         g.bottomEl.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
@@ -2412,7 +2412,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     center.Orientation(controls::Orientation::Vertical);
     center.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     center.VerticalAlignment(xaml::VerticalAlignment::Center);
-    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 6.5 : 8.5});
+    center.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 4.5 : 8.5});
     center.Spacing(showArcs ? 0.5 : 1.0);
 
     auto makeNetRow = [&](wchar_t const* arrowGlyph, media::SolidColorBrush const& brush,
@@ -2426,7 +2426,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
         arrowOut = controls::TextBlock{};
         arrowOut.IsTextScaleFactorEnabled(false);
         arrowOut.VerticalAlignment(xaml::VerticalAlignment::Center);
-        arrowOut.FontSize(showArcs ? 5.6 : 7.0);
+        arrowOut.FontSize(showArcs ? 5.8 : 7.0);
         arrowOut.Foreground(brush);
         arrowOut.Text(arrowGlyph);
         row.Children().Append(arrowOut);
@@ -2435,9 +2435,9 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
         valOut.IsTextScaleFactorEnabled(false);
         valOut.VerticalAlignment(xaml::VerticalAlignment::Center);
         valOut.LineStackingStrategy(xaml::LineStackingStrategy::BlockLineHeight);
-        valOut.LineHeight(showArcs ? 8.6 : 10.2);
+        valOut.LineHeight(showArcs ? 8.8 : 10.2);
         valOut.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
-        valOut.FontSize(showArcs ? 8.2 : 9.8);
+        valOut.FontSize(showArcs ? 8.4 : 9.8);
         valOut.Foreground(brush);
         valOut.Text(L"\u2013");
         row.Children().Append(valOut);
@@ -2453,7 +2453,7 @@ static WidgetGauge MakeDualNetGauge(bool showArcs = true) {
     g.bottomEl.IsTextScaleFactorEnabled(false);
     g.bottomEl.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     g.bottomEl.VerticalAlignment(xaml::VerticalAlignment::Bottom);
-    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 0.8 : 2.6});
+    g.bottomEl.Margin(xaml::Thickness{0.0, 0.0, 0.0, showArcs ? 2.6 : 2.6});
     g.bottomEl.FontSize(showArcs ? 6.6 : 7.6);
     g.bottomEl.FontWeight(winrt::Windows::UI::Text::FontWeights::Bold());
     g.bottomEl.Text(L"MB/s");
@@ -2833,8 +2833,8 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             size_t numLen = numStr.size();
             double numSz, numLh;
             if (g.showArc) {
-                numSz = numLen >= 4 ? 8.8 : (numLen == 3 ? 9.8 : 11.6);
-                numLh = numLen >= 4 ? 9.4 : (numLen == 3 ? 10.4 : 12.0);
+                numSz = numLen >= 4 ? 9.2 : (numLen == 3 ? 10.4 : 12.2);
+                numLh = numLen >= 4 ? 9.8 : (numLen == 3 ? 11.0 : 12.6);
             } else {
                 numSz = numLen >= 5 ? 9.4 : (numLen == 4 ? 10.6 : 12.2);
                 numLh = numSz + 0.6;
@@ -2862,7 +2862,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             auto pair = FormatNetPair(down, up);
             size_t maxLen = (std::max)(pair.down.size(), pair.up.size());
             double sz = g.showArc
-                ? (maxLen <= 2 ? 8.2 : (maxLen == 3 ? 7.4 : 6.6))
+                ? (maxLen <= 2 ? 8.4 : (maxLen == 3 ? 7.6 : 6.8))
                 : (maxLen <= 2 ? 9.8 : (maxLen == 3 ? 8.8 : 7.8));
             double lh = sz + 0.4;
             if (g.downText.Text() != pair.down) g.downText.Text(pair.down);
