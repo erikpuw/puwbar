@@ -51,7 +51,7 @@ const RADIUS: f32 = 16.0;
 /// Screen y where the scrolling body starts, just under the title block.
 const BODY_TOP: f32 = 108.0;
 /// Bottom edge (page coordinates) of each page's content, in page order; a page scrolls only when it reaches past the window.
-const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 646.0, 340.0, 494.0];
+const PAGE_BOTTOM: [f32; 6] = [422.0, 924.0, 761.0, 700.0, 340.0, 494.0];
 
 fn max_scroll(page: u8) -> f32 {
     (PAGE_BOTTOM[(page as usize).min(PAGE_BOTTOM.len() - 1)] - (H - 12.0)).max(0.0)
@@ -537,7 +537,7 @@ unsafe fn run(hwnd: HWND, act: Act) {
         Act::WidgetStyle(mode) => {
             let mut next = None;
             with_state(|st| {
-                next = Some((st.prefs.widgets & !widget::STYLE_MASK) | ((mode.min(2)) << 6));
+                next = Some((st.prefs.widgets & !widget::STYLE_MASK) | ((mode.min(3)) << 6));
             });
             if let Some(next) = next {
                 tap::apply_widgets(next);
@@ -1273,17 +1273,19 @@ unsafe fn page_surfaces(p: &mut Pen, surfaces: u32, popup_theme: u32, popup_tint
 
 unsafe fn widget_style_preview(p: &Pen, thumb: R, mode: u32) {
     p.gradient(thumb, 8.0, 0xFF1A3A4A, 0xFF11202A);
-    let size = 36.0;
+    let size = 38.0;
     let px = thumb.0 + (thumb.2 - size) * 0.5;
     let py = thumb.1 + (thumb.3 - size) * 0.5;
-    let rad = if mode == 0 { size * 0.5 } else { 7.0 };
+    let is_circle = mode == 0 || mode == 3;
+    let has_arc = mode < 2;
+    let rad = if is_circle { size * 0.5 } else { 7.0 };
     p.fill((px, py, size, size), rad, 0x66181C24);
     p.stroke((px, py, size, size), rad, 0x88FFFFFF, 1.0);
 
     let cx = px + size * 0.5;
     let cy = py + size * 0.5 - 1.0;
-    if mode != 2 {
-        let r = 12.5;
+    if has_arc {
+        let r = 13.0;
         let start_deg = -132.0f32;
         let end_deg = 132.0f32;
         let active_deg = start_deg + (end_deg - start_deg) * 0.62;
@@ -1309,7 +1311,7 @@ unsafe fn widget_style_preview(p: &Pen, thumb: R, mode: u32) {
             };
             p.line(pt_at(a0), pt_at(a1), col, 2.2);
         }
-        p.text((cx - 11.0, cy - 6.0, 22.0, 12.0), "48", 10.2, true, 0xFFFFFFFF, 1);
+        p.text((cx - 11.0, cy - 6.0, 22.0, 12.0), "48", 10.5, true, 0xFFFFFFFF, 1);
     } else {
         p.text((cx - 15.0, cy - 8.0, 30.0, 14.0), "48%", 10.5, true, 0xFFFFFFFF, 1);
     }
@@ -1318,7 +1320,7 @@ unsafe fn widget_style_preview(p: &Pen, thumb: R, mode: u32) {
 
 unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
     let compact_on = widgets & widget::COMPACT != 0;
-    let cur_mode = ((widgets & widget::STYLE_MASK) >> 6).min(2);
+    let cur_mode = (widgets & widget::STYLE_MASK) >> 6;
 
     let style_row = (CX, 128.0, CW, 56.0);
     let act = Act::Widget(widget::COMPACT);
@@ -1329,19 +1331,20 @@ unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
     p.switch(style_row.0 + style_row.2 - 58.0, style_row.1 + 17.0, compact_on, act);
     p.hit(style_row, act);
 
-    let (cw, ch, gap) = ((CW - 20.0) / 3.0, 116.0, 10.0);
+    let (cw, ch, gap) = ((CW - 12.0) / 2.0, 80.0, 12.0);
     for (i, (name, desc)) in p.s.widget_styles.iter().enumerate() {
         let mode = i as u32;
-        let r = (CX + i as f32 * (cw + gap), 196.0, cw, ch);
+        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+        let r = (CX + col * (cw + gap), 196.0 + row * (ch + gap), cw, ch);
         let sact = Act::WidgetStyle(mode);
         let on = compact_on && (cur_mode == mode);
         let sel = p.anim((sact, 1), if on { 1.0 } else { 0.0 });
         let hov = if compact_on { p.hov(sact) } else { 0.0 };
         p.fill(r, 12.0, mix(mix(CARD, CARD_HOT, hov), ACCENT_SOFT, sel));
         p.stroke(r, 12.0, mix(LINE, ACCENT, sel), 1.0 + 0.5 * sel);
-        widget_style_preview(p, (r.0 + (cw - 64.0) * 0.5, r.1 + 10.0, 64.0, 48.0), mode);
-        p.text((r.0 + 6.0, r.1 + 64.0, cw - 12.0, 18.0), name, 12.5, true, TEXT, 1);
-        p.text((r.0 + 8.0, r.1 + 83.0, cw - 16.0, 28.0), desc, 10.2, false, MUTED, 4);
+        widget_style_preview(p, (r.0 + 12.0, r.1 + 12.0, 60.0, ch - 24.0), mode);
+        p.text((r.0 + 80.0, r.1 + 12.0, cw - 88.0, 20.0), name, 12.8, true, TEXT, 0);
+        p.text((r.0 + 80.0, r.1 + 35.0, cw - 88.0, 36.0), desc, 10.8, false, MUTED, 3);
         if compact_on {
             p.hit(r, sact);
         } else {
@@ -1351,7 +1354,7 @@ unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
 
     let bits = [widget::CPU, widget::RAM, widget::NETWORK, widget::GPU, widget::DISK];
     for (i, ((name, desc), bit)) in p.s.widget_names.iter().zip(bits).enumerate() {
-        let r = (CX, 326.0 + i as f32 * 66.0, CW, 56.0);
+        let r = (CX, 380.0 + i as f32 * 66.0, CW, 56.0);
         let act = Act::Widget(bit);
         let hov = p.hov(act);
         p.fill(r, 12.0, mix(CARD, CARD_HOT, hov));

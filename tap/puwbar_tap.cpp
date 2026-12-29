@@ -3229,8 +3229,9 @@ static void PublishLiquidPills() {
                 trayRight = i ? (std::max)(trayRight, to) : to;
             }
             bool compactStyle = (cfg.widgets & WIDGET_COMPACT) != 0;
-            uint32_t styleIdx = (cfg.widgets & WIDGET_STYLE_MASK) >> 6; // 0=ring, 1=square, 2=no ring
-            int widgetMode = !compactStyle ? 0 : (styleIdx == 2 ? 2 : 1);
+            uint32_t styleIdx = (cfg.widgets & WIDGET_STYLE_MASK) >> 6; // 0=ring circle, 1=ring square, 2=plain square, 3=plain circle
+            int widgetMode = !compactStyle ? 0 : (styleIdx >= 2 ? 2 : 1);
+            bool circlePill = compactStyle && (styleIdx == 0 || styleIdx == 3);
             if (EnsureWidgets(widgetMode)) {
                 OpenWidgetStats();
                 if (compactStyle) {
@@ -3262,7 +3263,7 @@ static void PublishLiquidPills() {
                     if (pill.shown) {
                         double from = at[i] + (centred ? appsToGo : 0.0);
                         auto wr = makeRawDipPill(from, topIn, from + pill.width, bottom);
-                        if (compactStyle && styleIdx == 0) wr.r = static_cast<float>(pillH * 0.5 * scale);
+                        if (circlePill) wr.r = static_cast<float>(pillH * 0.5 * scale);
                         rects.push_back(wr);
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
