@@ -43,11 +43,15 @@ impl Gfx {
     /// `icon` is premultiplied BGRA pixels (width, height) for the logo, if the exe has one.
     /// `radius` is the window's corner radius in pixels.
     pub unsafe fn new(hwnd: HWND, w: i32, h: i32, radius: f32, icon: Option<(Vec<u8>, u32, u32)>) -> Result<Gfx> {
-        Self::new_with_blur(hwnd, w, h, radius, 10.0, icon)
+        Self::build(hwnd, w, h, Some((radius, 10.0)), icon)
     }
 
-    /// Creates a Direct2D/Composition surface with a custom Gaussian blur sigma for the backdrop.
-    pub unsafe fn new_with_blur(hwnd: HWND, w: i32, h: i32, radius: f32, blur: f32, icon: Option<(Vec<u8>, u32, u32)>) -> Result<Gfx> {
+    /// Creates a Direct2D/Composition surface with no extra Composition blur layer (for shader-rendered glass).
+    pub unsafe fn new_plain(hwnd: HWND, w: i32, h: i32) -> Result<Gfx> {
+        Self::build(hwnd, w, h, None, None)
+    }
+
+    unsafe fn build(hwnd: HWND, w: i32, h: i32, blur_opt: Option<(f32, f32)>, icon: Option<(Vec<u8>, u32, u32)>) -> Result<Gfx> {
         let make = |driver: D3D_DRIVER_TYPE| -> Result<ID3D11Device> {
             let mut dev = None;
             D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
@@ -109,7 +113,10 @@ impl Gfx {
             rt.CreateBitmap(D2D_SIZE_U { width: iw, height: ih }, Some(px.as_ptr().cast()), iw * 4, &bp).ok()
         });
 
-        let glass = Glass::new_with_blur(hwnd, &swap, w, h, radius, blur)?;
+        let glass = match blur_opt {
+            Some((radius, blur)) => Glass::new_with_blur(hwnd, &swap, w, h, radius, blur)?,
+            None => Glass::new_plain(hwnd, &swap, w, h)?,
+        };
 
         Ok(Gfx {
             rt,
@@ -130,6 +137,33 @@ impl Gfx {
         let mut c = color(c);
         c.a *= self.alpha.get();
         self.brush.SetColor(&c);
+    }
+
+    /// Runs `liquid.hlsl` on `bgra` using this device and wraps the resulting texture as an `ID2D1Bitmap`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn create_glass_bitmap(
+        &self,
+        bgra: &[u8],
+        w: u32,
+        h: u32,
+        radius: f32,
+        scale: f32,
+        style: u32,
+        dark: bool,
+        tint: f32,
+        blur: f32,
+    ) -> Result<ID2D1Bitmap> {
+        let tex = crate::liquid::render_panel_glass(&self._d3d, bgra, w, h, radius, scale, style, dark, tint, blur)?;
+        let surface: IDXGISurface = tex.cast()?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: PIXELS,
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let bmp1 = self._ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        bmp1.cast()
     }
 
     pub unsafe fn present(&self) -> Result<()> {

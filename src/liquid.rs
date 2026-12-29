@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_WRITE,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
-    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
+    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
@@ -386,6 +386,187 @@ fn make_target(d3d: &ID3D11Device, w: u32, h: u32) -> Result<Target> {
         d3d.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
         Ok(Target { tex, rtv: rtv.ok_or_else(fail)?, srv: srv.ok_or_else(fail)? })
     }
+}
+
+/// Renders a single rounded panel through PuwBar's actual `liquid.hlsl` D3D11 shader (refraction, prism, blur, rim).
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn render_panel_glass(
+    d3d: &ID3D11Device,
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    radius: f32,
+    scale: f32,
+    style: u32,
+    dark: bool,
+    tint: f32,
+    blur: f32,
+) -> Result<ID3D11Texture2D> {
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return Err(fail());
+    }
+    let ctx = d3d.GetImmediateContext()?;
+    let raw_desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: bgra.as_ptr().cast(),
+        SysMemPitch: w * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut raw_tex = None;
+    d3d.CreateTexture2D(&raw_desc, Some(&init), Some(&mut raw_tex))?;
+    let raw_tex = raw_tex.ok_or_else(fail)?;
+    let mut raw_srv = None;
+    d3d.CreateShaderResourceView(&raw_tex, None, Some(&mut raw_srv))?;
+    let raw_srv = raw_srv.ok_or_else(fail)?;
+
+    let out = make_target(d3d, w, h)?;
+
+    let mut vs = None;
+    d3d.CreateVertexShader(VS_BYTECODE, None, Some(&mut vs))?;
+    let vs = vs.ok_or_else(fail)?;
+    let mut ps_blur = None;
+    d3d.CreatePixelShader(PS_BLUR_BYTECODE, None, Some(&mut ps_blur))?;
+    let ps_blur = ps_blur.ok_or_else(fail)?;
+    let mut ps = None;
+    d3d.CreatePixelShader(PS_MAIN_BYTECODE, None, Some(&mut ps))?;
+    let ps = ps.ok_or_else(fail)?;
+
+    let cbuf_desc = D3D11_BUFFER_DESC {
+        ByteWidth: size_of::<ShaderParams>() as u32,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        ..Default::default()
+    };
+    let mut cbuf = None;
+    d3d.CreateBuffer(&cbuf_desc, None, Some(&mut cbuf))?;
+    let cbuf = cbuf.ok_or_else(fail)?;
+
+    let samp_desc = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        ComparisonFunc: D3D11_COMPARISON_NEVER,
+        MaxLOD: f32::MAX,
+        ..Default::default()
+    };
+    let mut sampler = None;
+    d3d.CreateSamplerState(&samp_desc, Some(&mut sampler))?;
+    let sampler = sampler.ok_or_else(fail)?;
+
+    let mut blend_desc = D3D11_BLEND_DESC::default();
+    blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: false.into(),
+        RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        ..Default::default()
+    };
+    let mut blend = None;
+    d3d.CreateBlendState(&blend_desc, Some(&mut blend))?;
+    let blend = blend.ok_or_else(fail)?;
+
+    let rast_desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: D3D11_CULL_NONE,
+        DepthClipEnable: false.into(),
+        ..Default::default()
+    };
+    let mut raster = None;
+    d3d.CreateRasterizerState(&rast_desc, Some(&mut raster))?;
+    let raster = raster.ok_or_else(fail)?;
+
+    let eff_blur = match style {
+        1 => 0.0,
+        5 => blur.max(18.0),
+        _ => blur,
+    };
+    let mut params = ShaderParams {
+        canvas_size: [w as f32, h as f32],
+        scale,
+        blur_sigma: eff_blur,
+        tint_alpha: tint,
+        reveal: 1.0,
+        count: 1.0,
+        style_id: style as f32,
+        is_dark: if dark { 1.0 } else { 0.0 },
+        interactive_on: 0.0,
+        solid: 0.0,
+        ..Default::default()
+    };
+    params.pills[0] = [0.0, 0.0, w as f32, h as f32];
+    params.radii[0][0] = radius;
+
+    let upload = |p: &ShaderParams| -> Result<()> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        std::ptr::copy_nonoverlapping(p, mapped.pData as *mut ShaderParams, 1);
+        ctx.Unmap(&cbuf, 0);
+        Ok(())
+    };
+
+    ctx.RSSetState(&raster);
+    ctx.OMSetBlendState(&blend, None, 0xFFFF_FFFF);
+    ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx.IASetInputLayout(None);
+    ctx.VSSetShader(&vs, None);
+    ctx.PSSetConstantBuffers(0, Some(&[Some(cbuf.clone())]));
+    ctx.PSSetSamplers(0, Some(&[Some(sampler.clone())]));
+
+    let blur_targets;
+    let frosted_srv = if eff_blur >= 0.25 {
+        let (bw, bh) = ((w / 2).max(1), (h / 2).max(1));
+        let ba = make_target(d3d, bw, bh)?;
+        let bb = make_target(d3d, bw, bh)?;
+        ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: bw as f32, Height: bh as f32, MaxDepth: 1.0, ..Default::default() }]));
+        ctx.PSSetShader(&ps_blur, None);
+        let passes = if eff_blur > 8.0 { 2 } else { 1 };
+        let rad = (eff_blur / (passes as f32 * 4.5)).max(0.2);
+        for pass in 0..passes {
+            let src = if pass == 0 { &raw_srv } else { &bb.srv };
+            params.blur_dir = [rad / bw as f32, 0.0];
+            upload(&params)?;
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(Some(&[Some(ba.rtv.clone())]), None);
+            ctx.PSSetShaderResources(0, Some(&[Some(src.clone())]));
+            ctx.Draw(3, 0);
+
+            params.blur_dir = [0.0, rad / bh as f32];
+            upload(&params)?;
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(Some(&[Some(bb.rtv.clone())]), None);
+            ctx.PSSetShaderResources(0, Some(&[Some(ba.srv.clone())]));
+            ctx.Draw(3, 0);
+        }
+        blur_targets = Some((ba, bb));
+        &blur_targets.as_ref().unwrap().1.srv
+    } else {
+        blur_targets = None;
+        &raw_srv
+    };
+
+    ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1.0, ..Default::default() }]));
+    params.blur_dir = [0.0, 0.0];
+    upload(&params)?;
+    ctx.PSSetShaderResources(0, Some(&[None, None]));
+    ctx.OMSetRenderTargets(Some(&[Some(out.rtv.clone())]), None);
+    ctx.PSSetShader(&ps, None);
+    ctx.PSSetShaderResources(0, Some(&[Some(frosted_srv.clone()), Some(raw_srv.clone())]));
+    ctx.Draw(3, 0);
+    ctx.PSSetShaderResources(0, Some(&[None, None]));
+    ctx.OMSetRenderTargets(None, None);
+    ctx.Flush();
+    let _ = blur_targets;
+    Ok(out.tex)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

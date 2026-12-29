@@ -112,13 +112,22 @@ pub struct Glass {
     _compositor: Compositor,
     _target: DesktopWindowTarget,
     _root: ContainerVisual,
-    _backdrop: SpriteVisual,
+    _backdrop: Option<SpriteVisual>,
     _content: SpriteVisual,
 }
 
 impl Glass {
     /// Creates a frosted backdrop with a caller-specified Gaussian blur sigma (`<= 0.05` shows the sharp backdrop).
     pub fn new_with_blur(hwnd: HWND, swap: &IDXGISwapChain1, w: i32, h: i32, radius: f32, blur: f32) -> Result<Glass> {
+        Self::build(hwnd, swap, w, h, Some((radius, blur)))
+    }
+
+    /// Presents the swap chain via DirectComposition without an extra backdrop blur layer.
+    pub fn new_plain(hwnd: HWND, swap: &IDXGISwapChain1, w: i32, h: i32) -> Result<Glass> {
+        Self::build(hwnd, swap, w, h, None)
+    }
+
+    fn build(hwnd: HWND, swap: &IDXGISwapChain1, w: i32, h: i32, blur_opt: Option<(f32, f32)>) -> Result<Glass> {
         ensure_dispatcher();
         let compositor = Compositor::new()?;
         let desktop: ICompositorDesktopInterop = compositor.cast()?;
@@ -130,13 +139,20 @@ impl Glass {
         let root = compositor.CreateContainerVisual()?;
         root.SetSize(size)?;
 
-        let backdrop = compositor.CreateSpriteVisual()?;
-        backdrop.SetSize(size)?;
-        backdrop.SetBrush(&blur_brush(&compositor, blur)?)?;
-        let shape = compositor.CreateRoundedRectangleGeometry()?;
-        shape.SetSize(size)?;
-        shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
-        backdrop.SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+        let children = root.Children()?;
+        let backdrop = if let Some((radius, blur)) = blur_opt {
+            let b = compositor.CreateSpriteVisual()?;
+            b.SetSize(size)?;
+            b.SetBrush(&blur_brush(&compositor, blur)?)?;
+            let shape = compositor.CreateRoundedRectangleGeometry()?;
+            shape.SetSize(size)?;
+            shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+            b.SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+            children.InsertAtTop(&b)?;
+            Some(b)
+        } else {
+            None
+        };
 
         let content = compositor.CreateSpriteVisual()?;
         content.SetSize(size)?;
@@ -144,8 +160,6 @@ impl Glass {
         brush.SetStretch(CompositionStretch::None)?;
         content.SetBrush(&brush)?;
 
-        let children = root.Children()?;
-        children.InsertAtTop(&backdrop)?;
         children.InsertAtTop(&content)?;
         target.SetRoot(&root)?;
 

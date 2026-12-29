@@ -26,7 +26,11 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, LRESULT, LUID, POINT, WPARAM},
     Graphics::{
         Dwm::DwmSetWindowAttribute,
-        Gdi::{GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        Gdi::{
+            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, InvalidateRect,
+            MonitorFromPoint, ReleaseDC, SelectObject, ValidateRect, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+            MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+        },
     },
     NetworkManagement::{
         IpHelper::{FreeMibTable, GetExtendedTcpTable, GetIfTable2, MIB_IF_TABLE2, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL},
@@ -94,13 +98,67 @@ fn compute_glass_dark_alpha(tint: u32, dark: bool) -> f32 {
     }
 }
 
-fn popup_blur(style: u32, taskbar_blur: u32) -> f32 {
+fn shader_params_for_style(style: u32, dark: bool, tint: u32, blur: u32) -> (u32, f32, f32) {
     match style {
-        1 => 0.0, // Crystal Clear: sharp live backdrop
-        0 | 3 | 6 => (taskbar_blur as f32).clamp(0.0, 30.0),
-        5 => 12.0, // Windows 11 surface
-        _ => 10.0, // Reflect (2) / Clear (4)
+        // Phản chiếu (2) / Trong suốt hoàn toàn (4): fixed legible dark frosted frame with crisp 1px rim.
+        2 | 4 => (3, if dark { 0.80 } else { 0.72 }, 10.0),
+        // Kính trong suốt (1): sharp backdrop + neutral dark veil.
+        1 => (1, compute_glass_dark_alpha(tint, dark).max(0.22), 0.0),
+        // Frosted (0), FlatFrosted (3), Windows 11 (5), Liquid Glass (6).
+        _ => (
+            style,
+            compute_glass_dark_alpha(tint, dark).max(if style == 6 { 0.16 } else { 0.18 }),
+            (blur as f32).clamp(0.0, 30.0),
+        ),
     }
+}
+
+/// Captures a desktop rectangle into a top-down 32-bit BGRA buffer before the popup window is shown.
+unsafe fn capture_screen_bgra(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let screen_dc = GetDC(null_mut());
+    if screen_dc.is_null() {
+        return None;
+    }
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    if mem_dc.is_null() {
+        ReleaseDC(null_mut(), screen_dc);
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: std::mem::zeroed(),
+    };
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    let out = if !dib.is_null() && !bits.is_null() {
+        let old = SelectObject(mem_dc, dib);
+        let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY) != 0;
+        let data = ok.then(|| {
+            let len = (w as usize) * (h as usize) * 4;
+            let mut v = vec![0u8; len];
+            std::ptr::copy_nonoverlapping(bits.cast::<u8>(), v.as_mut_ptr(), len);
+            v
+        });
+        SelectObject(mem_dc, old);
+        DeleteObject(dib);
+        data
+    } else {
+        None
+    };
+    DeleteDC(mem_dc);
+    ReleaseDC(null_mut(), screen_dc);
+    out
 }
 
 /// Picks the popup backdrop palette from PuwBar's active style, theme, and glass tint (0..=100).
@@ -341,6 +399,7 @@ pub(crate) fn contains_point(x: i32, y: i32) -> bool {
 
 thread_local! {
     static GFX: RefCell<Option<Gfx>> = const { RefCell::new(None) };
+    static GLASS_BMP: RefCell<Option<ID2D1Bitmap>> = const { RefCell::new(None) };
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
@@ -906,6 +965,8 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
             (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom),
         );
 
+        let captured = capture_screen_bgra(x, y, w_px, h_px);
+
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             class.as_ptr(),
@@ -929,14 +990,13 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         let dark_val: i32 = i32::from(pal.dark);
         DwmSetWindowAttribute(hwnd, 20, (&dark_val as *const i32).cast(), 4);
 
-        let gfx = match Gfx::new_with_blur(
-            windows::Win32::Foundation::HWND(hwnd as _),
-            w_px,
-            h_px,
-            RADIUS * k,
-            popup_blur(prefs.style, prefs.taskbar_blur),
-            None,
-        ) {
+        let win_h = windows::Win32::Foundation::HWND(hwnd as _);
+        let gfx_res = if captured.is_some() {
+            Gfx::new_plain(win_h, w_px, h_px)
+        } else {
+            Gfx::new(win_h, w_px, h_px, RADIUS * k, None)
+        };
+        let gfx = match gfx_res {
             Ok(g) => g,
             Err(_) => {
                 DestroyWindow(hwnd);
@@ -944,6 +1004,22 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
                 return;
             }
         };
+        let glass_bmp = captured.and_then(|bgra| {
+            let (s_style, s_tint, s_blur) =
+                shader_params_for_style(prefs.style, dark, prefs.taskbar_tint, prefs.taskbar_blur);
+            gfx.create_glass_bitmap(
+                &bgra,
+                w_px as u32,
+                h_px as u32,
+                RADIUS * k,
+                k,
+                s_style,
+                dark,
+                s_tint,
+                s_blur,
+            )
+            .ok()
+        });
 
         let mut st = State {
             hwnd,
@@ -969,6 +1045,7 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         POPUP_RECT[2].store(x + w_px, Ordering::Relaxed);
         POPUP_RECT[3].store(y + h_px, Ordering::Relaxed);
         GFX.with(|g| *g.borrow_mut() = Some(gfx));
+        GLASS_BMP.with(|b| *b.borrow_mut() = glass_bmp);
         STATE.with(|s| *s.borrow_mut() = Some(st));
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -989,6 +1066,7 @@ pub fn close() {
     };
     unsafe {
         KillTimer(hwnd, TIMER_TICK);
+        GLASS_BMP.with(|b| *b.borrow_mut() = None);
         GFX.with(|g| *g.borrow_mut() = None);
         STATE.with(|s| *s.borrow_mut() = None);
         DestroyWindow(hwnd);
@@ -1174,9 +1252,21 @@ unsafe fn paint(hwnd: HWND) {
             g.rt.SetTransform(&windows_numerics::Matrix3x2::scale(k, k));
             g.rt.Clear(Some(&color(0x00000000)));
 
-            // Outer frame with single crisp 1px rim (matches taskbar glass pills).
-            p.fill((0.0, 0.0, st.w, st.h), RADIUS, p.pal.bg);
-            p.stroke((0.0, 0.0, st.w, st.h), RADIUS, p.pal.border, 1.0);
+            // Draw actual `liquid.hlsl` shader backdrop when available; otherwise fallback to flat frame.
+            let drew_shader = GLASS_BMP.with(|b| {
+                let br = b.borrow();
+                if let Some(bmp) = br.as_ref() {
+                    let dst = D2D_RECT_F { left: 0.0, top: 0.0, right: st.w, bottom: st.h };
+                    g.rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !drew_shader {
+                p.fill((0.0, 0.0, st.w, st.h), RADIUS, p.pal.bg);
+                p.stroke((0.0, 0.0, st.w, st.h), RADIUS, p.pal.border, 1.0);
+            }
 
             let title = match st.kind {
                 KIND_CPU => "CPU",
@@ -1355,7 +1445,12 @@ mod tests {
         assert!((lg.bg >> 24) <= 0x60, "Liquid Glass light at 50% tint must remain translucent");
         assert!(lg.dark, "Liquid Glass keeps light text over the dark veil");
         assert!(!resolve_palette(5, false, 50).dark, "Windows 11 light uses light surface");
-        assert_eq!(popup_blur(1, 6), 0.0, "Crystal Clear must keep sharp backdrop");
+        let (st6, t6, b6) = shader_params_for_style(6, false, 50, 6);
+        assert_eq!(st6, 6);
+        assert!((t6 - 0.19).abs() < 0.01);
+        assert_eq!(b6, 6.0);
+        assert_eq!(shader_params_for_style(2, false, 50, 6), (3, 0.72, 10.0));
+        assert_eq!(shader_params_for_style(1, false, 50, 6).2, 0.0, "Crystal Clear must keep sharp backdrop");
     }
 
     #[test]
