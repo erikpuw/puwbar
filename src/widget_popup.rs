@@ -27,9 +27,9 @@ use windows_sys::Win32::{
     Graphics::{
         Dwm::DwmSetWindowAttribute,
         Gdi::{
-            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, InvalidateRect,
-            MonitorFromPoint, ReleaseDC, SelectObject, ValidateRect, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-            MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+            GetObjectW, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, ValidateRect, BITMAP, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
         },
     },
     NetworkManagement::{
@@ -43,11 +43,12 @@ use windows_sys::Win32::{
         ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ},
         SystemInformation::{GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO},
-        Threading::{GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
     },
     UI::{
         HiDpi::{GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::VK_ESCAPE,
+        Shell::ExtractIconExW,
         WindowsAndMessaging::*,
     },
 };
@@ -288,6 +289,7 @@ struct RowItem {
     name: String,
     value: f64,
     disp: String,
+    pid: u32,
 }
 
 #[derive(Clone)]
@@ -429,7 +431,91 @@ pub(crate) fn contains_point(x: i32, y: i32) -> bool {
 thread_local! {
     static GFX: RefCell<Option<Gfx>> = const { RefCell::new(None) };
     static GLASS_BMP: RefCell<Option<ID2D1Bitmap>> = const { RefCell::new(None) };
+    static ICON_CACHE: RefCell<HashMap<String, Option<ID2D1Bitmap>>> = RefCell::new(HashMap::new());
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+/// Extracts the primary icon of the executable for `pid` into an `ID2D1Bitmap`.
+/// Returns `None` for system/console processes without an embedded icon so callers fall back to a letter badge.
+unsafe fn extract_exe_icon_bitmap(rt: &ID2D1RenderTarget, pid: u32) -> Option<ID2D1Bitmap> {
+    if pid == 0 {
+        return None;
+    }
+    let h: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if h.is_null() {
+        return None;
+    }
+    let mut path_buf = [0u16; 512];
+    let mut len = path_buf.len() as u32;
+    let got_path = QueryFullProcessImageNameW(h, 0, path_buf.as_mut_ptr(), &mut len) != 0;
+    CloseHandle(h);
+    if !got_path || len == 0 {
+        return None;
+    }
+    let mut large: HICON = null_mut();
+    let count = ExtractIconExW(path_buf.as_ptr(), 0, &mut large, null_mut(), 1);
+    if count == 0 || large.is_null() {
+        return None;
+    }
+    let mut info: ICONINFO = std::mem::zeroed();
+    if GetIconInfo(large, &mut info) == 0 {
+        DestroyIcon(large);
+        return None;
+    }
+    if info.hbmColor.is_null() {
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+        DestroyIcon(large);
+        return None;
+    }
+    let mut bm: BITMAP = std::mem::zeroed();
+    let got_bm = GetObjectW(info.hbmColor, size_of::<BITMAP>() as i32, (&raw mut bm).cast()) != 0;
+    let (w, h_px) = (bm.bmWidth, bm.bmHeight);
+    let out = if got_bm && w > 0 && h_px > 0 && w <= 256 && h_px <= 256 {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h_px; // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut px = vec![0u8; (w * h_px * 4) as usize];
+        let lines = GetDIBits(dc, info.hbmColor, 0, h_px as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
+        DeleteDC(dc);
+        if lines > 0 {
+            let pixels = px.as_chunks_mut::<4>().0;
+            if pixels.iter().all(|c| c[3] == 0) {
+                pixels.iter_mut().for_each(|c| c[3] = 255);
+            }
+            for c in pixels.iter_mut() {
+                let a = c[3] as u32;
+                for v in &mut c[..3] {
+                    *v = (*v as u32 * a / 255) as u8;
+                }
+            }
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            rt.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h_px as u32 }, Some(px.as_ptr().cast()), (w * 4) as u32, &props).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    DeleteObject(info.hbmColor);
+    if !info.hbmMask.is_null() {
+        DeleteObject(info.hbmMask);
+    }
+    DestroyIcon(large);
+    out
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -468,25 +554,29 @@ fn format_rate(bps: f64) -> String {
     }
 }
 
-fn aggregate_top(entries: impl IntoIterator<Item = (String, f64)>, limit: usize, format_val: impl Fn(f64) -> String) -> Vec<RowItem> {
-    let mut grouped: HashMap<String, (String, f64)> = HashMap::new();
-    for (name, val) in entries {
+fn aggregate_top(entries: impl IntoIterator<Item = (String, f64, u32)>, limit: usize, format_val: impl Fn(f64) -> String) -> Vec<RowItem> {
+    let mut grouped: HashMap<String, (String, f64, u32)> = HashMap::new();
+    for (name, val, pid) in entries {
         if name.is_empty() || val <= 0.0 {
             continue;
         }
         let key = name.to_ascii_lowercase();
-        let entry = grouped.entry(key).or_insert((name, 0.0));
+        let entry = grouped.entry(key).or_insert((name, 0.0, pid));
         entry.1 += val;
+        if entry.2 == 0 && pid != 0 {
+            entry.2 = pid;
+        }
     }
-    let mut items: Vec<(String, f64)> = grouped.into_values().collect();
+    let mut items: Vec<(String, f64, u32)> = grouped.into_values().collect();
     items.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     items
         .into_iter()
         .take(limit)
-        .map(|(name, value)| RowItem {
+        .map(|(name, value, pid)| RowItem {
             disp: format_val(value),
             name,
             value,
+            pid,
         })
         .collect()
 }
@@ -582,7 +672,7 @@ fn sample_cpu(st: &mut State) {
             if let Some(delta) = cur.checked_sub(prev) {
                 let pct = (delta as f64 / denom) * 100.0;
                 if pct >= 0.05 {
-                    per_app.push((name.clone(), pct));
+                    per_app.push((name.clone(), pct, *pid));
                     sum_pct += pct;
                 }
             }
@@ -618,7 +708,7 @@ fn sample_ram(st: &mut State) {
             let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
             pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
             if K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb) != 0 {
-                entries.push((name, pmc.WorkingSetSize as f64));
+                entries.push((name, pmc.WorkingSetSize as f64, pid));
             }
             CloseHandle(h);
         }
@@ -656,7 +746,7 @@ fn read_net_totals() -> (u64, u64, String) {
 
 fn read_tcp_connections() -> Vec<RowItem> {
     let name_map: HashMap<u32, String> = snapshot_processes().into_iter().collect();
-    let mut counts: Vec<(String, f64)> = Vec::new();
+    let mut counts: Vec<(String, f64, u32)> = Vec::new();
     unsafe {
         let mut size: u32 = 0;
         let _ = GetExtendedTcpTable(null_mut(), &mut size, 0, AF_INET_VAL, TCP_TABLE_OWNER_PID_ALL, 0);
@@ -673,7 +763,7 @@ fn read_tcp_connections() -> Vec<RowItem> {
             // Count ESTABLISHED (5) and SYN_SENT (3) connections.
             if row.dwState == 5 || row.dwState == 3 {
                 if let Some(name) = name_map.get(&row.dwOwningPid) {
-                    counts.push((name.clone(), 1.0));
+                    counts.push((name.clone(), 1.0, row.dwOwningPid));
                 }
             }
         }
@@ -921,7 +1011,7 @@ fn sample_gpu(st: &mut State) {
     let mut per_app = Vec::new();
     for (pid, pct) in by_pid {
         if let Some(name) = procs.get(&pid) {
-            per_app.push((name.clone(), pct));
+            per_app.push((name.clone(), pct, pid));
         }
     }
     let total = max_node_pct.round().clamp(0.0, 100.0) as u32;
@@ -1213,6 +1303,7 @@ pub fn close() {
     unsafe {
         KillTimer(hwnd, TIMER_TICK);
         KillTimer(hwnd, TIMER_CLOSE);
+        ICON_CACHE.with(|c| c.borrow_mut().clear());
         GLASS_BMP.with(|b| *b.borrow_mut() = None);
         GFX.with(|g| *g.borrow_mut() = None);
         STATE.with(|s| *s.borrow_mut() = None);
@@ -1371,10 +1462,24 @@ impl<'a> Pen<'a> {
             let ry = y0 + i as f32 * 36.0;
             let rh = 32.0;
             self.fill((PAD, ry, width, rh), 9.0, self.pal.card);
-            let badge_col = BADGE_COLORS[i % BADGE_COLORS.len()];
-            self.fill((PAD + 7.0, ry + 6.0, 20.0, 20.0), 6.0, badge_col);
-            let ch = row.name.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
-            self.text((PAD + 7.0, ry + 6.0, 20.0, 20.0), &ch, 10.5, true, 0xFFFFFFFF, 1);
+            let key = row.name.to_ascii_lowercase();
+            let drew_icon = ICON_CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                let entry = map.entry(key).or_insert_with(|| extract_exe_icon_bitmap(&self.g.rt, row.pid));
+                if let Some(bmp) = entry.as_ref() {
+                    let dst = D2D_RECT_F { left: PAD + 7.0, top: ry + 6.0, right: PAD + 27.0, bottom: ry + 26.0 };
+                    self.g.rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !drew_icon {
+                let badge_col = BADGE_COLORS[i % BADGE_COLORS.len()];
+                self.fill((PAD + 7.0, ry + 6.0, 20.0, 20.0), 6.0, badge_col);
+                let ch = row.name.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
+                self.text((PAD + 7.0, ry + 6.0, 20.0, 20.0), &ch, 10.5, true, 0xFFFFFFFF, 1);
+            }
 
             let bar_w = width - 102.0;
             self.text((PAD + 34.0, ry + 2.0, bar_w, 18.0), &row.name, 12.0, true, self.pal.text, 0);
@@ -1598,10 +1703,10 @@ mod tests {
     fn aggregate_top_groups_case_insensitively_and_sorts_desc() {
         let rows = aggregate_top(
             vec![
-                ("Chrome.exe".to_owned(), 2.0),
-                ("chrome.exe".to_owned(), 3.5),
-                ("Code.exe".to_owned(), 4.0),
-                ("Idle".to_owned(), 0.0),
+                ("Chrome.exe".to_owned(), 2.0, 101),
+                ("chrome.exe".to_owned(), 3.5, 102),
+                ("Code.exe".to_owned(), 4.0, 200),
+                ("Idle".to_owned(), 0.0, 0),
             ],
             2,
             |v| format!("{v:.1}%"),
