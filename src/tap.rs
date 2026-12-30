@@ -97,7 +97,29 @@ const SURF_ALL: u32 = 0xFF;
 /// Marks registry masks written by v1.0.19+, so pre-existing masks inherit `SURF_SEARCH` from `SURF_START_MENU` once.
 const SURF_HAS_SEARCH: u32 = 1 << 8;
 const TASK_NAME: &str = "PuwBar";
-const SESSION_MUTEX_NAME: &str = "Local\\PuwBar.Session";
+pub(crate) const SESSION_MUTEX_NAME: &str = "Local\\PuwBar.Session";
+
+pub(crate) enum SessionLock {
+    Acquired(HANDLE),
+    AlreadyRunning,
+    Failed,
+}
+
+pub(crate) unsafe fn acquire_session_lock(name: &str) -> SessionLock {
+    let mutex = CreateMutexW(null(), 0, wide(name).as_ptr());
+    if mutex.is_null() {
+        return if GetLastError() == ERROR_ACCESS_DENIED {
+            SessionLock::AlreadyRunning
+        } else {
+            SessionLock::Failed
+        };
+    }
+    if GetLastError() == ERROR_ALREADY_EXISTS {
+        CloseHandle(mutex);
+        return SessionLock::AlreadyRunning;
+    }
+    SessionLock::Acquired(mutex)
+}
 const STOP_EVENT_NAME: &str = "Local\\PuwBar.StopEvent";
 const READY_EVENT_NAME: &str = "Local\\PuwBar.TapReady";
 const RELOAD_EVENT_NAME: &str = "Local\\PuwBar.ReloadEvent";
@@ -955,10 +977,15 @@ pub fn watch(pid: u32) {
             return;
         }
         // Held while restoring, so a new PuwBar cannot start in the middle of it.
-        let mutex = CreateMutexW(null(), 0, wide(SESSION_MUTEX_NAME).as_ptr());
-        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
-        }
+        let mutex = match acquire_session_lock(SESSION_MUTEX_NAME) {
+            SessionLock::Acquired(h) => h,
+            SessionLock::AlreadyRunning | SessionLock::Failed => {
+                for handle in [process, stop_event, restored_event] {
+                    CloseHandle(handle);
+                }
+                return;
+            }
+        };
         signal_restore(stop_event);
         finish_restore(restored_event);
         for handle in [process, stop_event, restored_event, mutex] {
@@ -1350,14 +1377,11 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
 pub fn run(seconds: Option<u32>) -> Result<(), String> {
     let dll_path = tap_dll_path().map_err(|reason| start_error(&reason))?;
     unsafe {
-        let mutex = CreateMutexW(null(), 0, wide(SESSION_MUTEX_NAME).as_ptr());
-        if mutex.is_null() {
-            return Err(start_error("cannot create the session lock"));
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(mutex);
-            return Ok(());
-        }
+        let mutex = match acquire_session_lock(SESSION_MUTEX_NAME) {
+            SessionLock::Acquired(h) => h,
+            SessionLock::AlreadyRunning => return Ok(()),
+            SessionLock::Failed => return Err(start_error("cannot create the session lock")),
+        };
         let stop_event = CreateEventW(null(), 1, 0, wide(STOP_EVENT_NAME).as_ptr());
         // Developer hook: setting this named event makes the tap write the taskbar's XAML tree to
         // %TEMP%\puwbar_diag_tap.txt. The tap opens it by name, so it must exist before the tap attaches.
@@ -1604,5 +1628,26 @@ mod tests {
         assert_eq!(format_glass_cfg(0, TaskbarStyle::IconReflect, 2, 100, 100, 30, 30, 2, 1, 2), "00:2:2:100:100:30:30:2:1:2");
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::FlatFrosted, 9, 120, 150, 99, 99, 9, 9, 265), "ff:3:2:100:100:30:30:3:2:9");
         assert_eq!(format_glass_cfg(SURF_ALL, TaskbarStyle::Windows11, 0, 20, 35, 6, 12, 0, 0, 161), "ff:5:0:20:35:6:12:0:0:161");
+    }
+
+    #[test]
+    fn session_lock_blocks_second_acquire_until_released() {
+        let name = format!("Local\\PuwBar.LockTest.{}", std::process::id());
+        unsafe {
+            let first = match acquire_session_lock(&name) {
+                SessionLock::Acquired(h) => h,
+                _ => panic!("expected first acquire to succeed"),
+            };
+            assert!(matches!(
+                acquire_session_lock(&name),
+                SessionLock::AlreadyRunning
+            ));
+            CloseHandle(first);
+            let third = match acquire_session_lock(&name) {
+                SessionLock::Acquired(h) => h,
+                _ => panic!("expected acquire after release to succeed"),
+            };
+            CloseHandle(third);
+        }
     }
 }

@@ -12,7 +12,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{Com::*, LibraryLoader::*, Power::*, SystemInformation::*, Threading::*},
+    System::{Com::*, LibraryLoader::*, Power::*, SystemInformation::*},
     UI::{
         Accessibility::*, Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
         WindowsAndMessaging::*,
@@ -97,14 +97,17 @@ pub fn run() -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-        let mutex = CreateMutexW(null(), 0, wide("Local\\PuwBar.Session").as_ptr());
-        if mutex.is_null() {
-            return Err("Could not create the session lock.".into());
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(mutex);
-            return Ok(());
-        }
+        let mutex = match crate::tap::acquire_session_lock(crate::tap::SESSION_MUTEX_NAME) {
+            crate::tap::SessionLock::Acquired(h) => h,
+            crate::tap::SessionLock::AlreadyRunning => {
+                CoUninitialize();
+                return Ok(());
+            }
+            crate::tap::SessionLock::Failed => {
+                CoUninitialize();
+                return Err("Could not create the session lock.".into());
+            }
+        };
         let result = run_session(preview, seconds);
         CloseHandle(mutex);
         CoUninitialize();

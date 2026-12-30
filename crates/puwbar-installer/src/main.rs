@@ -40,6 +40,7 @@ use windows_sys::Win32::{
     System::{
         LibraryLoader::GetModuleHandleW,
         Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+        Threading::CreateMutexW,
     },
     UI::{
         Controls::{
@@ -57,6 +58,20 @@ use windows_sys::Win32::{
 };
 
 const ID_EDIT_DIR: isize = 101;
+const SETUP_MUTEX_NAME: &str = "Local\\PuwBar.Setup";
+const SETUP_WINDOW_CLASS: &str = "PuwBarSetupWindow";
+
+struct MutexGuard(HANDLE);
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 const WIN_W: f32 = 540.0;
 const WIN_H: f32 = 455.0;
@@ -888,6 +903,25 @@ fn main() {
     };
 
     unsafe {
+        let setup_mutex = CreateMutexW(null(), 0, wide(SETUP_MUTEX_NAME).as_ptr());
+        let already_open = if setup_mutex.is_null() {
+            GetLastError() == ERROR_ACCESS_DENIED
+        } else if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(setup_mutex);
+            true
+        } else {
+            false
+        };
+        if already_open {
+            let existing = FindWindowW(wide(SETUP_WINDOW_CLASS).as_ptr(), null());
+            if !existing.is_null() {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            }
+            return;
+        }
+        let _setup_guard = MutexGuard(setup_mutex);
+
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -900,7 +934,7 @@ fn main() {
         };
 
         let inst = GetModuleHandleW(null());
-        let class_name = wide("PuwBarSetupWindow");
+        let class_name = wide(SETUP_WINDOW_CLASS);
         let icon = LoadImageW(
             inst,
             std::ptr::without_provenance::<u16>(1),
