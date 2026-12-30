@@ -2161,9 +2161,9 @@ static int g_widgetCompactStyle = -1; // 0=classic v1.0.35, 1=ring (circle/squar
 static int g_widgetSide = -1;
 static ULONGLONG g_widgetHideUntil = 0;
 
-static constexpr double kWidgetPad = 12.0;
-static constexpr double kWidgetItemGap = 8.0;
-static constexpr double kWidgetEndPad = 6.0;
+static constexpr double kWidgetPad = 8.0;
+static constexpr double kWidgetItemGap = 6.0;
+static constexpr double kWidgetEndPad = 8.0;
 
 static constexpr double kGaugeSize = 37.0;
 static constexpr double kGaugeCenter = 18.5;
@@ -2492,7 +2492,8 @@ static winrt::hstring RateText(LONG bytes) { return SizeText(bytes / 1024.0, 0);
 static winrt::hstring SpaceText(LONG megabytes) { return SizeText(megabytes, 1); }
 
 static WidgetItem MakeWidgetItem(size_t stat, winrt::hstring (*format)(LONG), wchar_t const* icon, double iconSize,
-                                 wchar_t const* name, wchar_t const* longest, std::wstring const& label = {}) {
+                                 wchar_t const* name, wchar_t const* longest, std::wstring const& label = {},
+                                 double fontSize = 12.0) {
     WidgetItem it;
     it.stat = stat;
     it.label = label;
@@ -2511,12 +2512,13 @@ static WidgetItem MakeWidgetItem(size_t stat, winrt::hstring (*format)(LONG), wc
         glyph.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
         glyph.FontSize(iconSize);
         glyph.Text(icon);
-        glyph.Margin(xaml::Thickness{0.0, 0.0, 6.0, 0.0});
+        glyph.Margin(xaml::Thickness{0.0, 0.0, 4.0, 0.0});
         xaml::Automation::AutomationProperties::SetName(glyph, name);
         add(glyph);
     }
     it.value = controls::TextBlock{};
-    it.value.FontSize(12.0); // as the taskbar clock
+    it.value.FontSize(fontSize); // as the taskbar clock (11.0 for 2-line classic network)
+    it.value.TextAlignment(xaml::TextAlignment::Center);
     it.value.Text(label + longest);
     add(it.value);
     it.value.Width(std::ceil(it.value.DesiredSize().Width));
@@ -2531,6 +2533,19 @@ static void SetWidgetItems(WidgetPill& pill, std::vector<WidgetItem> items) {
         pill.width += it.width;
     }
     pill.items = std::move(items);
+}
+
+static void SetWidgetNetClassic(WidgetPill& pill, WidgetItem down, WidgetItem up) {
+    pill.row.Children().Clear();
+    controls::StackPanel col;
+    col.Orientation(controls::Orientation::Vertical);
+    col.VerticalAlignment(xaml::VerticalAlignment::Center);
+    col.Spacing(0.0);
+    col.Children().Append(down.root);
+    col.Children().Append(up.root);
+    pill.row.Children().Append(col);
+    pill.width = kWidgetPad + kWidgetEndPad + (std::max)(down.width, up.width);
+    pill.items = {std::move(down), std::move(up)};
 }
 
 static void SetWidgetGauges(WidgetPill& pill, std::vector<WidgetGauge> gauges) {
@@ -2574,9 +2589,9 @@ static bool EnsureWidgets(int mode) {
             pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
             pill.row.Spacing(showArc ? kGaugeGap : kPlainGaugeGap);
         } else {
-            pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Left);
+            pill.row.HorizontalAlignment(xaml::HorizontalAlignment::Center);
             pill.row.VerticalAlignment(xaml::VerticalAlignment::Center);
-            pill.row.Padding(xaml::Thickness{kWidgetPad, 0.0, 0.0, 0.0});
+            pill.row.Padding(xaml::Thickness{0.0, 0.0, 0.0, 0.0});
             pill.row.Spacing(kWidgetItemGap);
         }
         pill.box.Children().Append(pill.row);
@@ -2596,8 +2611,10 @@ static bool EnsureWidgets(int mode) {
         // 16 is the size of the tray icons. The disk widget is filled by SyncWidgetDrivesClassic.
         SetWidgetItems(pills[0], {MakeWidgetItem(kStatRam, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")});
         SetWidgetItems(pills[1], {MakeWidgetItem(kStatCpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")});
-        SetWidgetItems(pills[2], {MakeWidgetItem(kStatDown, RateText, L"\uE74B", 12.0, L"Download", L"888 MB"),
-                                  MakeWidgetItem(kStatUp, RateText, L"\uE74A", 12.0, L"Upload", L"888 MB")});
+        SetWidgetNetClassic(
+            pills[2],
+            MakeWidgetItem(kStatDown, RateText, L"\uE74B", 10.0, L"Download", L"999 KB", {}, 11.0),
+            MakeWidgetItem(kStatUp, RateText, L"\uE74A", 10.0, L"Upload", L"999 KB", {}, 11.0));
         SetWidgetItems(pills[3], {MakeWidgetItem(kStatGpuDgpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")});
     }
     // Above the glass, which is the first child, and under everything of Windows.
@@ -2773,8 +2790,6 @@ static void SyncWidgetDrivesClassic() {
     std::vector<WidgetItem> items;
     for (auto const& d : drives) {
         auto it = MakeWidgetItem(d.stat, SpaceText, items.empty() ? L"\uEDA2" : nullptr, 16.0, L"Disk", d.free.c_str(), d.letter);
-        it.root.Padding(xaml::Thickness{0.0, 0.0, kWidgetPad - kWidgetEndPad, 0.0});
-        it.width += kWidgetPad - kWidgetEndPad;
         items.push_back(std::move(it));
     }
     SetWidgetItems(g_widgetPills.back(), std::move(items));
