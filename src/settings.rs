@@ -1332,9 +1332,12 @@ unsafe fn page_widgets(p: &mut Pen, widgets: u32) {
     p.hit(style_row, act);
 
     let (cw, ch, gap) = ((CW - 12.0) / 2.0, 80.0, 12.0);
-    for (i, (name, desc)) in p.s.widget_styles.iter().enumerate() {
-        let mode = i as u32;
-        let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+    // Display round styles on the left column and square styles on the right column.
+    const ORDER: [usize; 4] = [0, 1, 3, 2];
+    for (slot, &idx) in ORDER.iter().enumerate() {
+        let (name, desc) = p.s.widget_styles[idx];
+        let mode = idx as u32;
+        let (col, row) = ((slot % 2) as f32, (slot / 2) as f32);
         let r = (CX + col * (cw + gap), 196.0 + row * (ch + gap), cw, ch);
         let sact = Act::WidgetStyle(mode);
         let on = compact_on && (cur_mode == mode);
