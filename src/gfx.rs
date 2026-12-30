@@ -166,6 +166,14 @@ impl Gfx {
         bmp1.cast()
     }
 
+    pub fn animate_open(&self, w: f32, h: f32, offset_y: f32, ms: i64) {
+        self._glass.animate_open(w, h, offset_y, ms);
+    }
+
+    pub fn animate_close(&self, w: f32, h: f32, offset_y: f32, ms: i64) {
+        self._glass.animate_close(w, h, offset_y, ms);
+    }
+
     pub unsafe fn present(&self) -> Result<()> {
         self.swap.Present(0, DXGI_PRESENT(0)).ok()
     }

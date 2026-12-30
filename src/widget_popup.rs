@@ -62,8 +62,11 @@ const POPUP_W: f32 = 320.0;
 const RADIUS: f32 = 16.0;
 const PAD: f32 = 14.0;
 const TIMER_TICK: usize = 1;
+const TIMER_CLOSE: usize = 2;
 const FIRST_TICK_MS: u32 = 250;
 const REFRESH_MS: u32 = 1000;
+const OPEN_ANIM_MS: i64 = 150;
+const CLOSE_ANIM_MS: u32 = 110;
 const MAX_ROWS: usize = 6;
 const NET_ROWS: usize = 4;
 const NET_HIST_LEN: usize = 30;
@@ -392,6 +395,8 @@ struct State {
     kind: u32,
     w: f32,
     h: f32,
+    k: f32,
+    closing: bool,
     pal: Palette,
     strings: &'static Text,
     total_pct: u32,
@@ -1005,14 +1010,20 @@ fn sample_current(st: &mut State) {
     }
 }
 
+fn animations_enabled() -> bool {
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    on != 0
+}
+
 /// Toggles the flyout for `kind` (`0=CPU, 1=RAM, 2=NET, 3=GPU, 4=DISK`) anchored above screen point `(anchor_x, anchor_y)`.
 pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
     if kind > KIND_DISK {
         return;
     }
-    let same = STATE.with(|s| s.borrow().as_ref().map(|st| st.kind == kind).unwrap_or(false));
+    let same = STATE.with(|s| s.borrow().as_ref().map(|st| !st.closing && st.kind == kind).unwrap_or(false));
     if same {
-        close();
+        close_animated();
         return;
     }
     close();
@@ -1119,6 +1130,8 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
             kind,
             w: POPUP_W,
             h: h_dip,
+            k,
+            closing: false,
             pal,
             strings,
             total_pct: 0,
@@ -1141,11 +1154,50 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         GFX.with(|g| *g.borrow_mut() = Some(gfx));
         GLASS_BMP.with(|b| *b.borrow_mut() = glass_bmp);
         STATE.with(|s| *s.borrow_mut() = Some(st));
+        paint(hwnd);
+        if animations_enabled() {
+            GFX.with(|g| {
+                if let Some(gfx) = g.borrow().as_ref() {
+                    gfx.animate_open(w_px as f32, h_px as f32, 6.0 * k, OPEN_ANIM_MS);
+                }
+            });
+        }
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetTimer(hwnd, TIMER_TICK, FIRST_TICK_MS, None);
-        paint(hwnd);
         SetThreadDpiAwarenessContext(old_dpi);
+    }
+}
+
+/// Plays a short close animation and then calls `close()` to free buffers and trim PuwBar's own working set.
+pub fn close_animated() {
+    for slot in &POPUP_RECT {
+        slot.store(0, Ordering::Relaxed);
+    }
+    if !animations_enabled() {
+        close();
+        return;
+    }
+    let target = STATE.with(|s| {
+        let mut br = s.borrow_mut();
+        let st = br.as_mut()?;
+        if st.closing {
+            return None;
+        }
+        st.closing = true;
+        Some((st.hwnd, st.w * st.k, st.h * st.k, st.k))
+    });
+    let Some((hwnd, w_px, h_px, k)) = target else {
+        return;
+    };
+    unsafe {
+        KillTimer(hwnd, TIMER_TICK);
+        GFX.with(|g| {
+            if let Some(gfx) = g.borrow().as_ref() {
+                gfx.animate_close(w_px, h_px, 4.0 * k, i64::from(CLOSE_ANIM_MS));
+            }
+        });
+        SetTimer(hwnd, TIMER_CLOSE, CLOSE_ANIM_MS + 10, None);
     }
 }
 
@@ -1160,6 +1212,7 @@ pub fn close() {
     };
     unsafe {
         KillTimer(hwnd, TIMER_TICK);
+        KillTimer(hwnd, TIMER_CLOSE);
         GLASS_BMP.with(|b| *b.borrow_mut() = None);
         GFX.with(|g| *g.borrow_mut() = None);
         STATE.with(|s| *s.borrow_mut() = None);
@@ -1171,6 +1224,10 @@ pub fn close() {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if w == TIMER_CLOSE => {
+            close();
+            0
+        }
         WM_TIMER if w == TIMER_TICK => {
             let need_switch = STATE.with(|s| {
                 let mut br = s.borrow_mut();
@@ -1220,15 +1277,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             0
         }
         WM_KEYDOWN if w == VK_ESCAPE as usize => {
-            close();
+            close_animated();
             0
         }
         WM_ACTIVATE if (w & 0xffff) == WA_INACTIVE as usize => {
-            close();
+            close_animated();
             0
         }
         WM_CLOSE => {
-            close();
+            close_animated();
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),

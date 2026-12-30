@@ -3,8 +3,8 @@
 
 use std::cell::RefCell;
 
-use windows::core::{implement, Interface, Result, HSTRING, PCWSTR};
-use windows::Foundation::{IPropertyValue, PropertyValue};
+use windows::core::{h, implement, Interface, Result, HSTRING, PCWSTR};
+use windows::Foundation::{IPropertyValue, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl};
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -25,7 +25,7 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
     IGraphicsEffectD2D1Interop_Impl,
 };
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
 thread_local! {
     static DISPATCHER: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
@@ -164,6 +164,66 @@ impl Glass {
         target.SetRoot(&root)?;
 
         Ok(Glass { _compositor: compositor, _target: target, _root: root, _backdrop: backdrop, _content: content })
+    }
+
+    /// Plays a quick ease-out open animation (fade + slight rise + subtle scale from bottom-center).
+    pub fn animate_open(&self, w: f32, h: f32, offset_y: f32, ms: i64) {
+        let _ = self._root.SetCenterPoint(Vector3 { X: w * 0.5, Y: h, Z: 0.0 });
+        let dur = TimeSpan { Duration: ms * 10_000 };
+        let Ok(ease) = self._compositor.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.16, Y: 1.0 },
+            Vector2 { X: 0.3, Y: 1.0 },
+        ) else {
+            return;
+        };
+        if let Ok(a) = self._compositor.CreateScalarKeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, 0.0, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+            let _ = self._root.StartAnimation(h!("Opacity"), &a);
+        }
+        if let Ok(a) = self._compositor.CreateVector3KeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, Vector3 { X: 0.0, Y: offset_y, Z: 0.0 }, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 0.0, Y: 0.0, Z: 0.0 }, &ease);
+            let _ = self._root.StartAnimation(h!("Offset"), &a);
+        }
+        if let Ok(a) = self._compositor.CreateVector3KeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, Vector3 { X: 0.96, Y: 0.96, Z: 1.0 }, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &ease);
+            let _ = self._root.StartAnimation(h!("Scale"), &a);
+        }
+    }
+
+    /// Plays a quick ease-in close animation (fade + slight drop + subtle shrink toward bottom-center).
+    pub fn animate_close(&self, w: f32, h: f32, offset_y: f32, ms: i64) {
+        let _ = self._root.SetCenterPoint(Vector3 { X: w * 0.5, Y: h, Z: 0.0 });
+        let dur = TimeSpan { Duration: ms * 10_000 };
+        let Ok(ease) = self._compositor.CreateCubicBezierEasingFunction(
+            Vector2 { X: 0.4, Y: 0.0 },
+            Vector2 { X: 1.0, Y: 1.0 },
+        ) else {
+            return;
+        };
+        if let Ok(a) = self._compositor.CreateScalarKeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, 1.0, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
+            let _ = self._root.StartAnimation(h!("Opacity"), &a);
+        }
+        if let Ok(a) = self._compositor.CreateVector3KeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, Vector3 { X: 0.0, Y: 0.0, Z: 0.0 }, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 0.0, Y: offset_y, Z: 0.0 }, &ease);
+            let _ = self._root.StartAnimation(h!("Offset"), &a);
+        }
+        if let Ok(a) = self._compositor.CreateVector3KeyFrameAnimation() {
+            let _ = a.SetDuration(dur);
+            let _ = a.InsertKeyFrameWithEasingFunction(0.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &ease);
+            let _ = a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 0.97, Y: 0.97, Z: 1.0 }, &ease);
+            let _ = self._root.StartAnimation(h!("Scale"), &a);
+        }
     }
 }
 

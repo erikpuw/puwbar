@@ -1307,7 +1307,7 @@ unsafe extern "system" fn host_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             return 0;
         }
         WIDGET_CLOSE => {
-            crate::widget_popup::close();
+            crate::widget_popup::close_animated();
             return 0;
         }
         WM_HOTKEY if w == EXIT_HOTKEY as usize => {
