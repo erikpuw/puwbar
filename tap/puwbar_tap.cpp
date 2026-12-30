@@ -2101,10 +2101,9 @@ enum WidgetStat : size_t { // the numbers puwbar.exe writes (src/widget.rs), a L
     kStatGpuDgpu,
     kStatDown, // bytes per second
     kStatUp,
-    kStatDiskFree, // free megabytes of each drive, A: to Z:
-    kStatDiskPct = kStatDiskFree + 26, // used percent of each drive, A: to Z:
-    kStatRects = kStatDiskPct + 26, // screen rects [l, t, r, b] for clickable pills: 0=CPU, 1=RAM, 2=NET, 3=GPU
-    kStatCount = kStatRects + 16,
+    kStatDiskPct, // total used percent across all fixed drives
+    kStatRects = kStatDiskPct + 1, // screen rects [l, t, r, b] for clickable pills: 0=CPU, 1=RAM, 2=NET, 3=GPU, 4=DISK
+    kStatCount = kStatRects + 20,
 };
 static HANDLE g_widgetMap = nullptr;
 static volatile LONG* g_widgetStats = nullptr;
@@ -2155,7 +2154,6 @@ static winrt::weak_ref<controls::Panel> g_widgetHost;
 static winrt::weak_ref<xaml::UIElement> g_widgetStart; // the anchor of centred apps
 static winrt::Windows::UI::Composition::CompositionPropertySet g_widgetBase{nullptr};
 static std::vector<WidgetPill> g_widgetPills; // from the taskbar outwards; the outermost gives way first
-static std::wstring g_widgetDrives; // drive letters (ring) or full text (classic) the disk widget was built for
 static int g_widgetGpuMode = -1; // 1=iGPU, 2=dGPU, 3=both
 static int g_widgetCompactStyle = -1; // 0=classic v1.0.35, 1=ring (circle/square), 2=plain no ring
 static int g_widgetSide = -1;
@@ -2264,22 +2262,6 @@ static NetPairText FormatNetPair(LONG downBytes, LONG upBytes) {
     return {FormatCompactOneDecimal(d / 1024.0), FormatCompactOneDecimal(u / 1024.0), L"GB/s"};
 }
 
-static std::pair<winrt::hstring, winrt::hstring> FormatDiskValue(LONG megabytes) {
-    if (megabytes < 0) return {L"\u2013", L""};
-    static constexpr wchar_t const* units[] = {L"MB", L"GB", L"TB"};
-    double v = static_cast<double>(megabytes);
-    size_t unit = 0;
-    while (v >= 999.5 && unit + 1 < ARRAYSIZE(units)) {
-        v /= 1024.0;
-        ++unit;
-    }
-    if (unit >= 1 && v < 9.95) {
-        long tenths = std::lround(v * 10.0);
-        return {winrt::hstring(std::to_wstring(tenths / 10) + L"." + std::to_wstring(tenths % 10)), units[unit]};
-    }
-    return {winrt::hstring(std::to_wstring(std::lround(v))), units[unit]};
-}
-
 static void ClearWidgets() {
     try {
         if (auto host = g_widgetHost.get(); host && g_widgetCanvas) {
@@ -2295,13 +2277,12 @@ static void ClearWidgets() {
     g_widgetStart = {};
     g_widgetBase = nullptr;
     g_widgetPills.clear();
-    g_widgetDrives.clear();
     g_widgetGpuMode = -1;
     g_widgetCompactStyle = -1;
     g_widgetSide = -1;
     g_widgetHideUntil = 0;
     if (g_widgetStats) {
-        for (size_t i = 0; i < 16; ++i) g_widgetStats[kStatRects + i] = 0;
+        for (size_t i = 0; i < 20; ++i) g_widgetStats[kStatRects + i] = 0;
         UnmapViewOfFile(const_cast<LONG*>(g_widgetStats));
     }
     if (g_widgetMap) CloseHandle(g_widgetMap);
@@ -2489,7 +2470,6 @@ static winrt::hstring SizeText(double v, size_t unit) {
 }
 
 static winrt::hstring RateText(LONG bytes) { return SizeText(bytes / 1024.0, 0); }
-static winrt::hstring SpaceText(LONG megabytes) { return SizeText(megabytes, 1); }
 
 static WidgetItem MakeWidgetItem(size_t stat, winrt::hstring (*format)(LONG), wchar_t const* icon, double iconSize,
                                  wchar_t const* name, wchar_t const* longest, std::wstring const& label = {},
@@ -2598,17 +2578,19 @@ static bool EnsureWidgets(int mode) {
         canvas.Children().Append(pill.box);
     }
     if (compactStyle) {
-        std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges;
+        std::vector<WidgetGauge> ramGauges, cpuGauges, netGauges, gpuGauges, diskGauges;
         ramGauges.push_back(MakeSingleGauge(kStatRam, kStatRam, false, L"RAM", false, L"RAM", showArc));
         cpuGauges.push_back(MakeSingleGauge(kStatCpu, kStatCpu, false, L"CPU", false, L"CPU", showArc));
         netGauges.push_back(MakeDualNetGauge(showArc));
         gpuGauges.push_back(MakeSingleGauge(kStatGpuDgpu, kStatGpuDgpu, false, L"\uF211", true, L"GPU", showArc));
+        diskGauges.push_back(MakeSingleGauge(kStatDiskPct, kStatDiskPct, true, L"DISK", false, L"DISK", showArc));
         SetWidgetGauges(pills[0], std::move(ramGauges));
         SetWidgetGauges(pills[1], std::move(cpuGauges));
         SetWidgetGauges(pills[2], std::move(netGauges));
         SetWidgetGauges(pills[3], std::move(gpuGauges));
+        SetWidgetGauges(pills[4], std::move(diskGauges));
     } else {
-        // 16 is the size of the tray icons. The disk widget is filled by SyncWidgetDrivesClassic.
+        // 16 is the size of the tray icons.
         SetWidgetItems(pills[0], {MakeWidgetItem(kStatRam, PercentText, L"\uEEA0", 16.0, L"RAM", L"100%")});
         SetWidgetItems(pills[1], {MakeWidgetItem(kStatCpu, PercentText, L"\uEEA1", 16.0, L"CPU", L"100%")});
         SetWidgetNetClassic(
@@ -2616,6 +2598,7 @@ static bool EnsureWidgets(int mode) {
             MakeWidgetItem(kStatDown, RateText, L"\uE74B", 10.0, L"Download", L"999 KB", {}, 11.0),
             MakeWidgetItem(kStatUp, RateText, L"\uE74A", 10.0, L"Upload", L"999 KB", {}, 11.0));
         SetWidgetItems(pills[3], {MakeWidgetItem(kStatGpuDgpu, PercentText, L"\uF211", 16.0, L"GPU", L"100%")});
+        SetWidgetItems(pills[4], {MakeWidgetItem(kStatDiskPct, PercentText, L"\uEDA2", 16.0, L"Disk", L"100%")});
     }
     // Above the glass, which is the first child, and under everything of Windows.
     uint32_t at = 0;
@@ -2750,51 +2733,6 @@ static void SyncWidgetGpus() {
     SetWidgetGauges(g_widgetPills[3], std::move(gauges));
 }
 
-// Gives the disk widget, the last pill, one circular gauge per fixed drive. Only rebuilt when the drive list changes.
-static void SyncWidgetDrives() {
-    if (g_widgetPills.empty()) return;
-    std::wstring letters;
-    for (size_t i = 0; i < 26; ++i) {
-        if (WidgetValue(kStatDiskFree + i) >= 0) letters.push_back(static_cast<wchar_t>(L'A' + i));
-    }
-    if (letters.empty() || letters == g_widgetDrives) return; // none at all: not measured yet
-    g_widgetDrives = letters;
-    bool showArc = g_widgetCompactStyle == 1;
-    std::vector<WidgetGauge> gauges;
-    for (wchar_t c : letters) {
-        size_t i = static_cast<size_t>(c - L'A');
-        wchar_t lbl[3] = {c, L':', 0};
-        gauges.push_back(MakeSingleGauge(kStatDiskFree + i, kStatDiskPct + i, true, lbl, false, lbl, showArc));
-    }
-    SetWidgetGauges(g_widgetPills.back(), std::move(gauges));
-}
-
-// Classic v1.0.35 disk pill: horizontal drive list ("C: 39 GB  D: 135 GB").
-static void SyncWidgetDrivesClassic() {
-    if (g_widgetPills.empty()) return;
-    struct Drive {
-        size_t stat;
-        std::wstring letter;
-        winrt::hstring free;
-    };
-    std::vector<Drive> drives;
-    std::wstring all;
-    for (size_t i = 0; i < 26; ++i) {
-        LONG free = WidgetValue(kStatDiskFree + i);
-        if (free < 0) continue;
-        drives.push_back({kStatDiskFree + i, {static_cast<wchar_t>(L'A' + i), L':', L' '}, SpaceText(free)});
-        all += drives.back().letter + drives.back().free;
-    }
-    if (drives.empty() || all == g_widgetDrives) return; // none at all: not measured yet
-    g_widgetDrives = all;
-    std::vector<WidgetItem> items;
-    for (auto const& d : drives) {
-        auto it = MakeWidgetItem(d.stat, SpaceText, items.empty() ? L"\uEDA2" : nullptr, 16.0, L"Disk", d.free.c_str(), d.letter);
-        items.push_back(std::move(it));
-    }
-    SetWidgetItems(g_widgetPills.back(), std::move(items));
-}
-
 static bool NeedsDouble(double cur, double want) {
     return std::isnan(cur) || std::abs(cur - want) > 0.01;
 }
@@ -2848,10 +2786,7 @@ static void SyncWidgetPill(WidgetPill& pill, xaml::ElementTheme theme, double to
             LONG pctRaw = WidgetValue(g.statPct);
             int pct = pctRaw < 0 ? 0 : static_cast<int>(std::clamp(pctRaw, 0L, 100L));
             winrt::hstring numStr;
-            if (g.isDisk) {
-                auto p = FormatDiskValue(val);
-                numStr = g.showArc ? p.first : winrt::hstring(std::wstring(p.first.c_str()) + std::wstring(p.second.c_str()));
-            } else if (val < 0) {
+            if (val < 0) {
                 numStr = L"\u2013";
             } else {
                 auto n = std::to_wstring((std::min)(val, 100L));
@@ -3290,9 +3225,6 @@ static void PublishLiquidPills() {
                 OpenWidgetStats();
                 if (compactStyle) {
                     SyncWidgetGpus();
-                    SyncWidgetDrives();
-                } else {
-                    SyncWidgetDrivesClassic();
                 }
                 // The colour of the taskbar clock, but the Windows 11 style is a solid surface in PuwBar's own tone.
                 bool dark = cfg.style == STYLE_WIN11 ? IsEffectiveDark(cfg, true) : IsWindowsDarkTheme();
@@ -3322,7 +3254,7 @@ static void PublishLiquidPills() {
                         pill.left = std::round((at[i] - base.X - (g_widgetOnTray ? trayShift : 0.0)) * scale) / scale;
                         widgetLefts.push_back(pill.left);
                         if (g_widgetStats) {
-                            int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : -1)));
+                            int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : (pill.bit == WIDGET_DISK ? 4 : -1))));
                             if (kind >= 0) {
                                 size_t off = kStatRects + static_cast<size_t>(kind) * 4;
                                 g_widgetStats[off + 0] = rc.left + static_cast<LONG>(std::lround(wr.x));
@@ -3332,7 +3264,7 @@ static void PublishLiquidPills() {
                             }
                         }
                     } else if (g_widgetStats) {
-                        int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : -1)));
+                        int kind = pill.bit == WIDGET_CPU ? 0 : (pill.bit == WIDGET_RAM ? 1 : (pill.bit == WIDGET_NET ? 2 : (pill.bit == WIDGET_GPU ? 3 : (pill.bit == WIDGET_DISK ? 4 : -1))));
                         if (kind >= 0) {
                             size_t off = kStatRects + static_cast<size_t>(kind) * 4;
                             g_widgetStats[off + 0] = 0;

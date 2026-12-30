@@ -42,11 +42,10 @@ struct Stats {
     /// Bytes per second.
     down: AtomicI32,
     up: AtomicI32,
-    /// Free megabytes and used percent of each drive, A: to Z:.
-    disks_free: [AtomicI32; 26],
-    disks_used_pct: [AtomicI32; 26],
-    /// Screen rects `[left, top, right, bottom]` written by the tap for clickable pills (0=CPU, 1=RAM, 2=NET, 3=GPU).
-    rects: [[AtomicI32; 4]; 4],
+    /// Free megabytes/used percent collapsed to a single total used percent across all fixed drives.
+    disk_total_pct: AtomicI32,
+    /// Screen rects `[left, top, right, bottom]` written by the tap for clickable pills (0=CPU, 1=RAM, 2=NET, 3=GPU, 4=DISK).
+    rects: [[AtomicI32; 4]; 5],
 }
 
 static WIDGETS: AtomicU32 = AtomicU32::new(0);
@@ -54,7 +53,7 @@ static STATS_PTR: OnceLock<&'static Stats> = OnceLock::new();
 static SAMPLER: OnceLock<Option<Thread>> = OnceLock::new();
 
 pub(crate) fn has_clickable() -> bool {
-    WIDGETS.load(Ordering::Relaxed) & (CPU | RAM | NETWORK | GPU) != 0
+    WIDGETS.load(Ordering::Relaxed) & ITEMS != 0
 }
 
 pub(crate) fn hit_test(x: i32, y: i32) -> Option<(u32, i32, i32)> {
@@ -110,13 +109,7 @@ fn sample(stats: &Stats) {
         processor = now;
 
         stats.ram.store(if on & RAM != 0 { memory_load() } else { UNKNOWN }, Ordering::Relaxed);
-        let (free, used_pct) = if on & DISK != 0 { disks_info() } else { ([UNKNOWN; 26], [UNKNOWN; 26]) };
-        for (slot, val) in stats.disks_free.iter().zip(free) {
-            slot.store(val, Ordering::Relaxed);
-        }
-        for (slot, val) in stats.disks_used_pct.iter().zip(used_pct) {
-            slot.store(val, Ordering::Relaxed);
-        }
+        stats.disk_total_pct.store(if on & DISK != 0 { disk_total_used_pct() } else { UNKNOWN }, Ordering::Relaxed);
 
         let now = if on & NETWORK != 0 { network_bytes() } else { None };
         let (down, up) = match (&network, &now) {
@@ -288,12 +281,11 @@ fn memory_load() -> i32 {
     status.dwMemoryLoad as i32
 }
 
-/// Free megabytes and used percent on each drive, A: to Z:. Only hard disks and SSDs count: no USB sticks, discs or network drives.
-fn disks_info() -> ([i32; 26], [i32; 26]) {
+/// Total used percent summed across all fixed drives (A: to Z:). Only hard disks and SSDs count.
+fn disk_total_used_pct() -> i32 {
     const DRIVE_FIXED: u32 = 3;
     let drives = unsafe { GetLogicalDrives() };
-    let mut free_out = [UNKNOWN; 26];
-    let mut used_out = [UNKNOWN; 26];
+    let (mut sum_free, mut sum_total) = (0u64, 0u64);
     for i in 0..26 {
         let root = [u16::from(b'A') + i as u16, u16::from(b':'), u16::from(b'\\'), 0];
         let mut free = 0u64;
@@ -304,15 +296,14 @@ fn disks_info() -> ([i32; 26], [i32; 26]) {
                     && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) != 0
             };
         if ok {
-            free_out[i] = i32::try_from(free >> 20).unwrap_or(i32::MAX);
-            used_out[i] = if total > 0 {
-                ((total.saturating_sub(free) as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as i32
-            } else {
-                0
-            };
+            sum_free = sum_free.saturating_add(free);
+            sum_total = sum_total.saturating_add(total);
         }
     }
-    (free_out, used_out)
+    if sum_total == 0 {
+        return UNKNOWN;
+    }
+    ((sum_total.saturating_sub(sum_free) as f64 / sum_total as f64) * 100.0).round().clamp(0.0, 100.0) as i32
 }
 
 #[cfg(test)]
@@ -338,8 +329,7 @@ mod tests {
     #[test]
     fn windows_reports_plausible_numbers() {
         assert!((1..=100).contains(&memory_load()));
-        let (free, used_pct) = disks_info();
-        assert!(free.iter().zip(used_pct).any(|(f, p)| *f > 0 && (0..=100).contains(&p)));
+        assert!((0..=100).contains(&disk_total_used_pct()));
         let (idle, total) = processor_times();
         assert!(total > 0 && idle <= total);
         assert!(network_bytes().is_some());

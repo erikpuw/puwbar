@@ -36,6 +36,7 @@ use windows_sys::Win32::{
         IpHelper::{FreeMibTable, GetExtendedTcpTable, GetIfTable2, MIB_IF_TABLE2, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL},
         Ndis::IfOperStatusUp,
     },
+    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
     System::{
         Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
         LibraryLoader::GetModuleHandleW,
@@ -55,6 +56,7 @@ pub const KIND_CPU: u32 = 0;
 pub const KIND_RAM: u32 = 1;
 pub const KIND_NET: u32 = 2;
 pub const KIND_GPU: u32 = 3;
+pub const KIND_DISK: u32 = 4;
 
 const POPUP_W: f32 = 320.0;
 const RADIUS: f32 = 16.0;
@@ -68,6 +70,7 @@ const NET_HIST_LEN: usize = 30;
 const AF_INET_VAL: u32 = 2;
 
 const ACCENT: u32 = 0xFF33D649;
+const DISK_BLUE: u32 = 0xFF4CC2FF;
 const AMBER: u32 = 0xFFFFB020;
 const RED: u32 = 0xFFFF4D6D;
 const DOWN_COL: u32 = 0xFF38BDF8;
@@ -248,11 +251,22 @@ fn windows_prefers_dark() -> bool {
     }
 }
 
-fn popup_height(kind: u32, gpu_count: usize) -> f32 {
+fn disk_bar_color(pct: u32) -> u32 {
+    if pct >= 90 {
+        RED
+    } else if pct >= 75 {
+        AMBER
+    } else {
+        DISK_BLUE
+    }
+}
+
+fn popup_height(kind: u32, gpu_count: usize, disk_count: usize) -> f32 {
     match kind {
         KIND_CPU | KIND_RAM => 320.0,
         KIND_NET => 376.0,
         KIND_GPU if gpu_count >= 2 => 346.0,
+        KIND_DISK => 96.0 + (disk_count.clamp(1, 6) as f32) * 58.0 + 10.0,
         _ => 320.0,
     }
 }
@@ -364,6 +378,15 @@ struct CpuState {
     cpus: u32,
 }
 
+#[derive(Clone)]
+struct DiskRow {
+    letter: String,
+    label: String,
+    free_bytes: u64,
+    total_bytes: u64,
+    used_pct: u32,
+}
+
 struct State {
     hwnd: HWND,
     kind: u32,
@@ -374,6 +397,7 @@ struct State {
     total_pct: u32,
     subtitle: String,
     rows: Vec<RowItem>,
+    disks: Vec<DiskRow>,
     max_row_val: f64,
     cpu: Option<CpuState>,
     net: Option<NetState>,
@@ -903,19 +927,87 @@ fn sample_gpu(st: &mut State) {
     st.max_row_val = st.rows.first().map(|r| r.value.max(10.0)).unwrap_or(10.0);
 }
 
+fn enum_fixed_disks() -> Vec<DiskRow> {
+    const DRIVE_FIXED: u32 = 3;
+    let drives = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26 {
+        if drives & (1 << i) == 0 {
+            continue;
+        }
+        let ch = (b'A' + i as u8) as char;
+        let root = [u16::from(b'A') + i as u16, u16::from(b':'), u16::from(b'\\'), 0];
+        let mut free = 0u64;
+        let mut total = 0u64;
+        let ok = unsafe {
+            GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED
+                && GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, null_mut()) != 0
+        };
+        if !ok || total == 0 {
+            continue;
+        }
+        let mut vol = [0u16; 64];
+        let has_name = unsafe {
+            GetVolumeInformationW(
+                root.as_ptr(),
+                vol.as_mut_ptr(),
+                vol.len() as u32,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                0,
+            ) != 0
+        };
+        let label = if has_name {
+            let len = vol.iter().position(|&c| c == 0).unwrap_or(vol.len());
+            let s = String::from_utf16_lossy(&vol[..len]).trim().to_owned();
+            if s.is_empty() { format!("{ch}:") } else { s }
+        } else {
+            format!("{ch}:")
+        };
+        let used_pct = ((total.saturating_sub(free) as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u32;
+        out.push(DiskRow {
+            letter: format!("{ch}:"),
+            label,
+            free_bytes: free,
+            total_bytes: total,
+            used_pct,
+        });
+    }
+    out
+}
+
+fn sample_disk(st: &mut State) {
+    let disks = enum_fixed_disks();
+    let (mut sum_free, mut sum_total) = (0u64, 0u64);
+    for d in &disks {
+        sum_free = sum_free.saturating_add(d.free_bytes);
+        sum_total = sum_total.saturating_add(d.total_bytes);
+    }
+    st.total_pct = if sum_total > 0 {
+        ((sum_total.saturating_sub(sum_free) as f64 / sum_total as f64) * 100.0).round().clamp(0.0, 100.0) as u32
+    } else {
+        0
+    };
+    st.subtitle = format!("{} {} / {}", format_bytes(sum_free), st.strings.popup_disk_free, format_bytes(sum_total));
+    st.disks = disks;
+}
+
 fn sample_current(st: &mut State) {
     match st.kind {
         KIND_CPU => sample_cpu(st),
         KIND_RAM => sample_ram(st),
         KIND_NET => sample_net(st),
         KIND_GPU => sample_gpu(st),
+        KIND_DISK => sample_disk(st),
         _ => {}
     }
 }
 
-/// Toggles the flyout for `kind` (`0=CPU, 1=RAM, 2=NET, 3=GPU`) anchored above screen point `(anchor_x, anchor_y)`.
+/// Toggles the flyout for `kind` (`0=CPU, 1=RAM, 2=NET, 3=GPU, 4=DISK`) anchored above screen point `(anchor_x, anchor_y)`.
 pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
-    if kind > KIND_GPU {
+    if kind > KIND_DISK {
         return;
     }
     let same = STATE.with(|s| s.borrow().as_ref().map(|st| st.kind == kind).unwrap_or(false));
@@ -954,7 +1046,8 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
         let strings = prefs.lang.text();
 
         let gpu_count = if kind == KIND_GPU { enum_gpu_adapters().len() } else { 0 };
-        let h_dip = popup_height(kind, gpu_count);
+        let disk_count = if kind == KIND_DISK { enum_fixed_disks().len() } else { 0 };
+        let h_dip = popup_height(kind, gpu_count, disk_count);
         let (w_px, h_px) = ((POPUP_W * k).round() as i32, (h_dip * k).round() as i32);
         let (x, y) = clamp_popup_pos(
             anchor_x,
@@ -1031,6 +1124,7 @@ pub fn toggle(owner: HWND, kind: u32, anchor_x: i32, anchor_y: i32) {
             total_pct: 0,
             subtitle: String::new(),
             rows: Vec::new(),
+            disks: Vec::new(),
             max_row_val: 10.0,
             cpu: None,
             net: None,
@@ -1272,6 +1366,7 @@ unsafe fn paint(hwnd: HWND) {
                 KIND_CPU => "CPU",
                 KIND_RAM => "RAM",
                 KIND_NET => "Mạng",
+                KIND_DISK => st.strings.popup_disk_title,
                 _ => "GPU",
             };
             let title_str = if st.kind == KIND_NET && st.strings.popup_net_down == "Download" {
@@ -1295,6 +1390,46 @@ unsafe fn paint(hwnd: HWND) {
                     }
                     p.text((PAD, 74.0, cw, 16.0), st.strings.popup_top_apps, 10.5, true, p.pal.muted, 0);
                     p.draw_rows(93.0, cw, &st.rows, st.max_row_val, None, st.strings.popup_no_activity);
+                }
+                KIND_DISK => {
+                    let frac = (st.total_pct as f32 / 100.0).clamp(0.0, 1.0);
+                    p.fill((PAD, 63.0, cw, 6.0), 3.0, p.pal.track);
+                    if frac > 0.0 {
+                        p.fill((PAD, 63.0, (cw * frac).max(6.0), 6.0), 3.0, disk_bar_color(st.total_pct));
+                    }
+                    p.text((PAD, 74.0, cw, 16.0), st.strings.popup_disk_list, 10.5, true, p.pal.muted, 0);
+                    for (i, d) in st.disks.iter().take(MAX_ROWS).enumerate() {
+                        let ry = 95.0 + i as f32 * 58.0;
+                        let rh = 52.0;
+                        let col = disk_bar_color(d.used_pct);
+                        p.fill((PAD, ry, cw, rh), 10.0, p.pal.card);
+                        p.fill((PAD + 8.0, ry + 12.0, 28.0, 28.0), 7.0, col);
+                        p.text((PAD + 8.0, ry + 12.0, 28.0, 28.0), &d.letter, 11.5, true, 0xFFFFFFFF, 1);
+
+                        let tx = PAD + 44.0;
+                        let tw = cw - 54.0;
+                        p.text((tx, ry + 5.0, tw * 0.56, 16.0), &d.label, 12.0, true, p.pal.text, 0);
+                        p.text(
+                            (tx + tw * 0.56, ry + 5.0, tw * 0.44, 16.0),
+                            &format!("{} {}", format_bytes(d.free_bytes), st.strings.popup_disk_free),
+                            11.5,
+                            true,
+                            p.pal.text,
+                            2,
+                        );
+                        let frac = (d.used_pct as f32 / 100.0).clamp(0.02, 1.0);
+                        p.fill((tx, ry + 26.0, tw, 4.0), 2.0, p.pal.track);
+                        p.fill((tx, ry + 26.0, tw * frac, 4.0), 2.0, col);
+                        let used = d.total_bytes.saturating_sub(d.free_bytes);
+                        p.text(
+                            (tx, ry + 33.0, tw, 14.0),
+                            &format!("{} / {} · {}%", format_bytes(used), format_bytes(d.total_bytes), d.used_pct),
+                            10.0,
+                            false,
+                            p.pal.muted,
+                            0,
+                        );
+                    }
                 }
                 KIND_GPU => {
                     let mut y = 62.0;
@@ -1451,6 +1586,14 @@ mod tests {
         assert_eq!(b6, 6.0);
         assert_eq!(shader_params_for_style(2, false, 50, 6), (3, 0.72, 10.0));
         assert_eq!(shader_params_for_style(1, false, 50, 6).2, 0.0, "Crystal Clear must keep sharp backdrop");
+    }
+
+    #[test]
+    fn disk_popup_height_and_color_thresholds() {
+        assert_eq!(popup_height(KIND_DISK, 0, 3), 280.0);
+        assert_eq!(disk_bar_color(50), DISK_BLUE);
+        assert_eq!(disk_bar_color(80), AMBER);
+        assert_eq!(disk_bar_color(95), RED);
     }
 
     #[test]
