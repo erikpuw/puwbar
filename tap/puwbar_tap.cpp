@@ -3483,11 +3483,17 @@ static bool IsAuxiliaryHostProcess() {
 
 // ---------- The taskbars on the other monitors ----------
 //
-// Every monitor with its own taskbar gets the same glass pills, drawn in that taskbar's own tree. The main taskbar
-// keeps the things that only make sense on it: the merged dock and the split tray (SyncMergedDockShift), the
-// widgets, and Liquid Glass, whose shader puwbar.exe draws under the main monitor alone. The other taskbars get
-// the pills and lose their native background, as the main one does; their tray stays one pill, in Windows' own
-// place. Everything here runs on the taskbar's own thread, as PublishLiquidPills does for the main one.
+// Every monitor with its own taskbar gets glass pills, drawn in that taskbar's own tree. The main taskbar keeps
+// the things that only make sense on it: the merged dock and the split tray (SyncMergedDockShift), the widgets,
+// and Liquid Glass, whose shader puwbar.exe draws under the main monitor alone — on the other monitors that
+// style draws a frosted pill instead, so no taskbar is ever left bare. Their trays stay one pill, in Windows'
+// own place. Everything here runs on the taskbar's own thread, as PublishLiquidPills does for the main one.
+
+// The styles that draw glass on the other monitors' taskbars: the native pill styles, and Liquid Glass, whose
+// shader covers the main monitor alone (there those draw a frosted pill instead).
+static bool StylesOtherTaskbars(int style) {
+    return UsesNativeGlassPills(style) || style == STYLE_LIQUID_GLASS;
+}
 
 struct OtherTaskbarPills {
     // Identity of the taskbar's XamlRoot, so its RootGrid and SystemTrayFrameGrid land in one entry whatever
@@ -3509,7 +3515,7 @@ static std::vector<OtherTaskbarPills> g_otherTaskbars;
 // its pills on the next publish. Called from ApplyStyleIfMatch, on the element's own thread.
 static void RegisterOtherTaskbarGrid(xaml::FrameworkElement const& grid, bool tray) {
     if (IsAuxiliaryHostProcess()) return;
-    if (!UsesNativeGlassPills(ReadGlassConfig().style)) return;
+    if (!StylesOtherTaskbars(ReadGlassConfig().style)) return;
     try {
         auto root = grid.XamlRoot();
         if (!root) return;
@@ -3634,7 +3640,10 @@ static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
         bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
         double topIn = (edge == TaskbarEdge::Top ? 4.0 : 3.0);
         double botIn = (edge == TaskbarEdge::Top ? 2.0 : 4.0);
-        float radiusPx = static_cast<float>(PillRadius(cfg.style) * scale);
+        // Liquid Glass leaves the main taskbar's pills clear for its shader; on the other monitors there is no
+        // shader, so their pills take the frosted look instead.
+        int pillStyle = (cfg.style == STYLE_LIQUID_GLASS) ? STYLE_FROSTED_GLASS : cfg.style;
+        float radiusPx = static_cast<float>(PillRadius(pillStyle) * scale);
         double sideIn = vertical ? 0.0 : 2.0;
         auto makeRawDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
             return LiquidPillRect{
@@ -3703,13 +3712,13 @@ static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
             }
         }
         bool dark = IsEffectiveDark(cfg, true);
-        bool restyle = (o.pillStyle != cfg.style || o.pillDark != dark);
+        bool restyle = (o.pillStyle != pillStyle || o.pillDark != dark);
         if (!restyle && rects == o.lastRects && o.pillCanvas) return true;
         EnsureOtherPillHost(o, winW, winH, rootGrid ? rootGrid : trayGrid);
         // Without a canvas there is nothing to draw on: keep the old rects so the next publish tries again.
         if (!o.pillCanvas) return true;
         o.lastRects = rects;
-        o.pillStyle = cfg.style;
+        o.pillStyle = pillStyle;
         o.pillDark = dark;
         o.pillCanvas.Width(winW);
         o.pillCanvas.Height(winH);
@@ -3728,14 +3737,14 @@ static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
             // The shadow comes after the glass: the blur reads what is drawn before it and would smear the shadow inside.
             pill.root.Children().Append(pill.glass);
             pill.root.Children().Append(pill.shadow);
-            StyleNativePillBorder(pill.glass, cfg.style, dark);
+            StyleNativePillBorder(pill.glass, pillStyle, dark);
             o.pillCanvas.Children().Append(pill.root);
             pill.layer = o.pillCanvas;
             o.pills.push_back(pill);
         }
         if (restyle) {
             for (auto const& pill : o.pills) {
-                StyleNativePillBorder(pill.glass, cfg.style, dark);
+                StyleNativePillBorder(pill.glass, pillStyle, dark);
             }
         }
         for (size_t i = 0; i < o.pills.size(); ++i) {
@@ -3765,7 +3774,7 @@ static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
 // tree is gone (a monitor unplugged, a rebuilt taskbar) are dropped.
 static void SyncOtherTaskbars(GlassConfig const& cfg) {
     if (IsAuxiliaryHostProcess()) return;
-    if (cfg.stop || !UsesNativeGlassPills(cfg.style)) return;
+    if (cfg.stop || !StylesOtherTaskbars(cfg.style)) return;
     size_t i = 0;
     while (true) {
         OtherTaskbarPills o;
@@ -4787,10 +4796,6 @@ private:
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
-            // The other monitors' taskbars get their pills drawn (SyncOtherTaskbars), so their background goes away
-            // as the main one's does. Liquid Glass is the exception: its shader covers the main monitor alone, so
-            // those keep Windows' own background rather than showing bare icons on the wallpaper.
-            if (UsesD3dOverlay(ReadGlassConfig().style) && OnOtherTaskbar(obj)) return;
             if (name == L"BackgroundFill" && !OnOtherTaskbar(obj)) {
                 if (auto sh = obj.try_as<shapes::Shape>()) {
                     g_nativeBackgroundFill = winrt::make_weak(sh);
@@ -4801,7 +4806,9 @@ private:
                     SaveAndSet(part, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
                 }
             };
-            if (g_firstStyling && UsesD3dOverlay(ReadGlassConfig().style) && LiquidGlassPending()) {
+            // The hold waits for the shader window, which covers the main monitor alone; the other taskbars' glass
+            // is drawn in their own trees and needs no waiting.
+            if (g_firstStyling && UsesD3dOverlay(ReadGlassConfig().style) && !OnOtherTaskbar(obj) && LiquidGlassPending()) {
                 HoldBackground(collapse);
             } else {
                 collapse();
@@ -5261,6 +5268,10 @@ private:
         }
         if (forExit || !UsesNativeGlassPills(curStyle)) {
             ClearNativePillOverlay();
+        }
+        // The other taskbars' glass also covers Liquid Glass (as frosted pills), so it survives a reload that
+        // keeps that style, like the native pills do.
+        if (forExit || !StylesOtherTaskbars(curStyle)) {
             ClearOtherTaskbarPills();
         }
         ClearLiquidPills(forExit || !UsesOverlayPills(curStyle));
