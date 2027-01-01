@@ -1139,6 +1139,8 @@ static HANDLE g_liquidMap = nullptr;
 static LiquidShared* g_liquidView = nullptr;
 
 static void PublishLiquidPills();
+static void SyncOtherTaskbars(GlassConfig const& cfg);
+static void ClearOtherTaskbarPills();
 
 static void ScheduleLiquidPublish(int frames = 2) {
     g_liquidRenderFrames = (std::max)(g_liquidRenderFrames, frames);
@@ -2912,6 +2914,7 @@ static void PublishLiquidPills() {
     if (g_widgetCanvas && (cfg.stop || !(cfg.widgets & WIDGET_ITEMS))) ClearWidgets();
     if (cfg.stop || !overlay) {
         ClearNativePillOverlay();
+        ClearOtherTaskbarPills();
         bool needClear = false;
         {
             std::lock_guard<std::mutex> lock(g_liquidMutex);
@@ -2926,6 +2929,8 @@ static void PublishLiquidPills() {
         }
         if (cfg.stop || !(cfg.widgets & WIDGET_ITEMS)) return;
     }
+    // The other monitors' taskbars are published here, on the same thread; everything below is the main one's.
+    SyncOtherTaskbars(cfg);
     auto rootGrid = g_overlayRootGrid.get();
     auto trayGrid = g_overlayTrayGrid.get();
     if (!rootGrid && !trayGrid) return;
@@ -3474,6 +3479,347 @@ static bool IsAuxiliaryHostProcess() {
         || GetModuleHandleW(L"ShellHost.exe") != nullptr
         || GetModuleHandleW(L"StartMenuExperienceHost.exe") != nullptr
         || GetModuleHandleW(L"SearchHost.exe") != nullptr;
+}
+
+// ---------- The taskbars on the other monitors ----------
+//
+// Every monitor with its own taskbar gets glass pills, drawn in that taskbar's own tree. The main taskbar keeps
+// the things that only make sense on it: the merged dock and the split tray (SyncMergedDockShift), the widgets,
+// and Liquid Glass, whose shader puwbar.exe draws under the main monitor alone — on the other monitors that
+// style draws a frosted pill instead, so no taskbar is ever left bare. Their trays stay one pill, in Windows'
+// own place. Everything here runs on the taskbar's own thread, as PublishLiquidPills does for the main one.
+
+// The styles that draw glass on the other monitors' taskbars: the native pill styles, and Liquid Glass, whose
+// shader covers the main monitor alone (there those draw a frosted pill instead).
+static bool StylesOtherTaskbars(int style) {
+    return UsesNativeGlassPills(style) || style == STYLE_LIQUID_GLASS;
+}
+
+struct OtherTaskbarPills {
+    // Identity of the taskbar's XamlRoot, so its RootGrid and SystemTrayFrameGrid land in one entry whatever
+    // order the two arrive in, and a rebuilt tree (a new XamlRoot) gets a fresh entry of its own.
+    void* xamlRootAbi = nullptr;
+    winrt::weak_ref<xaml::FrameworkElement> rootGrid;
+    winrt::weak_ref<xaml::FrameworkElement> trayGrid;
+    winrt::weak_ref<controls::Panel> pillHost;
+    controls::Canvas pillCanvas{nullptr};
+    std::vector<NativePill> pills;
+    std::vector<LiquidPillRect> lastRects;
+    int pillStyle = -1;
+    bool pillDark = false;
+};
+static std::mutex g_otherMutex;
+static std::vector<OtherTaskbarPills> g_otherTaskbars;
+
+// Registers the RootGrid or SystemTrayFrameGrid of a taskbar that is not the main one, so SyncOtherTaskbars draws
+// its pills on the next publish. Called from ApplyStyleIfMatch, on the element's own thread.
+static void RegisterOtherTaskbarGrid(xaml::FrameworkElement const& grid, bool tray) {
+    if (IsAuxiliaryHostProcess()) return;
+    if (!StylesOtherTaskbars(ReadGlassConfig().style)) return;
+    try {
+        auto root = grid.XamlRoot();
+        if (!root) return;
+        void* rootAbi = winrt::get_abi(root);
+        {
+            std::lock_guard<std::mutex> lock(g_otherMutex);
+            for (auto& o : g_otherTaskbars) {
+                if (o.xamlRootAbi != rootAbi) continue;
+                if (tray) {
+                    o.trayGrid = winrt::make_weak(grid);
+                } else {
+                    o.rootGrid = winrt::make_weak(grid);
+                }
+                return;
+            }
+            OtherTaskbarPills o;
+            o.xamlRootAbi = rootAbi;
+            if (tray) {
+                o.trayGrid = winrt::make_weak(grid);
+            } else {
+                o.rootGrid = winrt::make_weak(grid);
+            }
+            g_otherTaskbars.push_back(o);
+        }
+    } catch (...) {
+        return;
+    }
+    // The native background of this taskbar is already collapsed when its RootGrid shows up, so the pills are due
+    // on the next frame rather than at the next timer tick.
+    ScheduleLiquidPublish();
+}
+
+// The window of this taskbar on one of the other monitors, matched to the XAML tree by its size, the way
+// IsMainTaskbarElement tells the main taskbar from an equal one. Returns false until Windows has laid the window
+// out, so the pills wait for the next publish.
+static bool OtherTaskbarWindowGeometry(xaml::FrameworkElement const& el, double& winW, double& winH, double& scale) {
+    auto root = el.XamlRoot();
+    if (!root) return false;
+    auto size = root.Size();
+    if (size.Width <= 2.0 || size.Height <= 2.0) return false;
+    bool found = false;
+    double best = 8.0;
+    HWND prev = nullptr;
+    while (true) {
+        HWND tray = FindWindowExW(nullptr, prev, L"Shell_SecondaryTrayWnd", nullptr);
+        if (!tray) break;
+        prev = tray;
+        RECT rc{};
+        if (!GetWindowRect(tray, &rc)) continue;
+        UINT dpi = GetDpiForWindow(tray);
+        if (dpi == 0) continue;
+        double s = static_cast<double>(dpi) / 96.0;
+        double w = (rc.right - rc.left) / s;
+        double h = (rc.bottom - rc.top) / s;
+        double diff = std::abs(w - size.Width) + std::abs(h - size.Height);
+        if (diff < best) {
+            best = diff;
+            winW = w;
+            winH = h;
+            scale = s;
+            found = true;
+        }
+    }
+    return found;
+}
+
+// The canvas the pills sit on, inserted at the back of the taskbar's own tree, as EnsureNativePillHost does for
+// the main one. Without it there are no pills, and the caller keeps the native background in place.
+static void EnsureOtherPillHost(OtherTaskbarPills& o, double winW, double winH, xaml::FrameworkElement const& rootGrid) {
+    if (o.pillCanvas && o.pillHost.get()) return;
+    controls::Panel bestPanel{nullptr};
+    if (auto panel = rootGrid.try_as<controls::Panel>()) {
+        bestPanel = panel;
+    }
+    if (!bestPanel) {
+        xaml::DependencyObject cur = rootGrid;
+        for (int depth = 0; cur && depth < 8; ++depth) {
+            try {
+                cur = media::VisualTreeHelper::GetParent(cur);
+                if (!cur) break;
+                if (auto panel = cur.try_as<controls::Panel>()) {
+                    if (panel.ActualWidth() >= winW - 2.0 && panel.ActualHeight() >= winH - 2.0) {
+                        bestPanel = panel;
+                        break;
+                    }
+                }
+            } catch (...) {
+                break;
+            }
+        }
+    }
+    if (!bestPanel) return;
+    try {
+        controls::Canvas canvas;
+        canvas.IsHitTestVisible(false);
+        canvas.Width(winW);
+        canvas.Height(winH);
+        canvas.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        canvas.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+        controls::Grid::SetRowSpan(canvas, 64);
+        controls::Grid::SetColumnSpan(canvas, 64);
+        bestPanel.Children().InsertAt(0, canvas);
+        o.pillHost = winrt::make_weak(bestPanel);
+        o.pillCanvas = canvas;
+    } catch (...) {
+    }
+}
+
+// Draws one other monitor's taskbar pills: the apps' and the tray's, in Windows' own places. The slide extents are
+// left alone (MeasureAppsBounds is called without one: they are kept for the main taskbar), so the pills of this
+// one follow the icons' live place on every publish instead of riding a composition binding. Returns false when
+// the tree is gone and the entry can be dropped.
+static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
+    auto rootGrid = o.rootGrid.get();
+    auto trayGrid = o.trayGrid.get();
+    if (!rootGrid && !trayGrid) return false;
+    try {
+        xaml::FrameworkElement anchor = rootGrid ? rootGrid : trayGrid;
+        double winW = 0.0, winH = 0.0, scale = 0.0;
+        if (!OtherTaskbarWindowGeometry(anchor, winW, winH, scale)) return true;
+        TaskbarEdge edge = GetTaskbarEdge();
+        bool vertical = (edge == TaskbarEdge::Left || edge == TaskbarEdge::Right);
+        double topIn = (edge == TaskbarEdge::Top ? 4.0 : 3.0);
+        double botIn = (edge == TaskbarEdge::Top ? 2.0 : 4.0);
+        // Liquid Glass leaves the main taskbar's pills clear for its shader; on the other monitors there is no
+        // shader, so their pills take the frosted look instead.
+        int pillStyle = (cfg.style == STYLE_LIQUID_GLASS) ? STYLE_FROSTED_GLASS : cfg.style;
+        float radiusPx = static_cast<float>(PillRadius(pillStyle) * scale);
+        double sideIn = vertical ? 0.0 : 2.0;
+        auto makeRawDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
+            return LiquidPillRect{
+                static_cast<float>(std::round(x0 * scale)),
+                static_cast<float>(std::round(y0 * scale)),
+                static_cast<float>(std::round((x1 - x0) * scale)),
+                static_cast<float>(std::round((y1 - y0) * scale)),
+                radiusPx};
+        };
+        auto makeDipPill = [&](double x0, double y0, double x1, double y1) -> LiquidPillRect {
+            return makeRawDipPill(x0 + sideIn, y0, x1 - sideIn, y1);
+        };
+        std::vector<LiquidPillRect> rects;
+        if (rootGrid) {
+            winrt::Windows::Foundation::Rect appsRect{};
+            std::vector<winrt::Windows::Foundation::Rect> extraRects;
+            if (MeasureAppsBounds(rootGrid, winW, winH, appsRect, extraRects, nullptr, nullptr, nullptr, false, nullptr)) {
+                double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+                if (!vertical) {
+                    x0 = (std::max)(2.0, static_cast<double>(appsRect.X) - 4.0);
+                    x1 = (std::min)(winW - 2.0, static_cast<double>(appsRect.X + appsRect.Width) + 4.0);
+                    y0 = topIn;
+                    y1 = (std::max)(y0 + 8.0, winH - botIn);
+                } else {
+                    x0 = 2.0;
+                    x1 = (std::max)(x0 + 8.0, winW - 2.0);
+                    y0 = (std::max)(2.0, static_cast<double>(appsRect.Y) - 4.0);
+                    y1 = (std::min)(winH - 2.0, static_cast<double>(appsRect.Y + appsRect.Height) + 4.0);
+                }
+                if (x1 - x0 > 4.0 && y1 - y0 > 4.0) {
+                    rects.push_back(makeDipPill(x0, y0, x1, y1));
+                }
+            }
+            for (auto const& er : extraRects) {
+                if (rects.size() >= kLiquidMaxPills) break;
+                if (!vertical) {
+                    rects.push_back(makeDipPill((std::max)(2.0, static_cast<double>(er.X) - 2.0), topIn,
+                        (std::min)(winW - 2.0, static_cast<double>(er.X + er.Width) + 2.0), (std::max)(topIn + 8.0, winH - botIn)));
+                } else {
+                    rects.push_back(makeDipPill(2.0, (std::max)(2.0, static_cast<double>(er.Y) - 2.0),
+                        (std::max)(10.0, winW - 2.0), (std::min)(winH - 2.0, static_cast<double>(er.Y + er.Height) + 2.0)));
+                }
+            }
+        }
+        if (trayGrid) {
+            double tw = trayGrid.ActualWidth();
+            double th = trayGrid.ActualHeight();
+            if (tw > 2.0 && th > 2.0) {
+                auto tb = LiveBoundsToRoot(trayGrid,
+                    winrt::Windows::Foundation::Rect{0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th)});
+                double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+                if (!vertical) {
+                    x0 = (std::max)(2.0, static_cast<double>(tb.X) - 4.0);
+                    x1 = (std::min)(winW - 2.0, static_cast<double>(tb.X + tb.Width) + 4.0);
+                    y0 = topIn;
+                    y1 = (std::max)(y0 + 8.0, winH - botIn);
+                } else {
+                    x0 = 2.0;
+                    x1 = (std::max)(x0 + 8.0, winW - 2.0);
+                    y0 = (std::max)(2.0, static_cast<double>(tb.Y) - 4.0);
+                    y1 = (std::min)(winH - 2.0, static_cast<double>(tb.Y + tb.Height) + 4.0);
+                }
+                if (x1 - x0 > 4.0 && y1 - y0 > 4.0 && rects.size() < kLiquidMaxPills) {
+                    rects.push_back(makeDipPill(x0, y0, x1, y1));
+                }
+            }
+        }
+        bool dark = IsEffectiveDark(cfg, true);
+        bool restyle = (o.pillStyle != pillStyle || o.pillDark != dark);
+        if (!restyle && rects == o.lastRects && o.pillCanvas) return true;
+        EnsureOtherPillHost(o, winW, winH, rootGrid ? rootGrid : trayGrid);
+        // Without a canvas there is nothing to draw on: keep the old rects so the next publish tries again.
+        if (!o.pillCanvas) return true;
+        o.lastRects = rects;
+        o.pillStyle = pillStyle;
+        o.pillDark = dark;
+        o.pillCanvas.Width(winW);
+        o.pillCanvas.Height(winH);
+        winrt::Windows::Foundation::Rect baseRect{0.0f, 0.0f, 0.0f, 0.0f};
+        if (auto host = o.pillHost.get()) {
+            try {
+                baseRect = LiveBoundsToRoot(host, baseRect);
+            } catch (...) {
+            }
+        }
+        while (o.pills.size() < rects.size()) {
+            NativePill pill;
+            pill.root.IsHitTestVisible(false);
+            pill.shadow.Stretch(media::Stretch::Fill);
+            pill.glass.BackgroundSizing(controls::BackgroundSizing::InnerBorderEdge);
+            // The shadow comes after the glass: the blur reads what is drawn before it and would smear the shadow inside.
+            pill.root.Children().Append(pill.glass);
+            pill.root.Children().Append(pill.shadow);
+            StyleNativePillBorder(pill.glass, pillStyle, dark);
+            o.pillCanvas.Children().Append(pill.root);
+            pill.layer = o.pillCanvas;
+            o.pills.push_back(pill);
+        }
+        if (restyle) {
+            for (auto const& pill : o.pills) {
+                StyleNativePillBorder(pill.glass, pillStyle, dark);
+            }
+        }
+        for (size_t i = 0; i < o.pills.size(); ++i) {
+            auto& pill = o.pills[i];
+            auto const& b = pill.root;
+            if (i < rects.size()) {
+                auto const& r = rects[i];
+                double rad = r.r / scale;
+                b.Visibility(xaml::Visibility::Visible);
+                controls::Canvas::SetLeft(b, r.x / scale - baseRect.X);
+                controls::Canvas::SetTop(b, r.y / scale - baseRect.Y);
+                pill.glass.Width((std::max)(0.0, static_cast<double>(r.w) / scale));
+                pill.glass.Height((std::max)(0.0, static_cast<double>(r.h) / scale));
+                pill.glass.CornerRadius(xaml::CornerRadius{rad, rad, rad, rad});
+                PaintPillShadow(pill, i, rects, scale);
+            } else {
+                b.Visibility(xaml::Visibility::Collapsed);
+            }
+        }
+        return true;
+    } catch (...) {
+        return true;
+    }
+}
+
+// Publishes every other monitor's taskbar, called from PublishLiquidPills on the taskbar's thread. Entries whose
+// tree is gone (a monitor unplugged, a rebuilt taskbar) are dropped.
+static void SyncOtherTaskbars(GlassConfig const& cfg) {
+    if (IsAuxiliaryHostProcess()) return;
+    if (cfg.stop || !StylesOtherTaskbars(cfg.style)) return;
+    size_t i = 0;
+    while (true) {
+        OtherTaskbarPills o;
+        {
+            std::lock_guard<std::mutex> lock(g_otherMutex);
+            if (i >= g_otherTaskbars.size()) break;
+            o = g_otherTaskbars[i];
+        }
+        bool alive = PublishOtherTaskbar(o, cfg);
+        {
+            std::lock_guard<std::mutex> lock(g_otherMutex);
+            if (i < g_otherTaskbars.size()) {
+                if (!alive) {
+                    g_otherTaskbars.erase(g_otherTaskbars.begin() + static_cast<ptrdiff_t>(i));
+                } else {
+                    g_otherTaskbars[i] = o;
+                }
+            }
+        }
+        if (alive) ++i;
+    }
+}
+
+// Removes the other monitors' pill canvases and forgets their pills. The native backgrounds come back through the
+// saved properties, as the main taskbar's do (RestoreAllOnUiThread). A reload that keeps the style leaves the
+// entries alone, so their canvases are reused rather than rebuilt.
+static void ClearOtherTaskbarPills() {
+    std::vector<OtherTaskbarPills> overlays;
+    {
+        std::lock_guard<std::mutex> lock(g_otherMutex);
+        overlays.swap(g_otherTaskbars);
+    }
+    for (auto& o : overlays) {
+        try {
+            if (o.pillCanvas) {
+                if (auto host = o.pillHost.get()) {
+                    uint32_t idx = 0;
+                    if (host.Children().IndexOf(o.pillCanvas, idx)) {
+                        host.Children().RemoveAt(idx);
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    }
 }
 
 class PuwBarTap : public IObjectWithSite, public IVisualTreeServiceCallback2 {
@@ -4413,6 +4759,7 @@ private:
             GlassConfig cfg = ReadGlassConfig();
             if (OnOtherTaskbar(obj)) {
                 if (cfg.style == STYLE_ICON_REFLECT) AttachStripReflection(obj);
+                if (auto fe = obj.try_as<xaml::FrameworkElement>()) RegisterOtherTaskbarGrid(fe, false);
                 return;
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
@@ -4444,13 +4791,12 @@ private:
             return;
         }
 
-        // 3. Hide ONLY the main taskbar's full-width background & stroke (never collapse HoverFlyoutBackgroundControl!)
+        // 3. Hide the full-width background & stroke of every styled taskbar (never collapse HoverFlyoutBackgroundControl!)
         if ((type == L"Taskbar.TaskbarBackground" && name == L"BackgroundControl")
             || ((name == L"BackgroundFill" || name == L"BackgroundStroke")
                 && parentType == L"Taskbar.BackgroundControl")
             || name == L"ScreenEdgeStroke") {
-            if (UsesOverlayPills(ReadGlassConfig().style) && OnOtherTaskbar(obj)) return;
-            if (name == L"BackgroundFill") {
+            if (name == L"BackgroundFill" && !OnOtherTaskbar(obj)) {
                 if (auto sh = obj.try_as<shapes::Shape>()) {
                     g_nativeBackgroundFill = winrt::make_weak(sh);
                 }
@@ -4460,7 +4806,9 @@ private:
                     SaveAndSet(part, xaml::UIElement::VisibilityProperty(), winrt::box_value(xaml::Visibility::Collapsed));
                 }
             };
-            if (g_firstStyling && UsesD3dOverlay(ReadGlassConfig().style) && LiquidGlassPending()) {
+            // The hold waits for the shader window, which covers the main monitor alone; the other taskbars' glass
+            // is drawn in their own trees and needs no waiting.
+            if (g_firstStyling && UsesD3dOverlay(ReadGlassConfig().style) && !OnOtherTaskbar(obj) && LiquidGlassPending()) {
                 HoldBackground(collapse);
             } else {
                 collapse();
@@ -4497,6 +4845,7 @@ private:
             GlassConfig cfg = ReadGlassConfig();
             if (OnOtherTaskbar(obj)) {
                 if (cfg.style == STYLE_ICON_REFLECT) AttachStripReflection(obj, true);
+                if (auto fe = obj.try_as<xaml::FrameworkElement>()) RegisterOtherTaskbarGrid(fe, true);
                 return;
             }
             if (auto fe = obj.try_as<xaml::FrameworkElement>()) {
@@ -4919,6 +5268,11 @@ private:
         }
         if (forExit || !UsesNativeGlassPills(curStyle)) {
             ClearNativePillOverlay();
+        }
+        // The other taskbars' glass also covers Liquid Glass (as frosted pills), so it survives a reload that
+        // keeps that style, like the native pills do.
+        if (forExit || !StylesOtherTaskbars(curStyle)) {
+            ClearOtherTaskbarPills();
         }
         ClearLiquidPills(forExit || !UsesOverlayPills(curStyle));
         // A reload that keeps the dock merged (another glass, split switched) leaves the frames where they are: the
