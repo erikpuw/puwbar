@@ -3499,6 +3499,7 @@ struct OtherTaskbarPills {
     // Identity of the taskbar's XamlRoot, so its RootGrid and SystemTrayFrameGrid land in one entry whatever
     // order the two arrive in, and a rebuilt tree (a new XamlRoot) gets a fresh entry of its own.
     void* xamlRootAbi = nullptr;
+    winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
     winrt::weak_ref<xaml::FrameworkElement> rootGrid;
     winrt::weak_ref<xaml::FrameworkElement> trayGrid;
     winrt::weak_ref<controls::Panel> pillHost;
@@ -3520,10 +3521,12 @@ static void RegisterOtherTaskbarGrid(xaml::FrameworkElement const& grid, bool tr
         auto root = grid.XamlRoot();
         if (!root) return;
         void* rootAbi = winrt::get_abi(root);
+        auto disp = grid.Dispatcher();
         {
             std::lock_guard<std::mutex> lock(g_otherMutex);
             for (auto& o : g_otherTaskbars) {
                 if (o.xamlRootAbi != rootAbi) continue;
+                if (!o.dispatcher && disp) o.dispatcher = disp;
                 if (tray) {
                     o.trayGrid = winrt::make_weak(grid);
                 } else {
@@ -3533,6 +3536,7 @@ static void RegisterOtherTaskbarGrid(xaml::FrameworkElement const& grid, bool tr
             }
             OtherTaskbarPills o;
             o.xamlRootAbi = rootAbi;
+            o.dispatcher = disp;
             if (tray) {
                 o.trayGrid = winrt::make_weak(grid);
             } else {
@@ -3770,37 +3774,66 @@ static bool PublishOtherTaskbar(OtherTaskbarPills& o, GlassConfig const& cfg) {
     }
 }
 
-// Publishes every other monitor's taskbar, called from PublishLiquidPills on the taskbar's thread. Entries whose
-// tree is gone (a monitor unplugged, a rebuilt taskbar) are dropped.
-static void SyncOtherTaskbars(GlassConfig const& cfg) {
-    if (IsAuxiliaryHostProcess()) return;
-    if (cfg.stop || !StylesOtherTaskbars(cfg.style)) return;
-    size_t i = 0;
-    while (true) {
-        OtherTaskbarPills o;
-        {
-            std::lock_guard<std::mutex> lock(g_otherMutex);
-            if (i >= g_otherTaskbars.size()) break;
-            o = g_otherTaskbars[i];
-        }
-        bool alive = PublishOtherTaskbar(o, cfg);
-        {
-            std::lock_guard<std::mutex> lock(g_otherMutex);
-            if (i < g_otherTaskbars.size()) {
-                if (!alive) {
-                    g_otherTaskbars.erase(g_otherTaskbars.begin() + static_cast<ptrdiff_t>(i));
-                } else {
-                    g_otherTaskbars[i] = o;
-                }
+// Publishes a single secondary taskbar entry on its owning XAML thread. Drops the entry when its tree is gone.
+static void PublishOtherTaskbarEntry(void* rootAbi, GlassConfig cfg) {
+    OtherTaskbarPills o;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(g_otherMutex);
+        for (auto const& e : g_otherTaskbars) {
+            if (e.xamlRootAbi == rootAbi) {
+                o = e;
+                found = true;
+                break;
             }
         }
-        if (alive) ++i;
+    }
+    if (!found) return;
+    bool alive = PublishOtherTaskbar(o, cfg);
+    {
+        std::lock_guard<std::mutex> lock(g_otherMutex);
+        for (size_t i = 0; i < g_otherTaskbars.size(); ++i) {
+            if (g_otherTaskbars[i].xamlRootAbi != rootAbi) continue;
+            if (!alive) {
+                g_otherTaskbars.erase(g_otherTaskbars.begin() + static_cast<ptrdiff_t>(i));
+            } else {
+                g_otherTaskbars[i] = o;
+            }
+            break;
+        }
     }
 }
 
-// Removes the other monitors' pill canvases and forgets their pills. The native backgrounds come back through the
-// saved properties, as the main taskbar's do (RestoreAllOnUiThread). A reload that keeps the style leaves the
-// entries alone, so their canvases are reused rather than rebuilt.
+// Publishes every other monitor's taskbar, dispatching onto each taskbar's own UI thread when needed. Entries
+// whose tree is gone (a monitor unplugged, a rebuilt taskbar) are dropped.
+static void SyncOtherTaskbars(GlassConfig const& cfg) {
+    if (IsAuxiliaryHostProcess()) return;
+    if (cfg.stop || !StylesOtherTaskbars(cfg.style)) return;
+    std::vector<std::pair<void*, winrt::Windows::UI::Core::CoreDispatcher>> targets;
+    {
+        std::lock_guard<std::mutex> lock(g_otherMutex);
+        targets.reserve(g_otherTaskbars.size());
+        for (auto const& o : g_otherTaskbars) {
+            targets.emplace_back(o.xamlRootAbi, o.dispatcher);
+        }
+    }
+    for (auto const& [abi, disp] : targets) {
+        try {
+            if (disp && !disp.HasThreadAccess()) {
+                disp.RunAsync(
+                    winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    [abi, cfg]() { PublishOtherTaskbarEntry(abi, cfg); });
+            } else {
+                PublishOtherTaskbarEntry(abi, cfg);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+// Removes the other monitors' pill canvases and forgets their pills, dispatching onto each taskbar's own UI
+// thread when needed. The native backgrounds come back through the saved properties, as the main taskbar's do
+// (RestoreAllOnUiThread). A reload that keeps the style leaves the entries alone, so their canvases are reused.
 static void ClearOtherTaskbarPills() {
     std::vector<OtherTaskbarPills> overlays;
     {
@@ -3808,14 +3841,26 @@ static void ClearOtherTaskbarPills() {
         overlays.swap(g_otherTaskbars);
     }
     for (auto& o : overlays) {
-        try {
-            if (o.pillCanvas) {
-                if (auto host = o.pillHost.get()) {
-                    uint32_t idx = 0;
-                    if (host.Children().IndexOf(o.pillCanvas, idx)) {
-                        host.Children().RemoveAt(idx);
+        auto remove = [canvas = o.pillCanvas, hostWeak = o.pillHost]() {
+            try {
+                if (canvas) {
+                    if (auto host = hostWeak.get()) {
+                        uint32_t idx = 0;
+                        if (host.Children().IndexOf(canvas, idx)) {
+                            host.Children().RemoveAt(idx);
+                        }
                     }
                 }
+            } catch (...) {
+            }
+        };
+        try {
+            if (o.dispatcher && !o.dispatcher.HasThreadAccess()) {
+                o.dispatcher.RunAsync(
+                    winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                    remove);
+            } else {
+                remove();
             }
         } catch (...) {
         }
