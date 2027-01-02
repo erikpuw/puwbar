@@ -101,7 +101,7 @@ Keep an eye on CPU, memory, network, graphics and free disk space beside the tas
 | **Windows features** | Tray icons, hidden icons, right-click menus, Start and window previews work as usual. |
 | **Position** | Follows your Windows settings, on any screen edge, aligned left or center. |
 | **Widgets** | Show processor, memory, network and graphics use, plus the free space on each drive, on glass pills beside the taskbar. Each one gets its own pill. Click CPU, RAM, network, or graphics to view top apps or live speeds, and PuwBar frees that memory when you close it. Off by default. Turn each one on in **Settings → Widgets**. The pills hide one by one when the taskbar runs out of room. They also hide when it sits on the left or right edge of the screen. |
-| **Languages** | Vietnamese, English, Simplified Chinese, Japanese, Korean and Thai. A new install starts in your Windows display language. Switch in **Settings → System**. |
+| **Languages** | Vietnamese, English, Simplified Chinese, Japanese, Korean, Thai, Spanish, Portuguese, German, Russian and French. A new install starts in your Windows display language. Switch in **Settings → System**. |
 | **Start with Windows** | Asks for administrator permission once so it can start right at sign-in. If you decline, it still starts, just a little later. |
 | **Exit** | Right-click the tray icon and choose **Exit PuwBar** to get the default taskbar back. If you cannot reach the icon, press `Ctrl+Alt+Shift+X`. |
 | **Recovery** | If PuwBar crashes, the default taskbar comes back and PuwBar starts again by itself. If it crashes within its first minute, it stays closed. |

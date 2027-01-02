@@ -101,7 +101,7 @@ Xem nhanh CPU, RAM, mạng, GPU và dung lượng còn trống của từng ổ 
 | **Tính năng của Windows** | Icon ở khay, icon ẩn, menu chuột phải, Start và khung xem trước cửa sổ vẫn dùng như thường. |
 | **Vị trí** | Theo cài đặt của Windows, ở cạnh nào của màn hình cũng được, căn trái hoặc căn giữa. |
 | **Widget** | Hiện mức dùng CPU, RAM, mạng, GPU và dung lượng còn trống của từng ổ đĩa trên các viên kính cạnh taskbar. Mỗi thứ một viên riêng. Bấm vào CPU, RAM, mạng hoặc GPU để xem ứng dụng dùng nhiều nhất hay tốc độ trực tiếp; đóng lại là PuwBar tự dọn RAM. Mặc định tắt. Bật từng mục trong **Cài đặt → Widget**. Các viên ẩn dần khi taskbar hết chỗ. Chúng cũng ẩn khi taskbar nằm ở cạnh trái, cạnh phải màn hình. |
-| **Ngôn ngữ** | Tiếng Việt, Anh, Trung (giản thể), Nhật, Hàn và Thái. Khi cài mới, app dùng ngôn ngữ của Windows. Đổi trong **Cài đặt → Hệ thống**. |
+| **Ngôn ngữ** | Tiếng Việt, Anh, Trung (giản thể), Nhật, Hàn, Thái, Tây Ban Nha, Bồ Đào Nha, Đức, Nga và Pháp. Khi cài mới, app dùng ngôn ngữ của Windows. Đổi trong **Cài đặt → Hệ thống**. |
 | **Khởi động cùng Windows** | Hỏi quyền quản trị một lần để chạy ngay khi đăng nhập. Nếu bạn từ chối, app vẫn tự chạy nhưng chậm hơn một chút. |
 | **Thoát** | Chuột phải vào icon ở khay, chọn **Thoát PuwBar** để trở về taskbar mặc định. Nếu không bấm được icon, nhấn `Ctrl+Alt+Shift+X`. |
 | **Tự phục hồi** | Nếu PuwBar bị sập, taskbar mặc định trở lại rồi PuwBar tự mở lại. Nếu sập ngay trong phút đầu, PuwBar sẽ không tự mở lại. |

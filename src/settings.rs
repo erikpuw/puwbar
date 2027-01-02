@@ -1397,7 +1397,7 @@ unsafe fn page_system(p: &mut Pen, autostart: bool) {
 
 /// The open language list, in window coordinates. It goes over everything else: a click anywhere outside closes it.
 unsafe fn lang_list(p: &mut Pen) {
-    const ROW_H: f32 = 30.0;
+    const ROW_H: f32 = 26.0;
     p.hit((0.0, 0.0, W, H), Act::LangList);
     let list = (LANG_X, 230.0, LANG_W, ROW_H * Lang::ALL.len() as f32 + 10.0);
     p.fill(list, 10.0, 0xFF242429);

@@ -15,11 +15,28 @@ pub(crate) enum Lang {
     Ja,
     Ko,
     Th,
+    Es,
+    Pt,
+    De,
+    Ru,
+    Fr,
 }
 
 impl Lang {
     /// Every language, in the order the language lists show them.
-    pub const ALL: [Lang; 6] = [Lang::Vi, Lang::En, Lang::Zh, Lang::Ko, Lang::Ja, Lang::Th];
+    pub const ALL: [Lang; 11] = [
+        Lang::Vi,
+        Lang::En,
+        Lang::Zh,
+        Lang::Ko,
+        Lang::Ja,
+        Lang::Th,
+        Lang::Es,
+        Lang::Pt,
+        Lang::De,
+        Lang::Ru,
+        Lang::Fr,
+    ];
 
     /// Registry code.
     pub fn code(self) -> &'static str {
@@ -30,6 +47,11 @@ impl Lang {
             Lang::Ja => "ja",
             Lang::Ko => "ko",
             Lang::Th => "th",
+            Lang::Es => "es",
+            Lang::Pt => "pt",
+            Lang::De => "de",
+            Lang::Ru => "ru",
+            Lang::Fr => "fr",
         }
     }
 
@@ -68,6 +90,11 @@ impl Lang {
             Lang::Ja => "日本語",
             Lang::Ko => "한국어",
             Lang::Th => "ไทย",
+            Lang::Es => "Español",
+            Lang::Pt => "Português",
+            Lang::De => "Deutsch",
+            Lang::Ru => "Русский",
+            Lang::Fr => "Français",
         }
     }
 
@@ -80,6 +107,11 @@ impl Lang {
             Lang::Ja => w!("ja-JP"),
             Lang::Ko => w!("ko-KR"),
             Lang::Th => w!("th-TH"),
+            Lang::Es => w!("es-ES"),
+            Lang::Pt => w!("pt-BR"),
+            Lang::De => w!("de-DE"),
+            Lang::Ru => w!("ru-RU"),
+            Lang::Fr => w!("fr-FR"),
         }
     }
 }

@@ -123,8 +123,13 @@ pub fn initial_lang() -> Lang {
 fn lang_from_langid(langid: u16) -> Lang {
     match langid & 0x3FF {
         0x04 => Lang::Zh,
+        0x07 => Lang::De,
+        0x0A => Lang::Es,
+        0x0C => Lang::Fr,
         0x11 => Lang::Ja,
         0x12 => Lang::Ko,
+        0x16 => Lang::Pt,
+        0x19 => Lang::Ru,
         0x1E => Lang::Th,
         0x2A => Lang::Vi,
         _ => Lang::En,
@@ -415,7 +420,14 @@ mod tests {
             (0x0411, Lang::Ja),
             (0x0412, Lang::Ko),
             (0x041E, Lang::Th),
-            (0x040C, Lang::En),
+            (0x040A, Lang::Es),
+            (0x080A, Lang::Es),
+            (0x0416, Lang::Pt),
+            (0x0816, Lang::Pt),
+            (0x0407, Lang::De),
+            (0x0419, Lang::Ru),
+            (0x040C, Lang::Fr),
+            (0x0410, Lang::En),
         ] {
             assert_eq!(lang_from_langid(langid), lang, "{langid:#06x}");
         }
